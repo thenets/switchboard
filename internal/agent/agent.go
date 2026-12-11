@@ -1,0 +1,182 @@
+// Package agent loads per-agent key files and reads an agent's screen.
+//
+// The server never assumes which agent runs in a terminal: everything
+// agent-specific (start command, keys, what its screens look like) comes from
+// a small TOML key file. See agents/claude.toml.
+package agent
+
+import (
+	"embed"
+	"fmt"
+	"os"
+	"path/filepath"
+	"regexp"
+	"sort"
+	"strings"
+
+	"github.com/BurntSushi/toml"
+)
+
+//go:embed agents/*.toml
+var builtin embed.FS
+
+// Prompt is a screen that needs a human answer (trust a folder, allow a tool).
+type Prompt struct {
+	Name  string   `toml:"name"`
+	Match string   `toml:"match"`
+	Allow []string `toml:"allow"`
+	Deny  []string `toml:"deny"`
+
+	re *regexp.Regexp
+}
+
+// Def is one agent's key file.
+type Def struct {
+	Name    string   `toml:"name"`
+	Command []string `toml:"command"`
+	Keys    struct {
+		Submit    []string `toml:"submit"`
+		Interrupt []string `toml:"interrupt"`
+	} `toml:"keys"`
+	Screen struct {
+		Busy  string `toml:"busy"`
+		Ready string `toml:"ready"`
+	} `toml:"screen"`
+	Prompts []*Prompt `toml:"prompts"`
+
+	busyRe, readyRe *regexp.Regexp
+}
+
+// State is what an agent's screen says it is doing.
+type State string
+
+const (
+	Starting State = "starting" // nothing recognisable yet
+	Idle     State = "idle"     // input box ready
+	Busy     State = "busy"     // working on something
+	Waiting  State = "waiting"  // a prompt needs a human answer
+)
+
+// Reading is the result of classifying one screen.
+type Reading struct {
+	State  State
+	Prompt *Prompt // set when State == Waiting
+}
+
+// Parse reads and validates one key file.
+func Parse(data []byte) (*Def, error) {
+	var d Def
+	if err := toml.Unmarshal(data, &d); err != nil {
+		return nil, err
+	}
+	if d.Name == "" || len(d.Command) == 0 {
+		return nil, fmt.Errorf("key file needs name and command")
+	}
+	if len(d.Keys.Submit) == 0 {
+		d.Keys.Submit = []string{"Enter"}
+	}
+	var err error
+	if d.busyRe, err = compile(d.Screen.Busy); err != nil {
+		return nil, fmt.Errorf("screen.busy: %w", err)
+	}
+	if d.readyRe, err = compile(d.Screen.Ready); err != nil {
+		return nil, fmt.Errorf("screen.ready: %w", err)
+	}
+	for _, p := range d.Prompts {
+		if p.re, err = compile(p.Match); err != nil || p.re == nil {
+			return nil, fmt.Errorf("prompt %q: bad or empty match: %v", p.Name, err)
+		}
+	}
+	return &d, nil
+}
+
+func compile(expr string) (*regexp.Regexp, error) {
+	if expr == "" {
+		return nil, nil
+	}
+	return regexp.Compile(expr)
+}
+
+// Classify reads a captured screen: a prompt first, then busy, then ready.
+func (d *Def) Classify(screen string) Reading {
+	for _, p := range d.Prompts {
+		if p.re.MatchString(screen) {
+			return Reading{State: Waiting, Prompt: p}
+		}
+	}
+	if d.busyRe != nil && d.busyRe.MatchString(screen) {
+		return Reading{State: Busy}
+	}
+	if d.readyRe != nil && d.readyRe.MatchString(screen) {
+		return Reading{State: Idle}
+	}
+	return Reading{State: Starting}
+}
+
+// PromptByName finds a prompt definition.
+func (d *Def) PromptByName(name string) *Prompt {
+	for _, p := range d.Prompts {
+		if p.Name == name {
+			return p
+		}
+	}
+	return nil
+}
+
+// LoadAll returns the built-in key files, overridden or extended by
+// *.toml files in dir (skipped when dir is empty or missing).
+func LoadAll(dir string) (map[string]*Def, error) {
+	defs := map[string]*Def{}
+	entries, _ := builtin.ReadDir("agents")
+	for _, e := range entries {
+		data, err := builtin.ReadFile("agents/" + e.Name())
+		if err != nil {
+			return nil, err
+		}
+		d, err := Parse(data)
+		if err != nil {
+			return nil, fmt.Errorf("built-in %s: %w", e.Name(), err)
+		}
+		defs[d.Name] = d
+	}
+	if dir == "" {
+		return defs, nil
+	}
+	files, _ := filepath.Glob(filepath.Join(dir, "*.toml"))
+	for _, f := range files {
+		data, err := os.ReadFile(f)
+		if err != nil {
+			return nil, err
+		}
+		d, err := Parse(data)
+		if err != nil {
+			return nil, fmt.Errorf("%s: %w", f, err)
+		}
+		defs[d.Name] = d
+	}
+	return defs, nil
+}
+
+// Names lists agent names, sorted.
+func Names(defs map[string]*Def) []string {
+	var out []string
+	for n := range defs {
+		out = append(out, n)
+	}
+	sort.Strings(out)
+	return out
+}
+
+// Tail returns the last n non-empty lines of a screen, for showing a prompt.
+func Tail(screen string, n int) string {
+	var lines []string
+	for _, l := range strings.Split(screen, "\n") {
+		if strings.TrimSpace(l) != "" {
+			lines = append(lines, strings.TrimRight(l, " "))
+		}
+	}
+	if len(lines) > n {
+		lines = lines[len(lines)-n:]
+	}
+	return strings.Join(lines, "\n")
+}

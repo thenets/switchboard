@@ -1,0 +1,120 @@
+package server
+
+import (
+	"crypto/rand"
+	"encoding/hex"
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"time"
+)
+
+// Session statuses.
+const (
+	SessStarting = "starting"
+	SessIdle     = "idle"
+	SessBusy     = "busy"
+	SessWaiting  = "waiting" // a prompt on screen needs Luiz
+	SessExited   = "exited"
+	SessLost     = "lost" // gone while the server was away
+)
+
+// Task statuses.
+const (
+	TaskQueued  = "queued"
+	TaskRunning = "running"
+	TaskWaiting = "waiting" // running, but its session waits on Luiz
+	TaskDone    = "done"
+	TaskFailed  = "failed"
+	TaskLost    = "lost"
+)
+
+// Session is one agent running in a terminal held by the host.
+type Session struct {
+	ID        string    `json:"id"`
+	Name      string    `json:"name,omitempty"`
+	Agent     string    `json:"agent"`
+	Dir       string    `json:"dir"`
+	Terminal  string    `json:"terminal"` // host terminal name
+	Log       string    `json:"log"`      // full terminal output
+	Status    string    `json:"status"`
+	Prompt    string    `json:"prompt,omitempty"`      // name of the prompt waiting on Luiz
+	PromptTxt string    `json:"prompt_text,omitempty"` // what it says on screen
+	Primed    bool      `json:"primed"`                // standing instruction already sent
+	ExitCode  string    `json:"exit_code,omitempty"`
+	Created   time.Time `json:"created"`
+	Updated   time.Time `json:"updated"`
+}
+
+func (s *Session) live() bool { return s.Status != SessExited && s.Status != SessLost }
+
+// Task is one message sent to a session and the answer it got.
+type Task struct {
+	ID      string     `json:"id"`
+	Session string     `json:"session"`
+	Text    string     `json:"text"`
+	Status  string     `json:"status"`
+	Reply   string     `json:"reply,omitempty"`
+	Note    string     `json:"note,omitempty"`
+	Created time.Time  `json:"created"`
+	Started *time.Time `json:"started,omitempty"`
+	Ended   *time.Time `json:"ended,omitempty"`
+
+	sawBusy   bool      // the session was seen working on it
+	idleSince time.Time // when the session went idle while it ran
+}
+
+func (t *Task) open() bool {
+	return t.Status == TaskQueued || t.Status == TaskRunning || t.Status == TaskWaiting
+}
+
+// Event is one thing that happened, pushed to subscribers and appended to
+// events.jsonl. The main session will consume these (TN-476).
+type Event struct {
+	Seq     int64     `json:"seq"`
+	Time    time.Time `json:"time"`
+	Type    string    `json:"type"`
+	Session string    `json:"session,omitempty"`
+	Task    string    `json:"task,omitempty"`
+	Status  string    `json:"status,omitempty"`
+	Text    string    `json:"text,omitempty"`
+}
+
+// registry is what survives a restart.
+type registry struct {
+	Sessions []*Session `json:"sessions"`
+	Tasks    []*Task    `json:"tasks"`
+	Seq      int64      `json:"seq"`
+}
+
+func loadRegistry(path string) (*registry, error) {
+	r := &registry{}
+	data, err := os.ReadFile(path)
+	if os.IsNotExist(err) {
+		return r, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return r, json.Unmarshal(data, r)
+}
+
+func (r *registry) save(path string) error {
+	data, err := json.MarshalIndent(r, "", "  ")
+	if err != nil {
+		return err
+	}
+	tmp := path + ".tmp"
+	if err := os.WriteFile(tmp, data, 0o600); err != nil {
+		return err
+	}
+	return os.Rename(tmp, path)
+}
+
+func newID(prefix string) string {
+	b := make([]byte, 3)
+	_, _ = rand.Read(b)
+	return prefix + hex.EncodeToString(b)
+}
+
+func ensureDir(path string) error { return os.MkdirAll(filepath.Dir(path), 0o700) }

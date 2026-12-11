@@ -1,0 +1,34 @@
+# Key file for Claude Code (interactive TUI).
+#
+# Everything the server knows about one agent lives in a file like this one:
+# how to start it, which keys answer its prompts, and how to read its screen.
+# Adding an agent means adding a file (built in here, or in
+# ~/.config/switchboard/agents/<name>.toml, which wins over a built-in one).
+
+name = "claude"
+# Pre-allow the reply command, so answering never stops on a permission prompt.
+# {switchboard} is replaced by the switchboard binary's absolute path.
+command = ["claude", "--allowedTools", "Bash({switchboard} speak:*)"]
+
+[keys]
+submit = ["Enter"]
+interrupt = ["Escape"]
+
+[screen]
+# Regexes over the visible screen, checked in this order:
+# a prompt (waiting on Luiz) first, then busy, then ready.
+busy = "esc to interrupt"
+ready = "(?m)^❯[ \\x{00a0}]"   # Claude puts a no-break space after ❯
+
+# Prompts that need a human answer. `switchboard approve|deny` sends these keys.
+[[prompts]]
+name = "trust"
+match = "trust this folder"
+allow = ["Down", "Enter"]   # the cursor starts on "No, exit"
+deny = ["Escape"]
+
+[[prompts]]
+name = "permission"
+match = "Do you want to proceed\\?"
+allow = ["Enter"]           # the cursor starts on "1. Yes"
+deny = ["Escape"]

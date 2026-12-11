@@ -1,0 +1,13 @@
+❯ Run this exact shell command with Bash: touch probe-made-this.txt
+⏺ Creating empty probe file
+  ⎿  $ touch probe-made-this.txt
+────────────────────────────────────────────────────────────────────────────────
+ Bash command
+ Create empty probe file
+ touch probe-made-this.txt
+ Do you want to proceed?
+ ❯ 1. Yes
+   2. Yes, and always allow access to /tmp/probe from this project
+   3. Yes, and switch to auto mode · auto mode handles these prompts for you
+   4. No
+ tab to amend · ctrl+x r to report unwanted prompt · esc to cancel

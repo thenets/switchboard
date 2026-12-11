@@ -1,0 +1,114 @@
+// Package host owns the terminals agent sessions run in.
+//
+// For now that is tmux on its own socket: the tmux server is the long-lived
+// "terminal holder" from TN-476. Sessions are not children of the
+// switchboard server, so it can restart without killing them, and pipe-pane
+// keeps logging output while it is away. herdr-core can replace this later
+// behind the same methods.
+package host
+
+import (
+	"bytes"
+	"fmt"
+	"os/exec"
+	"strings"
+)
+
+// Tmux drives a private tmux server (tmux -L <Socket>).
+type Tmux struct {
+	Socket string
+}
+
+func (t Tmux) cmd(args ...string) *exec.Cmd {
+	// -f /dev/null: never load the user's tmux.conf into our server.
+	return exec.Command("tmux", append([]string{"-L", t.Socket, "-f", "/dev/null"}, args...)...)
+}
+
+func (t Tmux) run(args ...string) (string, error) {
+	var out, errb bytes.Buffer
+	c := t.cmd(args...)
+	c.Stdout, c.Stderr = &out, &errb
+	if err := c.Run(); err != nil {
+		return "", fmt.Errorf("tmux %s: %v: %s", args[0], err, strings.TrimSpace(errb.String()))
+	}
+	return out.String(), nil
+}
+
+// Start creates a detached terminal running argv in dir, and logs everything
+// it prints to logPath.
+func (t Tmux) Start(name, dir string, env map[string]string, argv []string, logPath string) error {
+	args := []string{
+		"set-option", "-g", "remain-on-exit", "on", ";",
+		"set-option", "-g", "history-limit", "50000", ";",
+		"new-session", "-d", "-s", name, "-x", "200", "-y", "50", "-c", dir,
+	}
+	for k, v := range env {
+		args = append(args, "-e", k+"="+v)
+	}
+	args = append(args, "--")
+	args = append(args, argv...)
+	if _, err := t.run(args...); err != nil {
+		return err
+	}
+	_, err := t.run("pipe-pane", "-o", "-t", name, "cat >> "+shellQuote(logPath))
+	return err
+}
+
+// Status reports whether the terminal exists and whether its program exited.
+func (t Tmux) Status(name string) (exists, exited bool, exitCode string) {
+	out, err := t.run("display-message", "-p", "-t", name, "#{pane_dead} #{pane_dead_status}")
+	if err != nil {
+		return false, false, ""
+	}
+	f := strings.Fields(out)
+	if len(f) > 0 && f[0] == "1" {
+		code := ""
+		if len(f) > 1 {
+			code = f[1]
+		}
+		return true, true, code
+	}
+	return true, false, ""
+}
+
+// Capture returns the visible screen as plain text.
+func (t Tmux) Capture(name string) (string, error) {
+	return t.run("capture-pane", "-p", "-t", name)
+}
+
+// Paste types text into the terminal as one bracketed paste, so newlines do
+// not submit early. It does not press Enter.
+func (t Tmux) Paste(name, text string) error {
+	buf := "sb-" + name
+	c := t.cmd("load-buffer", "-b", buf, "-")
+	c.Stdin = strings.NewReader(text)
+	if out, err := c.CombinedOutput(); err != nil {
+		return fmt.Errorf("tmux load-buffer: %v: %s", err, out)
+	}
+	_, err := t.run("paste-buffer", "-p", "-d", "-b", buf, "-t", name)
+	return err
+}
+
+// Keys sends named keys (Enter, Escape, Down, C-c, ...).
+func (t Tmux) Keys(name string, keys ...string) error {
+	if len(keys) == 0 {
+		return nil
+	}
+	_, err := t.run(append([]string{"send-keys", "-t", name}, keys...)...)
+	return err
+}
+
+// Kill ends the terminal and its program.
+func (t Tmux) Kill(name string) error {
+	_, err := t.run("kill-session", "-t", name)
+	return err
+}
+
+// AttachCommand is what a human runs to watch or take over a terminal.
+func (t Tmux) AttachCommand(name string) []string {
+	return []string{"tmux", "-L", t.Socket, "attach", "-t", name}
+}
+
+func shellQuote(s string) string {
+	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
+}
