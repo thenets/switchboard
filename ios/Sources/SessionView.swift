@@ -56,6 +56,7 @@ struct SessionView: View {
         }
         .task { await poll(every: 1.5) { await load() } }
         .task { await voiceFileTest() }
+        .onAppear { voice.onPause = { Task { await finishTalking() } } }
         .onDisappear { voice.stopSpeaking() }
     }
 
@@ -75,7 +76,7 @@ struct SessionView: View {
     private var composer: some View {
         HStack(alignment: .bottom, spacing: 8) {
             if voice.state != .idle {
-                Text(voice.transcript.isEmpty ? "Listening…" : voice.transcript)
+                Text(voice.transcript.isEmpty ? "Listening… pause to send" : voice.transcript)
                     .foregroundStyle(voice.transcript.isEmpty ? .secondary : .primary)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .padding(10)
@@ -86,10 +87,18 @@ struct SessionView: View {
                     .padding(10)
                     .background(.quaternary, in: RoundedRectangle(cornerRadius: 18))
             }
+            // Tap: listen until a short pause, then send. Hold: send on
+            // release (or at a pause). Tap while listening: send now.
             MicButton(listening: voice.state == .listening) {
-                Task { await voice.startListening() }
-            } onRelease: {
-                Task { await finishTalking() }
+                if voice.state == .listening {
+                    Task { await finishTalking() }
+                } else if voice.state == .idle {
+                    Task { await voice.startListening() }
+                }
+            } onRelease: { held in
+                if held && voice.state == .listening {
+                    Task { await finishTalking() }
+                }
             }
             .disabled(session?.isLive == false)
             Button {
@@ -175,12 +184,14 @@ struct SessionView: View {
     }
 }
 
-/// Hold to talk: listening while pressed, sent on release.
+/// Tap to talk (a pause sends), or hold to talk (release sends).
 private struct MicButton: View {
     let listening: Bool
     let onPress: () -> Void
-    let onRelease: () -> Void
+    /// `held` is true after a long press, false after a tap.
+    let onRelease: (_ held: Bool) -> Void
     @State private var pressed = false
+    @State private var pressedAt = Date()
 
     var body: some View {
         Image(systemName: listening ? "mic.fill" : "mic.circle.fill")
@@ -193,14 +204,14 @@ private struct MicButton: View {
             .gesture(
                 DragGesture(minimumDistance: 0)
                     .onChanged { _ in
-                        if !pressed { pressed = true; onPress() }
+                        if !pressed { pressed = true; pressedAt = Date(); onPress() }
                     }
                     .onEnded { _ in
                         pressed = false
-                        onRelease()
+                        onRelease(Date().timeIntervalSince(pressedAt) >= 0.4)
                     }
             )
-            .accessibilityLabel("Hold to talk")
+            .accessibilityLabel(listening ? "Send now" : "Talk")
     }
 }
 

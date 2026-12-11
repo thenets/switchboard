@@ -61,7 +61,9 @@ Other commands: `switchboard help`.
 
 `ios/` is a minimal SwiftUI client: the list of sessions, each session's
 messages and spoken replies, a box to send, and Approve / Deny when a prompt
-waits on you. Voice: hold the mic button to talk (Speech framework,
+waits on you. Voice: tap the mic and speak; a pause of about 1.5 seconds sends the
+request (or hold the button and let go to send, or tap again to send now).
+Speech framework,
 on-device recognition when the language supports it, so audio stays on the
 phone), and replies that arrive while a session is open are read aloud
 (AVSpeechSynthesizer, a voice in the reply's language; the speaker menu turns

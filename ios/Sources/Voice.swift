@@ -30,6 +30,15 @@ final class Voice {
     private var task: SFSpeechRecognitionTask?
     private var finished: CheckedContinuation<String, Never>?
 
+    /// How long a silence after speech counts as "done talking".
+    static let pauseToSend: TimeInterval = 1.5
+    /// Nothing heard at all for this long: stop listening.
+    static let giveUpAfter: TimeInterval = 10
+    /// Called when a pause ends the request (the view sends it).
+    var onPause: (@MainActor () -> Void)?
+    private var lastHeard = Date()
+    private var pauseWatch: Task<Void, Never>?
+
     init() {
         language = UserDefaults.standard.string(forKey: "voiceLanguage") ?? ""
         readReplies = UserDefaults.standard.object(forKey: "readReplies") as? Bool ?? true
@@ -84,6 +93,8 @@ final class Voice {
             engine.prepare()
             try engine.start()
             state = .listening
+            lastHeard = Date()
+            watchForPause()
             task = Self.recognize(rec, req) { [weak self] text, done, failure in
                 Task { @MainActor in self?.heard(text, done: done, failure: failure) }
             }
@@ -112,8 +123,30 @@ final class Voice {
         return text
     }
 
+    /// Partial results arrive as words are recognised, so the time since the
+    /// transcript last changed is the time since the last word.
+    private func watchForPause() {
+        pauseWatch?.cancel()
+        let started = Date()
+        pauseWatch = Task { [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .milliseconds(250))
+                guard let self, self.state == .listening else { return }
+                let quiet = Date().timeIntervalSince(self.lastHeard)
+                if !self.transcript.isEmpty && quiet >= Self.pauseToSend
+                    || self.transcript.isEmpty && Date().timeIntervalSince(started) >= Self.giveUpAfter {
+                    self.onPause?()
+                    return
+                }
+            }
+        }
+    }
+
     private func heard(_ text: String?, done: Bool, failure: String? = nil) {
-        if let text, !text.isEmpty { transcript = text }
+        if let text, !text.isEmpty, text != transcript {
+            transcript = text
+            lastHeard = Date()
+        }
         if let failure, transcript.isEmpty, state == .finishing {
             problem = "Didn't catch that (\(failure))."
         }
@@ -124,6 +157,8 @@ final class Voice {
     }
 
     private func teardown() {
+        pauseWatch?.cancel()
+        pauseWatch = nil
         task?.cancel()
         task = nil
         request = nil
