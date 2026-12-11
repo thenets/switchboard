@@ -11,6 +11,7 @@ struct SessionsView: View {
     @State private var loaded = false
     @State private var unauthorized = false
     @State private var confirmUnpair = false
+    @State private var showEnded = false
     // SB_OPEN=<session id> in the launch environment opens that session.
     @State private var path: [String] = ProcessInfo.processInfo.environment["SB_OPEN"].map { [$0] } ?? []
 
@@ -27,18 +28,33 @@ struct SessionsView: View {
                         }
                     }
                 }
-                Section {
-                    ForEach(sessions) { s in
-                        NavigationLink(value: s.id) {
-                            SessionRow(session: s)
-                        }
+                if let main = mainSession {
+                    Section("Main session") {
+                        NavigationLink(value: main.id) { SessionRow(session: main) }
                     }
+                }
+                Section {
+                    ForEach(live) { s in
+                        NavigationLink(value: s.id) { SessionRow(session: s) }
+                    }
+                } header: {
+                    if !live.isEmpty { Text("Workers") }
                 } footer: {
                     if loaded && sessions.isEmpty && error == nil {
                         Text("No sessions yet. Start one on the Mac:\nswitchboard start claude --dir <folder>")
                     }
                 }
+                if !ended.isEmpty {
+                    Section(isExpanded: $showEnded) {
+                        ForEach(ended) { s in
+                            NavigationLink(value: s.id) { SessionRow(session: s) }
+                        }
+                    } header: {
+                        Text("Ended (\(ended.count))")
+                    }
+                }
             }
+            .listStyle(.sidebar)
             .navigationTitle("Switchboard")
             .navigationDestination(for: String.self) { id in
                 SessionView(api: api, sessionID: id)
@@ -62,6 +78,11 @@ struct SessionsView: View {
             }
         }
     }
+
+    /// The live main session, shown on its own at the top.
+    private var mainSession: AgentSession? { sessions.first { $0.agent == "main" && $0.isLive } }
+    private var live: [AgentSession] { sessions.filter { $0.isLive && $0.id != mainSession?.id } }
+    private var ended: [AgentSession] { sessions.filter { !$0.isLive } }
 
     private func load() async {
         do {
