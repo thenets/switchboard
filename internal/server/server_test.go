@@ -274,3 +274,27 @@ func TestSandboxRules(t *testing.T) {
 }
 
 var luiz = auth.Caller{Role: auth.Owner, Name: "test"}
+
+func TestLostSubmitIsPressedAgain(t *testing.T) {
+	h := newFakeHost()
+	s := newTestServer(t, t.TempDir(), h)
+	s.cfg.ResubmitAfter = time.Millisecond
+	sess, _ := s.StartSession("fake", t.TempDir(), "", luiz)
+	h.set(sess.Terminal, "> ")
+	s.Tick()
+	s.Send(sess.ID, "hi")
+	s.Tick()                     // pasted and submitted
+	for range maxResubmits + 3 { // still idle, never busy: submit again, a few times
+		time.Sleep(5 * time.Millisecond)
+		s.Tick()
+	}
+	enters := 0
+	for _, k := range h.keys {
+		if len(k) == 1 && k[0] == "Enter" {
+			enters++
+		}
+	}
+	if len(h.pasted) != 1 || enters != 1+maxResubmits {
+		t.Fatalf("pasted %d times, Enter %d times", len(h.pasted), enters)
+	}
+}

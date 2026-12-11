@@ -71,8 +71,10 @@ type Task struct {
 	Started *time.Time `json:"started,omitempty"`
 	Ended   *time.Time `json:"ended,omitempty"`
 
-	sawBusy   bool      // the session was seen working on it
-	idleSince time.Time // when the session went idle while it ran
+	sawBusy    bool      // the session was seen working on it
+	resubmits  int       // times its submit key was pressed again
+	lastSubmit time.Time // the last time it was
+	idleSince  time.Time // when the session went idle while it ran
 }
 
 func (t *Task) open() bool {

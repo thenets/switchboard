@@ -38,6 +38,9 @@ When you finish handling each [voice] message, reply by running this shell comma
 Say only what a listener needs: the outcome, or the one question you need answered. Keep code, tables, paths and long output on screen, never in the spoken line.`
 }
 
+// maxResubmits is how many more times a lost submit key is pressed.
+const maxResubmits = 4
+
 // ExePlaceholder in a key file's command is replaced by the binary's path.
 const ExePlaceholder = "{switchboard}"
 
@@ -70,6 +73,9 @@ type Config struct {
 	IdleGrace time.Duration
 	// PasteDelay is the pause between pasting text and pressing submit.
 	PasteDelay time.Duration
+	// ResubmitAfter: a delivered message that has not set the agent to work
+	// by then gets its submit key pressed once more.
+	ResubmitAfter time.Duration
 	// Auth checks every API call's token; nil (tests only) lets all in.
 	Auth *auth.Store
 	// Pin is the server's TLS key pin, and RemoteURLs where devices reach
@@ -114,6 +120,9 @@ func New(cfg Config) (*Server, error) {
 	}
 	if cfg.PasteDelay == 0 {
 		cfg.PasteDelay = 400 * time.Millisecond
+	}
+	if cfg.ResubmitAfter == 0 {
+		cfg.ResubmitAfter = 6 * time.Second
 	}
 	if err := os.MkdirAll(cfg.StateDir, 0o700); err != nil {
 		return nil, err
@@ -718,9 +727,14 @@ func (s *Server) Tick() {
 	}
 
 	for _, d := range sends {
-		err := s.cfg.Host.Paste(d.terminal, d.text)
+		var err error
+		if d.text != "" {
+			err = s.cfg.Host.Paste(d.terminal, d.text)
+			if err == nil {
+				time.Sleep(s.cfg.PasteDelay)
+			}
+		}
 		if err == nil {
-			time.Sleep(s.cfg.PasteDelay)
 			err = s.cfg.Host.Keys(d.terminal, d.submit...)
 		}
 		if err != nil {
@@ -780,8 +794,18 @@ func (s *Server) observeLocked(sess *Session, screen string) *dispatch {
 			if t.idleSince.IsZero() {
 				t.idleSince = time.Now()
 			}
+			// Never got to work: the submit key may have been lost (an agent
+			// still settling after start ignores it for a while). Press it
+			// again, a few times, spaced out.
+			if !t.sawBusy && t.resubmits < maxResubmits && time.Since(t.lastSubmit) > s.cfg.ResubmitAfter {
+				t.resubmits++
+				t.lastSubmit = time.Now()
+				s.emit(Event{Type: "task.resubmitted", Session: sess.ID, Task: t.ID})
+				return &dispatch{task: t.ID, terminal: sess.Terminal, submit: def.Keys.Submit}
+			}
 			startedLongAgo := t.Started != nil && time.Since(*t.Started) > 20*time.Second
-			if (t.sawBusy || startedLongAgo) && time.Since(t.idleSince) >= s.cfg.IdleGrace {
+			gaveUp := t.resubmits >= maxResubmits
+			if (t.sawBusy || (startedLongAgo && gaveUp)) && time.Since(t.idleSince) >= s.cfg.IdleGrace {
 				s.finishLocked(t, TaskDone, "", "finished without a spoken reply; see the screen")
 			}
 		}
@@ -794,7 +818,7 @@ func (s *Server) observeLocked(sess *Session, screen string) *dispatch {
 	for _, t := range s.reg.Tasks {
 		if t.Session == sess.ID && t.Status == TaskQueued {
 			now := time.Now()
-			t.Status, t.Started = TaskRunning, &now
+			t.Status, t.Started, t.lastSubmit = TaskRunning, &now, now
 			text := "[voice] " + t.Text
 			if !sess.Primed && def.WantsStandingInstruction() {
 				exe := s.cfg.Exe
