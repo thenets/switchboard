@@ -20,6 +20,8 @@ targets:
         UILaunchScreen: {}
         UISupportedInterfaceOrientations: [UIInterfaceOrientationPortrait]
         # The server is on the local network (or Tailscale), over plain HTTP.
+        NSMicrophoneUsageDescription: Switchboard listens while you hold the mic button, to turn what you say into a request for the agent.
+        NSSpeechRecognitionUsageDescription: Switchboard turns your voice into text on this iPhone, to send it to the agent.
         NSLocalNetworkUsageDescription: Switchboard talks to your Switchboard server on the local network.
         # Plain HTTP to a LAN IP or a Tailscale name. (NSAllowsLocalNetworking
         # alone would not cover Tailscale's 100.x addresses, and setting both

@@ -61,9 +61,17 @@ Other commands: `switchboard help`.
 
 `ios/` is a minimal SwiftUI client: the list of sessions, each session's
 messages and spoken replies, a box to send, and Approve / Deny when a prompt
-waits on you. It talks to the server over the local network, at the address
+waits on you. Voice: hold the mic button to talk (Speech framework,
+on-device recognition when the language supports it, so audio stays on the
+phone), and replies that arrive while a session is open are read aloud
+(AVSpeechSynthesizer, a voice in the reply's language; the speaker menu turns
+it off and picks English or Português). It talks to the server over the local network, at the address
 hard-coded in `ios/Sources/API.swift` (`defaultServer`; the gear button
 changes it in the app).
+
+Speech recognition does not work in the simulator (it cannot load a
+recognizer); test voice on a device. `SB_VOICE_FILE=<audio file>` in the
+launch environment sends a recording through the same path as the mic.
 
 ```sh
 bin/switchboard serve --lan        # loopback + this Mac's LAN/Tailscale IPs

@@ -11,6 +11,9 @@ struct SessionView: View {
     @State private var error: String?
     @State private var sending = false
     @State private var answering = false
+    @State private var voice = Voice()
+    /// Replies already there when the screen opened, or already read aloud.
+    @State private var heardReplies: Set<String>?
 
     var body: some View {
         VStack(spacing: 0) {
@@ -24,7 +27,7 @@ struct SessionView: View {
                                 .padding(.top, 40)
                         }
                         ForEach(tasks) { t in
-                            Exchange(task: t)
+                            Exchange(task: t) { voice.speak($0) }
                         }
                         Color.clear.frame(height: 1).id("bottom")
                     }
@@ -38,7 +41,7 @@ struct SessionView: View {
                     await answer(allow)
                 }
             }
-            if let error {
+            if let error = error ?? voice.problem {
                 Text(error).font(.footnote).foregroundStyle(.red).padding(.horizontal)
             }
             composer
@@ -46,17 +49,49 @@ struct SessionView: View {
         .navigationTitle(session?.title ?? sessionID)
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
-            if let session { StatusBadge(status: session.status) }
+            ToolbarItem(placement: .topBarTrailing) { voiceMenu }
+            ToolbarItem(placement: .topBarTrailing) {
+                if let session { StatusBadge(status: session.status) }
+            }
         }
         .task { await poll(every: 1.5) { await load() } }
+        .task { await voiceFileTest() }
+        .onDisappear { voice.stopSpeaking() }
+    }
+
+    private var voiceMenu: some View {
+        Menu {
+            Toggle("Read replies aloud", isOn: $voice.readReplies)
+            Picker("I speak", selection: $voice.language) {
+                Text("Phone's language").tag("")
+                Text("English").tag("en-US")
+                Text("Português").tag("pt-BR")
+            }
+        } label: {
+            Image(systemName: voice.readReplies ? "speaker.wave.2.fill" : "speaker.slash.fill")
+        }
     }
 
     private var composer: some View {
         HStack(alignment: .bottom, spacing: 8) {
-            TextField("Ask the agent…", text: $draft, axis: .vertical)
-                .lineLimit(1...5)
-                .padding(10)
-                .background(.quaternary, in: RoundedRectangle(cornerRadius: 18))
+            if voice.state != .idle {
+                Text(voice.transcript.isEmpty ? "Listening…" : voice.transcript)
+                    .foregroundStyle(voice.transcript.isEmpty ? .secondary : .primary)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(10)
+                    .background(.red.opacity(0.12), in: RoundedRectangle(cornerRadius: 18))
+            } else {
+                TextField("Ask the agent…", text: $draft, axis: .vertical)
+                    .lineLimit(1...5)
+                    .padding(10)
+                    .background(.quaternary, in: RoundedRectangle(cornerRadius: 18))
+            }
+            MicButton(listening: voice.state == .listening) {
+                Task { await voice.startListening() }
+            } onRelease: {
+                Task { await finishTalking() }
+            }
+            .disabled(session?.isLive == false)
             Button {
                 Task { await send() }
             } label: {
@@ -76,9 +111,43 @@ struct SessionView: View {
             session = try await s.first { $0.id == sessionID }
             tasks = try await t
             error = nil
+            readNewReplies()
         } catch {
             self.error = error.localizedDescription
         }
+    }
+
+    /// Reads aloud each reply that arrives while the screen is open.
+    private func readNewReplies() {
+        let replied = tasks.filter { $0.status == "done" && !($0.reply ?? "").isEmpty }
+        guard var heard = heardReplies else {
+            heardReplies = Set(replied.map(\.id)) // history stays quiet
+            return
+        }
+        for t in replied where !heard.contains(t.id) {
+            heard.insert(t.id)
+            voice.speak(t.reply!)
+        }
+        heardReplies = heard
+    }
+
+    private func finishTalking() async {
+        let said = await voice.stopListening().trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !said.isEmpty else { return }
+        draft = said
+        await send()
+    }
+
+    /// SB_VOICE_FILE=<audio file>: send it as if spoken (no microphone in
+    /// the simulator); the reply is read aloud like any other.
+    private func voiceFileTest() async {
+        guard let path = ProcessInfo.processInfo.environment["SB_VOICE_FILE"] else { return }
+        try? await Task.sleep(for: .seconds(2)) // let the first load settle
+        let said = await voice.transcribe(file: URL(fileURLWithPath: path))
+        print("switchboard: heard (on-device: \(voice.onDevice)): \(said)")
+        guard !said.isEmpty else { return }
+        draft = said
+        await send()
     }
 
     private func send() async {
@@ -106,9 +175,39 @@ struct SessionView: View {
     }
 }
 
-/// What was sent, and what came back.
+/// Hold to talk: listening while pressed, sent on release.
+private struct MicButton: View {
+    let listening: Bool
+    let onPress: () -> Void
+    let onRelease: () -> Void
+    @State private var pressed = false
+
+    var body: some View {
+        Image(systemName: listening ? "mic.fill" : "mic.circle.fill")
+            .font(.system(size: listening ? 26 : 32))
+            .foregroundStyle(listening ? .white : Color.accentColor)
+            .frame(width: 44, height: 44)
+            .background(listening ? Circle().fill(.red) : Circle().fill(.clear))
+            .scaleEffect(pressed ? 1.15 : 1)
+            .animation(.spring(duration: 0.2), value: pressed)
+            .gesture(
+                DragGesture(minimumDistance: 0)
+                    .onChanged { _ in
+                        if !pressed { pressed = true; onPress() }
+                    }
+                    .onEnded { _ in
+                        pressed = false
+                        onRelease()
+                    }
+            )
+            .accessibilityLabel("Hold to talk")
+    }
+}
+
+/// What was sent, and what came back. Tap a reply to hear it again.
 private struct Exchange: View {
     let task: AgentTask
+    let replay: (String) -> Void
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
@@ -131,6 +230,7 @@ private struct Exchange: View {
             Text(reply)
                 .padding(10)
                 .background(.quaternary, in: RoundedRectangle(cornerRadius: 16))
+                .onTapGesture { replay(reply) }
         } else {
             HStack(spacing: 6) {
                 switch task.status {

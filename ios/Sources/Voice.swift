@@ -1,0 +1,213 @@
+import AVFoundation
+import NaturalLanguage
+import Observation
+import Speech
+
+/// Speech in and out, on the phone: Speech framework recognition (on-device
+/// whenever the language supports it) and AVSpeechSynthesizer for replies.
+@MainActor @Observable
+final class Voice {
+    enum State: Equatable { case idle, listening, finishing }
+
+    private(set) var state: State = .idle
+    /// What has been heard so far while listening.
+    private(set) var transcript = ""
+    private(set) var problem: String?
+    /// Whether the current language recognises without sending audio to Apple.
+    private(set) var onDevice = false
+
+    /// "" is the phone's language; otherwise a locale id like "pt-BR".
+    var language: String {
+        didSet { UserDefaults.standard.set(language, forKey: "voiceLanguage") }
+    }
+    var readReplies: Bool {
+        didSet { UserDefaults.standard.set(readReplies, forKey: "readReplies") }
+    }
+
+    private let engine = AVAudioEngine()
+    private let synth = AVSpeechSynthesizer()
+    private var request: SFSpeechAudioBufferRecognitionRequest?
+    private var task: SFSpeechRecognitionTask?
+    private var finished: CheckedContinuation<String, Never>?
+
+    init() {
+        language = UserDefaults.standard.string(forKey: "voiceLanguage") ?? ""
+        readReplies = UserDefaults.standard.object(forKey: "readReplies") as? Bool ?? true
+    }
+
+    private var locale: Locale { language.isEmpty ? Locale.current : Locale(identifier: language) }
+
+    private func recognizer() -> SFSpeechRecognizer? {
+        let r = SFSpeechRecognizer(locale: locale) ?? SFSpeechRecognizer(locale: Locale(identifier: "en-US"))
+        onDevice = r?.supportsOnDeviceRecognition ?? false
+        return r
+    }
+
+    /// Asks for speech recognition and microphone access (iOS shows its
+    /// prompts the first time only).
+    func authorize() async -> Bool {
+        guard await Self.speechAuthorized() else {
+            problem = "Speech recognition is off for Switchboard (Settings → Privacy → Speech Recognition)."
+            return false
+        }
+        guard await AVAudioApplication.requestRecordPermission() else {
+            problem = "The microphone is off for Switchboard (Settings → Privacy → Microphone)."
+            return false
+        }
+        return true
+    }
+
+    // MARK: listening (hold to talk)
+
+    func startListening() async {
+        guard state == .idle else { return }
+        problem = nil
+        transcript = ""
+        stopSpeaking()
+        guard await authorize(), let rec = recognizer(), rec.isAvailable else {
+            if problem == nil { problem = "Speech recognition is not available right now." }
+            return
+        }
+        do {
+            let session = AVAudioSession.sharedInstance()
+            try session.setCategory(.playAndRecord, mode: .measurement,
+                                    options: [.defaultToSpeaker, .allowBluetoothHFP])
+            try session.setActive(true, options: .notifyOthersOnDeactivation)
+
+            let req = SFSpeechAudioBufferRecognitionRequest()
+            req.shouldReportPartialResults = true
+            req.requiresOnDeviceRecognition = onDevice // audio stays on the phone
+            req.addsPunctuation = true
+            request = req
+
+            Self.feed(engine.inputNode, into: req)
+            engine.prepare()
+            try engine.start()
+            state = .listening
+            task = Self.recognize(rec, req) { [weak self] text, done, failure in
+                Task { @MainActor in self?.heard(text, done: done, failure: failure) }
+            }
+        } catch {
+            problem = "Could not start the microphone: \(error.localizedDescription)"
+            teardown()
+        }
+    }
+
+    /// Stops listening and returns the final transcript ("" if nothing).
+    func stopListening() async -> String {
+        guard state == .listening else { return "" }
+        state = .finishing
+        engine.stop()
+        engine.inputNode.removeTap(onBus: 0)
+        request?.endAudio()
+        let text = await withCheckedContinuation { c in
+            finished = c
+            // Never wait forever for the recognizer's last word.
+            Task { @MainActor in
+                try? await Task.sleep(for: .seconds(3))
+                self.heard(nil, done: true)
+            }
+        }
+        teardown()
+        return text
+    }
+
+    private func heard(_ text: String?, done: Bool, failure: String? = nil) {
+        if let text, !text.isEmpty { transcript = text }
+        if let failure, transcript.isEmpty, state == .finishing {
+            problem = "Didn't catch that (\(failure))."
+        }
+        if done, let c = finished {
+            finished = nil
+            c.resume(returning: transcript)
+        }
+    }
+
+    private func teardown() {
+        task?.cancel()
+        task = nil
+        request = nil
+        if engine.isRunning { engine.stop() }
+        state = .idle
+        try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+    }
+
+    /// Transcribes a recorded file through the same recognizer (the
+    /// SB_VOICE_FILE test switch: a voice request without a microphone).
+    func transcribe(file: URL) async -> String {
+        guard await Self.speechAuthorized(), let rec = recognizer() else {
+            problem = "Speech recognition is not authorized."
+            return ""
+        }
+        let req = SFSpeechURLRecognitionRequest(url: file)
+        req.requiresOnDeviceRecognition = onDevice
+        req.addsPunctuation = true
+        let words = AsyncStream<(String?, Bool)> { cont in
+            _ = Self.recognize(rec, req) { text, done, _ in
+                cont.yield((text, done))
+                if done { cont.finish() }
+            }
+        }
+        var last = ""
+        for await (text, _) in words {
+            if let text, !text.isEmpty { last = text }
+        }
+        return last
+    }
+
+    // Callbacks from Speech and the audio engine run on their own threads.
+    // Written inside this main-actor class they would count as main-actor
+    // code, and Swift 6 traps when they run elsewhere: so they live in
+    // nonisolated helpers.
+
+    nonisolated private static func speechAuthorized() async -> Bool {
+        await withCheckedContinuation { c in
+            SFSpeechRecognizer.requestAuthorization { c.resume(returning: $0 == .authorized) }
+        }
+    }
+
+    nonisolated private static func feed(_ input: AVAudioInputNode, into req: SFSpeechAudioBufferRecognitionRequest) {
+        nonisolated(unsafe) let req = req
+        input.installTap(onBus: 0, bufferSize: 1024, format: input.outputFormat(forBus: 0)) { buffer, _ in
+            req.append(buffer)
+        }
+    }
+
+    /// Calls `update(text, done, error)` from Speech's thread.
+    nonisolated private static func recognize(_ rec: SFSpeechRecognizer, _ req: SFSpeechRecognitionRequest,
+                                              update: @escaping @Sendable (String?, Bool, String?) -> Void) -> SFSpeechRecognitionTask {
+        rec.recognitionTask(with: req) { result, error in
+            if let error { print("switchboard: recognition error: \(error.localizedDescription)") }
+            update(result?.bestTranscription.formattedString, (result?.isFinal ?? false) || error != nil,
+                   error?.localizedDescription)
+        }
+    }
+
+    // MARK: speaking
+
+    func speak(_ text: String) {
+        guard readReplies, !text.isEmpty else { return }
+        let utterance = AVSpeechUtterance(string: text)
+        utterance.voice = AVSpeechSynthesisVoice(language: Self.languageCode(of: text) ?? locale.identifier)
+        try? AVAudioSession.sharedInstance().setCategory(.playback, mode: .spokenAudio, options: [.duckOthers])
+        try? AVAudioSession.sharedInstance().setActive(true)
+        synth.speak(utterance)
+        print("switchboard: speaking reply: \(text)")
+    }
+
+    func stopSpeaking() {
+        synth.stopSpeaking(at: .immediate)
+    }
+
+    /// The reply's own language, so a Portuguese answer gets a Portuguese voice.
+    static func languageCode(of text: String) -> String? {
+        let r = NLLanguageRecognizer()
+        r.processString(text)
+        guard let lang = r.dominantLanguage else { return nil }
+        switch lang {
+        case .portuguese: return "pt-BR"
+        case .english: return "en-US"
+        default: return lang.rawValue
+        }
+    }
+}
