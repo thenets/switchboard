@@ -41,8 +41,9 @@ The first message of a session starts with the standing instruction (see
 ## Replies
 
 The agent replies by running `<abs path>/switchboard speak "<short line>"`.
-It reads `SWITCHBOARD_SESSION` and `SWITCHBOARD_URL`, set in the terminal's
-environment. The absolute path is used because agents' shells often rebuild
+It reads `SWITCHBOARD_SESSION`, `SWITCHBOARD_URL`, `SWITCHBOARD_PIN` and
+`SWITCHBOARD_TOKEN`, set in the terminal's environment; the token may speak
+for that session only. The absolute path is used because agents' shells often rebuild
 `PATH` from the user's profile.
 
 `speak` finishes the session's running task with that line as its reply. If
@@ -72,5 +73,4 @@ idle.
 
 ## Not yet
 
-Auth and the permissions gate (the API listens on private addresses only,
-`serve --lan` included, and trusts every caller), the main session, push notifications, other agents' key files.
+The permissions gate for starting workers, the main session, push notifications, other agents' key files.

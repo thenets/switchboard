@@ -2,24 +2,29 @@ import SwiftUI
 
 /// Every agent session on the server.
 struct SessionsView: View {
-    @State private var server = Server.initial
+    let api: API
+    let pairing: Pairing
+    let onUnpair: () -> Void
+
     @State private var sessions: [AgentSession] = []
     @State private var error: String?
     @State private var loaded = false
-    @State private var editingServer = false
+    @State private var unauthorized = false
+    @State private var confirmUnpair = false
     // SB_OPEN=<session id> in the launch environment opens that session.
     @State private var path: [String] = ProcessInfo.processInfo.environment["SB_OPEN"].map { [$0] } ?? []
-
-    private var api: API { API(base: server) }
 
     var body: some View {
         NavigationStack(path: $path) {
             List {
                 if let error {
                     Section {
-                        Label(error, systemImage: "wifi.exclamationmark")
+                        Label(error, systemImage: unauthorized ? "lock.slash" : "wifi.exclamationmark")
                             .foregroundStyle(.red)
-                        Text("Server: \(server)").font(.footnote).foregroundStyle(.secondary)
+                        Text("Server: \(pairing.url)").font(.footnote).foregroundStyle(.secondary)
+                        if unauthorized {
+                            Button("Pair again", action: onUnpair)
+                        }
                     }
                 }
                 Section {
@@ -39,14 +44,21 @@ struct SessionsView: View {
                 SessionView(api: api, sessionID: id)
             }
             .toolbar {
-                Button { editingServer = true } label: { Image(systemName: "gearshape") }
+                Menu {
+                    Section("Paired over TLS") {
+                        Text(pairing.url)
+                        Text("Server key \(pairing.shortPin)")
+                        Text("This iPhone: \(pairing.device)")
+                    }
+                    Button("Unpair this iPhone", role: .destructive) { confirmUnpair = true }
+                } label: { Image(systemName: "gearshape") }
             }
             .refreshable { await load() }
-            .task(id: server) { await poll(every: 2) { await load() } }
-            .alert("Server address", isPresented: $editingServer) {
-                ServerField(server: $server)
+            .task { await poll(every: 2) { await load() } }
+            .confirmationDialog("Unpair this iPhone?", isPresented: $confirmUnpair, titleVisibility: .visible) {
+                Button("Unpair", role: .destructive, action: onUnpair)
             } message: {
-                Text("Where switchboard serve --lan is listening.")
+                Text("It forgets its token here. To cut it off on the server too, run switchboard revoke \(pairing.device) on the Mac.")
             }
         }
     }
@@ -55,28 +67,15 @@ struct SessionsView: View {
         do {
             sessions = try await api.sessions()
             error = nil
+        } catch let e as APIError where e.unauthorized {
+            unauthorized = true
+            sessions = []
+            error = "This iPhone isn't paired with the server anymore."
         } catch {
+            unauthorized = false
             self.error = "Can't reach the server: \(error.localizedDescription)"
         }
         loaded = true
-    }
-}
-
-private struct ServerField: View {
-    @Binding var server: String
-    @State private var text = ""
-
-    var body: some View {
-        TextField(defaultServer, text: $text)
-            .keyboardType(.URL)
-            .textInputAutocapitalization(.never)
-            .autocorrectionDisabled()
-            .onAppear { text = server }
-        Button("Save") {
-            server = text.isEmpty ? defaultServer : text
-            UserDefaults.standard.set(server, forKey: Server.key)
-        }
-        Button("Cancel", role: .cancel) {}
     }
 }
 

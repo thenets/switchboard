@@ -26,9 +26,11 @@ import (
 	"time"
 
 	"switchboard/internal/agent"
+	"switchboard/internal/auth"
 	"switchboard/internal/client"
 	"switchboard/internal/host"
 	"switchboard/internal/server"
+	"switchboard/internal/tlsx"
 )
 
 const defaultAddr = "127.0.0.1:7317"
@@ -40,7 +42,16 @@ Server:
                                            run the server (sessions outlive it);
                                            --lan also listens on this machine's
                                            LAN/Tailscale addresses. Private
-                                           addresses only, and no auth yet.
+                                           addresses only, TLS only, and every
+                                           call needs a paired client's token.
+
+Clients:
+  pair [--name NAME] [--role owner|main] [--url URL]
+                                           make a one-time pairing code (10 min)
+                                           and show it as a QR code for the iPhone
+  join PAIRING-LINK [--name NAME]          pair this CLI with a server elsewhere
+  devices                                  list paired clients
+  revoke DEVICE                            unpair a client; its token stops working
 
 Sessions:
   agents                                   list known agents (key files)
@@ -66,8 +77,10 @@ Agent side:
   speak TEXT...                            reply to the current message
                                            (uses $SWITCHBOARD_SESSION)
 
-SESSION is a session id or name. The server address comes from
-$SWITCHBOARD_URL (default http://` + defaultAddr + `).
+SESSION is a session id or name. The CLI reads the server address, its
+key pin and its token from ~/.config/switchboard/client.json, which serve
+writes for the CLI on its own Mac and join writes elsewhere;
+$SWITCHBOARD_URL, $SWITCHBOARD_PIN and $SWITCHBOARD_TOKEN override it.
 `
 
 func main() {
@@ -108,6 +121,14 @@ func main() {
 		err = cmdEvents(args)
 	case "speak":
 		err = cmdSpeak(args)
+	case "pair":
+		err = cmdPair(args)
+	case "join":
+		err = cmdJoin(args)
+	case "devices":
+		err = cmdDevices()
+	case "revoke":
+		err = cmdRevoke(args)
 	case "help", "-h", "--help":
 		fmt.Print(usage)
 	default:
@@ -134,6 +155,7 @@ func serve(args []string) error {
 	agentsDir := fs.String("agents", filepath.Join(configDir(), "agents"), "extra agent key files")
 	socket := fs.String("tmux-socket", "switchboard", "tmux socket name holding the sessions")
 	allowHost := fs.Bool("allow-host-agents", false, "also run agents without a container (e.g. claude) directly on this Mac")
+	clientCfg := fs.String("client-config", clientConfigPath(), "where to write this Mac's CLI credentials")
 	_ = fs.Parse(args)
 
 	if len(addrs) == 0 {
@@ -149,22 +171,39 @@ func serve(args []string) error {
 		}
 	}
 	local := "" // the address agents on this machine use
-	var remote []string
+	var remote, hosts []string
 	for _, a := range addrs {
 		if err := server.CheckListenAddr(a); err != nil {
 			return err
 		}
 		host, _, _ := net.SplitHostPort(a)
+		hosts = append(hosts, host)
 		if ip := net.ParseIP(host); host == "localhost" || (ip != nil && ip.IsLoopback()) {
 			if local == "" {
 				local = a
 			}
 		} else {
-			remote = append(remote, "http://"+a)
+			remote = append(remote, "https://"+a)
 		}
 	}
 	if local == "" {
 		return fmt.Errorf("listen on a loopback address too (e.g. --addr %s): the agents reach the server there", defaultAddr)
+	}
+
+	if err := os.MkdirAll(*state, 0o700); err != nil {
+		return err
+	}
+	cert, pin, err := tlsx.LoadOrCreate(*state, hosts)
+	if err != nil {
+		return err
+	}
+	store, err := auth.Open(filepath.Join(*state, "auth.json"))
+	if err != nil {
+		return err
+	}
+	localURL := "https://" + local
+	if err := ensureLocalCLI(store, *clientCfg, localURL, pin); err != nil {
+		return fmt.Errorf("credentials for this Mac's CLI: %w", err)
 	}
 
 	defs, err := agent.LoadAll(*agentsDir)
@@ -184,13 +223,21 @@ func serve(args []string) error {
 		fmt.Fprintf(os.Stderr, "switchboard: sandbox ready (docker network %s, LAN and Mac firewalled off)\n", sandbox.Network)
 	}
 	srv, err := server.New(server.Config{
-		StateDir:  *state,
-		URL:       "http://" + local,
-		Exe:       exe,
-		Agents:    defs,
-		Host:      host.Tmux{Socket: *socket},
-		Sandbox:   sandbox,
-		AllowHost: *allowHost,
+		StateDir:   *state,
+		URL:        localURL,
+		Exe:        exe,
+		Agents:     defs,
+		Host:       host.Tmux{Socket: *socket},
+		Sandbox:    sandbox,
+		AllowHost:  *allowHost,
+		Auth:       store,
+		Pin:        pin,
+		RemoteURLs: remote,
+		AgentEnv: func(session string) map[string]string {
+			// A host agent's `switchboard speak` may speak for its own
+			// session and nothing else.
+			return map[string]string{"SWITCHBOARD_PIN": pin, "SWITCHBOARD_TOKEN": store.AgentToken(session)}
+		},
 	})
 	if err != nil {
 		return err
@@ -208,16 +255,14 @@ func serve(args []string) error {
 		if err != nil {
 			return err
 		}
-		hs := &http.Server{Handler: handler}
+		hs := &http.Server{Handler: handler, TLSConfig: tlsx.ServerConfig(cert), ReadHeaderTimeout: 10 * time.Second}
 		servers = append(servers, hs)
-		go func() { errs <- hs.Serve(ln) }()
-		fmt.Fprintf(os.Stderr, "switchboard: listening on http://%s\n", a)
+		go func() { errs <- hs.ServeTLS(ln, "", "") }()
+		fmt.Fprintf(os.Stderr, "switchboard: listening on https://%s\n", a)
 	}
 	fmt.Fprintf(os.Stderr, "switchboard: state %s, agents: %s\n", *state, strings.Join(agent.Names(defs), ", "))
 	fmt.Fprintln(os.Stderr, "switchboard: sessions keep running when the server stops")
-	if len(remote) > 0 {
-		fmt.Fprintln(os.Stderr, "switchboard: no authentication: anyone on these networks can drive the sessions")
-	}
+	fmt.Fprintf(os.Stderr, "switchboard: TLS key pin %s; %d paired client(s); pair another with: switchboard pair\n", tlsx.Short(pin), len(store.Devices()))
 	select {
 	case <-ctx.Done():
 	case err := <-errs:
@@ -251,12 +296,60 @@ func configDir() string {
 
 // ---- client commands ----
 
-func api() *client.Client {
-	base := os.Getenv("SWITCHBOARD_URL")
-	if base == "" {
-		base = "http://" + defaultAddr
+func clientConfigPath() string { return filepath.Join(configDir(), "client.json") }
+
+// localCLIName names the device the server issues for its own Mac's CLI.
+const localCLIName = "this Mac (CLI)"
+
+// ensureLocalCLI gives the CLI on the server's own Mac an owner token, once.
+// Whoever can read the state directory owns the server anyway, so this
+// trusts nobody new. A stale file (other key, unknown token) is replaced.
+func ensureLocalCLI(store *auth.Store, path, url, pin string) error {
+	cur, err := client.LoadCredentials(path)
+	if err != nil {
+		return err
 	}
-	return client.New(base)
+	if cur.Pin == pin && cur.Token != "" {
+		r, _ := http.NewRequest("GET", "/", nil)
+		r.Header.Set("Authorization", "Bearer "+cur.Token)
+		if c, err := store.Authenticate(r); err == nil && c.Role == auth.Owner {
+			if cur.URL != url {
+				cur.URL = url
+				return client.SaveCredentials(path, cur)
+			}
+			return nil
+		}
+	}
+	for _, d := range store.Devices() {
+		if d.Name == localCLIName {
+			_ = store.Revoke(d.ID)
+		}
+	}
+	tok, _, err := store.Issue(localCLIName, auth.Owner)
+	if err != nil {
+		return err
+	}
+	return client.SaveCredentials(path, client.Credentials{URL: url, Pin: pin, Token: tok})
+}
+
+var apiClient *client.Client
+
+func api() *client.Client {
+	if apiClient != nil {
+		return apiClient
+	}
+	cred, err := client.LoadCredentials(clientConfigPath())
+	if err == nil {
+		if cred.URL == "" {
+			cred.URL = "https://" + defaultAddr
+		}
+		apiClient, err = client.New(cred)
+	}
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "switchboard:", err)
+		os.Exit(1)
+	}
+	return apiClient
 }
 
 // parse splits flags from positional args wherever they appear.

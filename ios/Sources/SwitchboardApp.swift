@@ -4,19 +4,44 @@ import SwiftUI
 struct SwitchboardApp: App {
     var body: some Scene {
         WindowGroup {
-            SessionsView()
+            RootView()
         }
     }
 }
 
-/// The server address, kept between launches. SB_SERVER in the launch
-/// environment overrides it (for the simulator).
-enum Server {
-    static let key = "server"
-    static var initial: String {
-        ProcessInfo.processInfo.environment["SB_SERVER"]
-            ?? UserDefaults.standard.string(forKey: key)
-            ?? defaultServer
+/// Pairs first, then shows the sessions. A switchboard://pair link (from
+/// the Camera app) always asks before it pairs, so another app can't quietly
+/// point this iPhone at another server.
+struct RootView: View {
+    @State private var api: API? = Pairing.load().map { API(conn: Connection(base: $0.0.url, pin: $0.0.pin), token: $0.1) }
+    @State private var pairing: Pairing? = Pairing.load()?.0
+    @State private var incoming: PairLink?
+
+    var body: some View {
+        Group {
+            if let api, let pairing {
+                SessionsView(api: api, pairing: pairing) {
+                    Pairing.forget()
+                    self.api = nil
+                    self.pairing = nil
+                }
+            } else {
+                PairView(incoming: incoming) { p, token in
+                    pairing = p
+                    api = API(conn: Connection(base: p.url, pin: p.pin), token: token)
+                    incoming = nil
+                }
+            }
+        }
+        .onOpenURL { url in
+            if let link = PairLink(url.absoluteString) {
+                if api != nil {
+                    // Already paired: re-pairing starts from the gear menu.
+                    return
+                }
+                incoming = link
+            }
+        }
     }
 }
 

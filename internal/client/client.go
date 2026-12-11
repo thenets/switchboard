@@ -6,22 +6,87 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/url"
+	"os"
+	"path/filepath"
 	"strings"
 	"time"
+
+	"switchboard/internal/tlsx"
 )
 
-// Client talks to one server.
-type Client struct {
-	Base string
-	HTTP *http.Client
+// Credentials say where the server is, which TLS key it must have, and
+// what token to show it.
+type Credentials struct {
+	URL   string `json:"url"`   // https://host:port
+	Pin   string `json:"pin"`   // the server's TLS key pin (internal/tlsx)
+	Token string `json:"token"` // bearer token
 }
 
-// New returns a client for base (e.g. http://127.0.0.1:7317).
-func New(base string) *Client {
-	return &Client{Base: strings.TrimRight(base, "/"), HTTP: &http.Client{Timeout: 30 * time.Second}}
+// LoadCredentials reads a credentials file, then lets SWITCHBOARD_URL,
+// SWITCHBOARD_PIN and SWITCHBOARD_TOKEN override each field.
+func LoadCredentials(path string) (Credentials, error) {
+	var c Credentials
+	data, err := os.ReadFile(path)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return c, err
+	}
+	if err == nil {
+		if err := json.Unmarshal(data, &c); err != nil {
+			return c, fmt.Errorf("%s: %w", path, err)
+		}
+	}
+	for env, f := range map[string]*string{"SWITCHBOARD_URL": &c.URL, "SWITCHBOARD_PIN": &c.Pin, "SWITCHBOARD_TOKEN": &c.Token} {
+		if v := os.Getenv(env); v != "" {
+			*f = v
+		}
+	}
+	return c, nil
+}
+
+// SaveCredentials writes c to path, readable by this user only.
+func SaveCredentials(path string, c Credentials) error {
+	data, err := json.MarshalIndent(c, "", "  ")
+	if err != nil {
+		return err
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		return err
+	}
+	tmp := path + ".tmp"
+	if err := os.WriteFile(tmp, append(data, '\n'), 0o600); err != nil {
+		return err
+	}
+	return os.Rename(tmp, path)
+}
+
+// Client talks to one server over TLS, trusting only the pinned key.
+type Client struct {
+	Base  string
+	Token string
+	HTTP  *http.Client // with a timeout, for API calls
+	long  *http.Client // without one, for the event stream
+}
+
+// New returns a client for c. It refuses plain HTTP and a missing pin.
+func New(c Credentials) (*Client, error) {
+	base := strings.TrimRight(c.URL, "/")
+	if !strings.HasPrefix(base, "https://") {
+		return nil, fmt.Errorf("server address %q must start with https://", c.URL)
+	}
+	if c.Pin == "" {
+		return nil, errors.New("no server key pin: pair this client first (switchboard join, or run it on the server's Mac)")
+	}
+	tr := &http.Transport{TLSClientConfig: tlsx.ClientConfig(c.Pin), ForceAttemptHTTP2: true}
+	return &Client{
+		Base:  base,
+		Token: c.Token,
+		HTTP:  &http.Client{Timeout: 30 * time.Second, Transport: tr},
+		long:  &http.Client{Transport: tr},
+	}, nil
 }
 
 // Do sends a request with an optional JSON body and decodes the JSON answer.
@@ -41,6 +106,9 @@ func (c *Client) Do(method, path string, in, out any) error {
 		return err
 	}
 	req.Header.Set("Content-Type", "application/json")
+	if c.Token != "" {
+		req.Header.Set("Authorization", "Bearer "+c.Token)
+	}
 	resp, err := c.HTTP.Do(req)
 	if err != nil {
 		return fmt.Errorf("server not reachable at %s (is `switchboard serve` running?): %w", c.Base, err)
@@ -71,11 +139,22 @@ func (c *Client) Events(ctx context.Context, session string, fn func([]byte)) er
 	if err != nil {
 		return err
 	}
-	resp, err := (&http.Client{}).Do(req)
+	if c.Token != "" {
+		req.Header.Set("Authorization", "Bearer "+c.Token)
+	}
+	resp, err := c.long.Do(req)
 	if err != nil {
 		return fmt.Errorf("server not reachable at %s: %w", c.Base, err)
 	}
 	defer resp.Body.Close()
+	if resp.StatusCode >= 300 {
+		var e struct{ Error string }
+		_ = json.NewDecoder(resp.Body).Decode(&e)
+		if e.Error == "" {
+			e.Error = resp.Status
+		}
+		return fmt.Errorf("%s", e.Error)
+	}
 	sc := bufio.NewScanner(resp.Body)
 	sc.Buffer(make([]byte, 1<<20), 1<<20)
 	for sc.Scan() {

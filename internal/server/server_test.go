@@ -80,7 +80,7 @@ func newTestServer(t *testing.T, dir string, h *fakeHost) *Server {
 	if err != nil {
 		t.Fatal(err)
 	}
-	boxed, err := agent.Parse([]byte(strings.Replace(testAgent, `name = "fake"`, `name = "boxed"`, 1)+"\n[container]\nimage = \"img\"\n"))
+	boxed, err := agent.Parse([]byte(strings.Replace(testAgent, `name = "fake"`, `name = "boxed"`, 1) + "\n[container]\nimage = \"img\"\n"))
 	if err != nil {
 		t.Fatal(err)
 	}

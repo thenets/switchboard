@@ -1,8 +1,6 @@
+import CryptoKit
 import Foundation
-
-/// The server this test build talks to: this Mac on the home network.
-/// Change it in the app (gear button), or here. No authentication yet.
-let defaultServer = "http://192.168.50.16:7317"
+import Security
 
 struct AgentSession: Decodable, Identifiable, Hashable, Sendable {
     let id: String
@@ -29,12 +27,15 @@ struct AgentTask: Decodable, Identifiable, Hashable, Sendable {
 
 struct APIError: LocalizedError {
     let message: String
+    var unauthorized = false
     var errorDescription: String? { message }
 }
 
-/// A thin client of the switchboard server's HTTP API.
+/// A thin client of the switchboard server's HTTP API: HTTPS only, trusting
+/// only the server key it paired with, and showing this iPhone's token.
 struct API: Sendable {
-    let base: String
+    let conn: Connection
+    let token: String
 
     func sessions() async throws -> [AgentSession] {
         try await call("GET", "/sessions")
@@ -55,20 +56,168 @@ struct API: Sendable {
     }
 
     private func call<T: Decodable>(_ method: String, _ path: String, body: [String: String]? = nil) async throws -> T {
-        guard let url = URL(string: base.trimmingCharacters(in: .whitespaces) + path) else {
+        try await conn.call(method, path, token: token, body: body)
+    }
+}
+
+/// One pinned HTTPS connection to the server.
+final class Connection: Sendable {
+    let base: String
+    let pin: String
+    private let session: URLSession
+
+    init(base: String, pin: String) {
+        self.base = base
+        self.pin = pin
+        let cfg = URLSessionConfiguration.ephemeral
+        cfg.timeoutIntervalForRequest = 8
+        session = URLSession(configuration: cfg, delegate: PinCheck(pin: pin), delegateQueue: nil)
+    }
+
+    func call<T: Decodable>(_ method: String, _ path: String, token: String?, body: [String: String]? = nil) async throws -> T {
+        guard base.hasPrefix("https://"), let url = URL(string: base + path) else {
             throw APIError(message: "Bad server address: \(base)")
         }
-        var req = URLRequest(url: url, timeoutInterval: 8)
+        var req = URLRequest(url: url)
         req.httpMethod = method
+        if let token { req.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization") }
         if let body {
             req.setValue("application/json", forHTTPHeaderField: "Content-Type")
             req.httpBody = try JSONEncoder().encode(body)
         }
-        let (data, resp) = try await URLSession.shared.data(for: req)
+        let data: Data, resp: URLResponse
+        do {
+            (data, resp) = try await session.data(for: req)
+        } catch let e as URLError where e.code == .cancelled || e.code == .serverCertificateUntrusted {
+            throw APIError(message: "The server's key doesn't match the one this iPhone paired with. Pair again if you reset the server.")
+        }
         if let http = resp as? HTTPURLResponse, http.statusCode >= 300 {
             let msg = (try? JSONDecoder().decode([String: String].self, from: data))?["error"]
-            throw APIError(message: msg ?? "Server answered \(http.statusCode)")
+            throw APIError(message: msg ?? "Server answered \(http.statusCode)", unauthorized: http.statusCode == 401)
         }
         return try JSONDecoder().decode(T.self, from: data)
+    }
+}
+
+/// Trusts exactly one server key: the SHA-256 of its uncompressed P-256 point,
+/// base64url without padding (the same pin `switchboard serve` prints).
+final class PinCheck: NSObject, URLSessionDelegate, Sendable {
+    let pin: String
+    init(pin: String) { self.pin = pin }
+
+    func urlSession(_ session: URLSession, didReceive challenge: URLAuthenticationChallenge) async
+        -> (URLSession.AuthChallengeDisposition, URLCredential?)
+    {
+        guard challenge.protectionSpace.authenticationMethod == NSURLAuthenticationMethodServerTrust,
+              let trust = challenge.protectionSpace.serverTrust,
+              let cert = (SecTrustCopyCertificateChain(trust) as? [SecCertificate])?.first,
+              let key = SecCertificateCopyKey(cert),
+              let raw = SecKeyCopyExternalRepresentation(key, nil) as Data?,
+              PinCheck.encode(raw) == pin
+        else {
+            return (.cancelAuthenticationChallenge, nil)
+        }
+        return (.useCredential, URLCredential(trust: trust))
+    }
+
+    static func encode(_ key: Data) -> String {
+        Data(SHA256.hash(data: key)).base64EncodedString()
+            .replacingOccurrences(of: "+", with: "-")
+            .replacingOccurrences(of: "/", with: "_")
+            .replacingOccurrences(of: "=", with: "")
+    }
+}
+
+/// Where the paired server is (UserDefaults) and this iPhone's token for it
+/// (the keychain, this device only).
+struct Pairing: Codable, Equatable, Sendable {
+    let url: String
+    let pin: String
+    let device: String
+
+    private static let key = "pairing"
+
+    static func load() -> (Pairing, String)? {
+        guard let data = UserDefaults.standard.data(forKey: key),
+              let p = try? JSONDecoder().decode(Pairing.self, from: data),
+              let token = Keychain.token
+        else { return nil }
+        return (p, token)
+    }
+
+    func save(token: String) throws {
+        try Keychain.store(token)
+        UserDefaults.standard.set(try JSONEncoder().encode(self), forKey: Pairing.key)
+    }
+
+    static func forget() {
+        Keychain.remove()
+        UserDefaults.standard.removeObject(forKey: key)
+    }
+
+    var shortPin: String { String(pin.prefix(12)) }
+}
+
+/// A switchboard://pair?url=…&pin=…&code=… link, from `switchboard pair`.
+struct PairLink: Equatable, Identifiable {
+    let url: String
+    let pin: String
+    let code: String
+    var id: String { code }
+
+    init?(_ text: String) {
+        guard let c = URLComponents(string: text.trimmingCharacters(in: .whitespacesAndNewlines)),
+              c.scheme == "switchboard", c.host == "pair",
+              let items = c.queryItems,
+              let url = items.first(where: { $0.name == "url" })?.value, url.hasPrefix("https://"),
+              let pin = items.first(where: { $0.name == "pin" })?.value, !pin.isEmpty,
+              let code = items.first(where: { $0.name == "code" })?.value, !code.isEmpty
+        else { return nil }
+        self.url = url
+        self.pin = pin
+        self.code = code
+    }
+
+    /// Trades the one-time code for a token, over a connection already pinned
+    /// to the key in the link, and saves the pairing.
+    func claim(name: String) async throws -> (Pairing, String) {
+        struct Device: Decodable { let id: String }
+        struct Claimed: Decodable { let token: String; let device: Device }
+        let conn = Connection(base: url, pin: pin)
+        let out: Claimed = try await conn.call("POST", "/pair/claim", token: nil, body: ["code": code, "name": name])
+        let p = Pairing(url: url, pin: pin, device: out.device.id)
+        try p.save(token: out.token)
+        return (p, out.token)
+    }
+}
+
+enum Keychain {
+    private static var query: [String: Any] { [
+        kSecClass as String: kSecClassGenericPassword,
+        kSecAttrService as String: "org.thenets.switchboard",
+        kSecAttrAccount as String: "token",
+    ] }
+
+    static var token: String? {
+        var q = query
+        q[kSecReturnData as String] = true
+        var out: CFTypeRef?
+        guard SecItemCopyMatching(q as CFDictionary, &out) == errSecSuccess, let data = out as? Data else { return nil }
+        return String(data: data, encoding: .utf8)
+    }
+
+    static func store(_ token: String) throws {
+        remove()
+        var q = query
+        q[kSecValueData as String] = Data(token.utf8)
+        q[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
+        let status = SecItemAdd(q as CFDictionary, nil)
+        if status != errSecSuccess {
+            throw APIError(message: "Couldn't keep the token in the keychain (\(status))")
+        }
+    }
+
+    static func remove() {
+        SecItemDelete(query as CFDictionary)
     }
 }

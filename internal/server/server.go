@@ -24,6 +24,7 @@ import (
 	"time"
 
 	"switchboard/internal/agent"
+	"switchboard/internal/auth"
 )
 
 // StandingInstruction goes in front of the first message a session gets.
@@ -68,6 +69,15 @@ type Config struct {
 	IdleGrace time.Duration
 	// PasteDelay is the pause between pasting text and pressing submit.
 	PasteDelay time.Duration
+	// Auth checks every API call's token; nil (tests only) lets all in.
+	Auth *auth.Store
+	// Pin is the server's TLS key pin, and RemoteURLs where devices reach
+	// it: both go into pairing codes.
+	Pin        string
+	RemoteURLs []string
+	// AgentEnv is extra environment for a host agent session (how its
+	// `switchboard speak` reaches and authenticates to this server).
+	AgentEnv func(session string) map[string]string
 }
 
 // Sandbox runs agent sessions in isolated containers (internal/host.Sandbox).
@@ -188,6 +198,11 @@ func (s *Server) StartSession(agentName, dir, name string) (Session, error) {
 	env := map[string]string{
 		"SWITCHBOARD_SESSION": id,
 		"SWITCHBOARD_URL":     s.cfg.URL,
+	}
+	if s.cfg.AgentEnv != nil {
+		for k, v := range s.cfg.AgentEnv(id) {
+			env[k] = v
+		}
 	}
 	argv := make([]string, len(def.Command))
 	for i, a := range def.Command {

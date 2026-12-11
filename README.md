@@ -69,9 +69,8 @@ phone), and replies that arrive while a session is open are read aloud
 (AVSpeechSynthesizer, a voice in the reply's language, the best installed
 one: Premium, then Enhanced, then the default; download them in Settings →
 Accessibility → Spoken Content → Voices; the speaker menu turns
-it off and picks English or Português). It talks to the server over the local network, at the address
-hard-coded in `ios/Sources/API.swift` (`defaultServer`; the gear button
-changes it in the app).
+it off and picks English or Português). It talks to the server over the local network, over TLS, after
+pairing once (below); the gear menu shows the pairing and unpairs.
 
 Speech recognition does not work in the simulator (it cannot load a
 recognizer); test voice on a device. `SB_VOICE_FILE=<audio file>` in the
@@ -82,10 +81,40 @@ bin/switchboard serve --lan        # loopback + this Mac's LAN/Tailscale IPs
 make ios-install IOS_TEAM_ID=<team> IOS_DEVICE=<iPhone name or id>
 ```
 
-**No authentication yet.** `--lan` lets anyone on the same Wi-Fi (or
-tailnet) drive the sessions. The server refuses to listen on anything but
-loopback, private LAN, link-local or Tailscale (100.64/10) addresses, so it
-is never on the public internet unless a router forwards the port.
+## Authentication and encryption
+
+Every connection is TLS and every call carries a token; nothing works
+without both, loopback included.
+
+- **TLS, pinned.** `serve` keeps one P-256 key in the state directory
+  (`tls-key.pem`, 0600) and makes a self-signed certificate for it on each
+  start. There is no CA: clients trust the key itself, by its pin (SHA-256
+  of the public point, base64url), which `serve` prints. Plain HTTP is
+  refused.
+- **Tokens per device.** `auth.json` holds each paired client's token as a
+  SHA-256 hash only. `switchboard devices` lists them, `switchboard revoke
+  DEVICE` cuts one off at once.
+- **Pairing.** `switchboard pair` makes a one-time code (10 minutes, single
+  use; ten wrong codes void every open code and pause claims for a minute)
+  and shows a `switchboard://pair?url=…&pin=…&code=…` link as a QR code. The
+  link carries the pin, so the very first connection is already to the
+  right server. On the iPhone, scan it in the app or with the Camera app
+  (the app asks before pairing, and shows the key to compare with the Mac's),
+  or paste it. Another CLI: `switchboard join LINK`. The token lives in the
+  iPhone's keychain (this device only) or in `~/.config/switchboard/client.json`
+  (0600).
+- **This Mac's CLI** needs no pairing: `serve` writes an owner token for it
+  into `client.json`, since anyone who can read the state directory owns the
+  server anyway.
+- **Roles.** `owner` (Luiz's devices) may do everything. `main` (for the main
+  session, `pair --role main`) reads everything, starts workers, sends and
+  interrupts, but never approves or denies a prompt, stops a session, or
+  manages devices. A host agent session gets a token derived from its session
+  id that may only `speak` for that session. Container agents have no network
+  path to the server at all; they reply through their outbox file.
+
+The server also still refuses to listen on anything but loopback, private
+LAN, link-local or Tailscale (100.64/10) addresses.
 
 ## Layout
 
@@ -93,7 +122,9 @@ is never on the public internet unless a router forwards the port.
 - `internal/server`: registry, screen watcher, HTTP API.
 - `internal/agent`: key files (`agents/*.toml`) and screen reading.
 - `internal/host`: the terminal holder (tmux).
-- `internal/client`: HTTP client used by the CLI.
+- `internal/client`: HTTPS client used by the CLI (pinned key, token).
+- `internal/auth`: devices, tokens, pairing codes, roles.
+- `internal/tlsx`: the server's TLS key and certificate, and pinning.
 - `internal/host/sandbox.go`: the container sandbox; `containers/opencode`
   its image.
 - `ios`: the iPhone app (`project.yml` for xcodegen, `Sources`).
