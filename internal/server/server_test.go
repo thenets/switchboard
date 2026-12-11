@@ -206,6 +206,7 @@ type fakeSandbox struct {
 	prepared int
 	removed  []string
 	failPrep bool
+	noRoom   bool
 }
 
 func (f *fakeSandbox) Prepare() error {
@@ -217,6 +218,12 @@ func (f *fakeSandbox) Prepare() error {
 }
 func (f *fakeSandbox) CheckImage(string) error      { return nil }
 func (f *fakeSandbox) CheckProjectDir(string) error { return nil }
+func (f *fakeSandbox) CheckRoom() error {
+	if f.noRoom {
+		return errors.New("the Docker VM has only 58 MiB of memory free")
+	}
+	return nil
+}
 func (f *fakeSandbox) Command(r host.RunSpec) []string {
 	f.last = r
 	return append([]string{"docker", "run", r.Name, r.Image}, r.Cmd...)
@@ -296,5 +303,18 @@ func TestLostSubmitIsPressedAgain(t *testing.T) {
 	}
 	if len(h.pasted) != 1 || enters != 1+maxResubmits {
 		t.Fatalf("pasted %d times, Enter %d times", len(h.pasted), enters)
+	}
+}
+
+func TestNoWorkerStartsWhenTheVMIsOutOfMemory(t *testing.T) {
+	h := newFakeHost()
+	s := newTestServer(t, t.TempDir(), h)
+	s.cfg.Sandbox.(*fakeSandbox).noRoom = true
+	_, err := s.StartSession("boxed", t.TempDir(), "", luiz)
+	if err == nil || !strings.Contains(err.Error(), "memory") {
+		t.Fatalf("start with no memory: %v, want a memory error", err)
+	}
+	if len(s.Sessions()) != 0 {
+		t.Errorf("a session was created anyway: %+v", s.Sessions())
 	}
 }

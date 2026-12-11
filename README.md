@@ -43,6 +43,13 @@ without touching the Mac:
 The firewall rules are applied when the server starts and again before
 every session; a session never starts without them.
 
+A worker also doesn't start unless the Docker VM has 640 MiB of memory free.
+An idle opencode worker holds about 250 MiB, and its first start peaks near
+600 MiB. Below that the VM's kernel kills it mid-start, and opencode then
+shows "No provider selected" or exits with ECONNREFUSED. Colima's default 2
+GiB fits the main session and about two workers; `colima start --memory 6`
+(a VM restart) fits about a dozen.
+
 Agents without a container (the `claude` key file) are refused unless the
 server runs with `--allow-host-agents`.
 

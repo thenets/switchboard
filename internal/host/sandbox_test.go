@@ -56,3 +56,13 @@ func TestControlNetworkReachesOnlyTheServer(t *testing.T) {
 		t.Fatalf("argv %s", argv)
 	}
 }
+
+func TestMemAvailable(t *testing.T) {
+	got, ok := memAvailable("MemTotal:        2005504 kB\nMemFree:           31744 kB\nMemAvailable:      59392 kB\n")
+	if !ok || got != 59392<<10 {
+		t.Fatalf("memAvailable = %d, %v", got, ok)
+	}
+	if _, ok := memAvailable("MemTotal: 1 kB\n"); ok {
+		t.Error("no MemAvailable line read as ok")
+	}
+}

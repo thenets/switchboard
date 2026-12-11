@@ -94,6 +94,7 @@ type Sandbox interface {
 	Prepare() error
 	CheckImage(image string) error
 	CheckProjectDir(dir string) error
+	CheckRoom() error
 	Command(r host.RunSpec) []string
 	ServerURL() string
 	Remove(name string) error
@@ -283,6 +284,9 @@ func (s *Server) checkWorker(def *agent.Def, dir string) error {
 			return err
 		}
 		if err := s.cfg.Sandbox.CheckImage(def.Container.Image); err != nil {
+			return err
+		}
+		if err := s.cfg.Sandbox.CheckRoom(); err != nil {
 			return err
 		}
 	}

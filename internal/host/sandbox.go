@@ -41,6 +41,10 @@ type Sandbox struct {
 	DNS            []string // public resolvers (private ones are firewalled)
 	Memory         string
 	PIDs           int
+	// MinAvailable is the memory (bytes) the VM must have free before a
+	// worker starts. Below it the kernel kills agents mid-start (opencode
+	// then shows "No provider selected" or dies with ECONNREFUSED).
+	MinAvailable int64
 	// SharedRoot is the only host folder the Docker VM can see; project
 	// folders must be inside it.
 	SharedRoot string
@@ -56,7 +60,8 @@ func DefaultSandbox() Sandbox {
 		VMShell:     []string{"colima", "ssh", "--", "sudo", "sh", "-c"},
 		DNS:         []string{"1.1.1.1", "9.9.9.9"},
 		Memory:      "1g", PIDs: 512,
-		SharedRoot: home,
+		MinAvailable: 640 << 20, // an opencode start peaks near 600 MiB
+		SharedRoot:   home,
 	}
 }
 
@@ -117,6 +122,42 @@ func (s Sandbox) Prepare() error {
 		return fmt.Errorf("applying the sandbox firewall in the Docker VM: %v: %s", err, out)
 	}
 	return nil
+}
+
+// CheckRoom refuses a new worker when the Docker VM is short of memory.
+func (s Sandbox) CheckRoom() error {
+	if s.MinAvailable <= 0 {
+		return nil
+	}
+	args := append(append([]string{}, s.VMShell[1:]...), "cat /proc/meminfo")
+	out, err := exec.Command(s.VMShell[0], args...).Output()
+	if err != nil {
+		return fmt.Errorf("reading the Docker VM's free memory: %v", err)
+	}
+	avail, ok := memAvailable(string(out))
+	if !ok {
+		return fmt.Errorf("reading the Docker VM's free memory: no MemAvailable line")
+	}
+	if avail < s.MinAvailable {
+		return fmt.Errorf("the Docker VM has only %d MiB of memory free and a worker needs %d MiB: stop a worker, or give the VM more memory (colima start --memory <GiB>)",
+			avail>>20, s.MinAvailable>>20)
+	}
+	return nil
+}
+
+// memAvailable reads MemAvailable (in bytes) from /proc/meminfo text.
+func memAvailable(meminfo string) (int64, bool) {
+	for _, line := range strings.Split(meminfo, "\n") {
+		f := strings.Fields(line)
+		if len(f) >= 2 && f[0] == "MemAvailable:" {
+			var kb int64
+			if _, err := fmt.Sscan(f[1], &kb); err != nil {
+				return 0, false
+			}
+			return kb << 10, true
+		}
+	}
+	return 0, false
 }
 
 // CheckImage says whether the image is built.
