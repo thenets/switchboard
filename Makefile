@@ -21,7 +21,7 @@ DOCKER_ARCH ?= $(shell docker info --format '{{.Architecture}}' 2>/dev/null | se
 # the repo); IOS_DEVICE a paired iPhone's name or id (xcrun devicectl list devices).
 IOS_TEAM_ID ?=
 IOS_DEVICE  ?=
-.PHONY: ios-project ios ios-install
+.PHONY: ios-project ios ios-install testflight
 ios-project:
 	cd ios && xcodegen generate --quiet --spec project.yml
 
@@ -37,3 +37,24 @@ ios-install: ios-project ## build signed, install and launch on IOS_DEVICE (USB 
 		-allowProvisioningUpdates -allowProvisioningDeviceRegistration build
 	xcrun devicectl device install app --device '$(IOS_DEVICE)' ios/build/DeviceDerivedData/Build/Products/Debug-iphoneos/Switchboard.app
 	xcrun devicectl device process launch --device '$(IOS_DEVICE)' org.thenets.switchboard
+
+# testflight: archive a release build and upload it to App Store Connect, with
+# the Apple account signed in to Xcode (Settings > Accounts). The build number
+# is a timestamp, so every upload is newer than the last.
+# Or, without a signed-in account, an App Store Connect API key: ASC_KEY_ID and
+# ASC_ISSUER_ID (not secret), with the .p8 at
+# ~/.appstoreconnect/private_keys/AuthKey_<ASC_KEY_ID>.p8 (never in the repo).
+IOS_BUILD ?= $(shell date -u +%Y%m%d%H%M)
+ASC_KEY_ID ?=
+ASC_ISSUER_ID ?=
+ASC_AUTH = $(if $(ASC_KEY_ID),-authenticationKeyPath $(HOME)/.appstoreconnect/private_keys/AuthKey_$(ASC_KEY_ID).p8 -authenticationKeyID $(ASC_KEY_ID) -authenticationKeyIssuerID $(ASC_ISSUER_ID))
+testflight: ios-project
+	@[ -n "$(IOS_TEAM_ID)" ] || { echo "set IOS_TEAM_ID"; exit 1; }
+	rm -rf ios/build/Switchboard.xcarchive ios/build/upload
+	IOS_TEAM_ID='$(IOS_TEAM_ID)' xcodebuild -quiet -project ios/Switchboard.xcodeproj -scheme Switchboard \
+		-configuration Release -destination 'generic/platform=iOS' -derivedDataPath ios/build/ArchiveDerivedData \
+		-archivePath ios/build/Switchboard.xcarchive -allowProvisioningUpdates $(ASC_AUTH) \
+		CURRENT_PROJECT_VERSION=$(IOS_BUILD) archive
+	sed 's/TEAM_ID/$(IOS_TEAM_ID)/' ios/ExportOptions.plist > ios/build/ExportOptions.plist
+	xcodebuild -exportArchive -archivePath ios/build/Switchboard.xcarchive \
+		-exportOptionsPlist ios/build/ExportOptions.plist -exportPath ios/build/upload -allowProvisioningUpdates $(ASC_AUTH)
