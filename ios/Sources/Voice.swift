@@ -223,15 +223,49 @@ final class Voice {
     func speak(_ text: String) {
         guard readReplies, !text.isEmpty else { return }
         let utterance = AVSpeechUtterance(string: text)
-        utterance.voice = AVSpeechSynthesisVoice(language: Self.languageCode(of: text) ?? locale.identifier)
+        utterance.voice = Self.bestVoice(for: Self.languageCode(of: text) ?? locale.identifier)
         try? AVAudioSession.sharedInstance().setCategory(.playback, mode: .spokenAudio, options: [.duckOthers])
         try? AVAudioSession.sharedInstance().setActive(true)
         synth.speak(utterance)
-        print("switchboard: speaking reply: \(text)")
+        print("switchboard: speaking reply (\(utterance.voice?.name ?? "default"), quality \(utterance.voice?.quality.rawValue ?? 0)): \(text)")
     }
 
     func stopSpeaking() {
         synth.stopSpeaking(at: .immediate)
+    }
+
+    /// The nicest installed voice for a language: Premium, then Enhanced
+    /// (both downloaded in Settings → Accessibility → Spoken Content →
+    /// Voices), then the default. Prefers the exact region (pt-BR) over
+    /// another of the same language (pt-PT).
+    static func bestVoice(for language: String) -> AVSpeechSynthesisVoice? {
+        let base = language.split(separator: "-").first.map(String.init) ?? language
+        func rank(_ v: AVSpeechSynthesisVoice) -> Int {
+            let quality: Int = switch v.quality {
+            case .premium: 2
+            case .enhanced: 1
+            default: 0
+            }
+            // Quality first, then the exact region; novelty voices last.
+            let region = v.language == language ? 1 : 0
+            let novelty = v.voiceTraits.contains(.isNoveltyVoice) ? -10 : 0
+            return quality * 10 + region + novelty
+        }
+        let candidates = AVSpeechSynthesisVoice.speechVoices().filter {
+            $0.language == language || $0.language.hasPrefix(base + "-")
+        }
+        return candidates.max { rank($0) < rank($1) } ?? AVSpeechSynthesisVoice(language: language)
+    }
+
+    /// For the menu: which voice replies in this language get.
+    func voiceDescription(for language: String) -> String {
+        guard let v = Self.bestVoice(for: language) else { return "system default" }
+        let quality = switch v.quality {
+        case .premium: "Premium"
+        case .enhanced: "Enhanced"
+        default: "default quality"
+        }
+        return "\(v.name), \(quality)"
     }
 
     /// The reply's own language, so a Portuguese answer gets a Portuguese voice.

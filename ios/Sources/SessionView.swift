@@ -68,6 +68,10 @@ struct SessionView: View {
                 Text("English").tag("en-US")
                 Text("Português").tag("pt-BR")
             }
+            Section("Voices reading replies") {
+                Text("English: \(voice.voiceDescription(for: "en-US"))")
+                Text("Português: \(voice.voiceDescription(for: "pt-BR"))")
+            }
         } label: {
             Image(systemName: voice.readReplies ? "speaker.wave.2.fill" : "speaker.slash.fill")
         }

@@ -66,7 +66,9 @@ request (or hold the button and let go to send, or tap again to send now).
 Speech framework,
 on-device recognition when the language supports it, so audio stays on the
 phone), and replies that arrive while a session is open are read aloud
-(AVSpeechSynthesizer, a voice in the reply's language; the speaker menu turns
+(AVSpeechSynthesizer, a voice in the reply's language, the best installed
+one: Premium, then Enhanced, then the default; download them in Settings →
+Accessibility → Spoken Content → Voices; the speaker menu turns
 it off and picks English or Português). It talks to the server over the local network, at the address
 hard-coded in `ios/Sources/API.swift` (`defaultServer`; the gear button
 changes it in the app).
