@@ -66,6 +66,12 @@ Sessions:
   interrupt SESSION                        send the agent's interrupt key
   stop SESSION                             kill the session
 
+Main session:
+  chat                                     talk to the main session (starts it if
+                                           needed); /approve ID, /deny ID, /quit
+  settings [main-starts-workers ask|free]  show or change: may the main session
+                                           start workers on its own, or ask first
+
 Work:
   send SESSION TEXT... [--no-wait] [--timeout DUR]
                                            send a message, print the spoken reply
@@ -129,6 +135,10 @@ func main() {
 		err = cmdDevices()
 	case "revoke":
 		err = cmdRevoke(args)
+	case "settings":
+		err = cmdSettings(args)
+	case "chat":
+		err = cmdChat(args)
 	case "help", "-h", "--help":
 		fmt.Print(usage)
 	default:
@@ -216,6 +226,9 @@ func serve(args []string) error {
 	}
 	exe, _ = filepath.EvalSymlinks(exe)
 	sandbox := host.DefaultSandbox()
+	if _, port, err := net.SplitHostPort(local); err == nil {
+		fmt.Sscan(port, &sandbox.ServerPort) // the main session's one way in
+	}
 	if err := sandbox.Prepare(); err != nil {
 		// Not fatal: container sessions retry it and refuse to start without it.
 		fmt.Fprintln(os.Stderr, "switchboard: warning:", err)
@@ -223,16 +236,17 @@ func serve(args []string) error {
 		fmt.Fprintf(os.Stderr, "switchboard: sandbox ready (docker network %s, LAN and Mac firewalled off)\n", sandbox.Network)
 	}
 	srv, err := server.New(server.Config{
-		StateDir:   *state,
-		URL:        localURL,
-		Exe:        exe,
-		Agents:     defs,
-		Host:       host.Tmux{Socket: *socket},
-		Sandbox:    sandbox,
-		AllowHost:  *allowHost,
-		Auth:       store,
-		Pin:        pin,
-		RemoteURLs: remote,
+		StateDir:    *state,
+		URL:         localURL,
+		Exe:         exe,
+		Agents:      defs,
+		Host:        host.Tmux{Socket: *socket},
+		Sandbox:     sandbox,
+		AllowHost:   *allowHost,
+		Auth:        store,
+		Pin:         pin,
+		RemoteURLs:  remote,
+		MainKeyFile: filepath.Join(configDir(), "anthropic-api-key"),
 		AgentEnv: func(session string) map[string]string {
 			// A host agent's `switchboard speak` may speak for its own
 			// session and nothing else.

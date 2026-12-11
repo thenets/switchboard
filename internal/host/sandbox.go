@@ -5,6 +5,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"sort"
 	"strings"
 )
 
@@ -20,16 +21,26 @@ import (
 //     internet works (the models), the LAN, the Mac and the Switchboard
 //     server do not. The agent replies through the outbox, not the network.
 //
+// The main session runs on a second network (bridge sbc0, "control") with
+// the same rules plus one exception: it may open TCP connections to the
+// Switchboard server's port on the Mac (HostGateway:ServerPort), so it can
+// drive workers with its main-role token. Nothing else on the LAN or the Mac.
+//
 // The firewall lives in the Docker VM (Colima here), so VMShell runs a
 // command there. Rules are re-applied before every session (a VM restart
 // drops them) and a session never starts if that fails.
 type Sandbox struct {
-	Network string   // docker network name
-	Bridge  string   // its bridge interface in the VM
-	VMShell []string // runs a command as a shell in the Docker VM
-	DNS     []string // public resolvers (private ones are firewalled)
-	Memory  string
-	PIDs    int
+	Network string // docker network name
+	Bridge  string // its bridge interface in the VM
+	// The main session's network, and the one address it may reach.
+	ControlNetwork string
+	ControlBridge  string
+	HostGateway    string   // the Mac, as the Docker VM sees it
+	ServerPort     int      // the Switchboard server's port there
+	VMShell        []string // runs a command as a shell in the Docker VM
+	DNS            []string // public resolvers (private ones are firewalled)
+	Memory         string
+	PIDs           int
 	// SharedRoot is the only host folder the Docker VM can see; project
 	// folders must be inside it.
 	SharedRoot string
@@ -40,9 +51,11 @@ func DefaultSandbox() Sandbox {
 	home, _ := os.UserHomeDir()
 	return Sandbox{
 		Network: "switchboard", Bridge: "sb0",
-		VMShell: []string{"colima", "ssh", "--", "sudo", "sh", "-c"},
-		DNS:     []string{"1.1.1.1", "9.9.9.9"},
-		Memory:  "1g", PIDs: 512,
+		ControlNetwork: "switchboard-control", ControlBridge: "sbc0",
+		HostGateway: "192.168.5.2", // Colima's host.docker.internal
+		VMShell:     []string{"colima", "ssh", "--", "sudo", "sh", "-c"},
+		DNS:         []string{"1.1.1.1", "9.9.9.9"},
+		Memory:      "1g", PIDs: 512,
 		SharedRoot: home,
 	}
 }
@@ -51,26 +64,52 @@ func DefaultSandbox() Sandbox {
 // gateway (the Mac), Tailscale, link-local and other Docker networks.
 var blockedNets = []string{"10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "100.64.0.0/10", "169.254.0.0/16"}
 
-// firewallScript is idempotent: a chain of its own, hooked once.
+// firewallScript is idempotent: chains of its own, hooked once.
 func (s Sandbox) firewallScript() string {
 	var b strings.Builder
-	b.WriteString("set -e; iptables -N SWITCHBOARD 2>/dev/null || true; iptables -F SWITCHBOARD; ")
-	for _, n := range blockedNets {
-		fmt.Fprintf(&b, "iptables -A SWITCHBOARD -d %s -j DROP; ", n)
+	b.WriteString("set -e; ")
+	chain := func(name, bridge, allow string) {
+		fmt.Fprintf(&b, "iptables -N %[1]s 2>/dev/null || true; iptables -F %[1]s; ", name)
+		if allow != "" {
+			fmt.Fprintf(&b, "iptables -A %s %s -j RETURN; ", name, allow)
+		}
+		for _, n := range blockedNets {
+			fmt.Fprintf(&b, "iptables -A %s -d %s -j DROP; ", name, n)
+		}
+		fmt.Fprintf(&b, "iptables -C DOCKER-USER -i %[1]s -j %[2]s 2>/dev/null || iptables -I DOCKER-USER -i %[1]s -j %[2]s; ", bridge, name)
+		fmt.Fprintf(&b, "iptables -C INPUT -i %[1]s -j DROP 2>/dev/null || iptables -I INPUT -i %[1]s -j DROP; ", bridge)
 	}
-	fmt.Fprintf(&b, "iptables -C DOCKER-USER -i %[1]s -j SWITCHBOARD 2>/dev/null || iptables -I DOCKER-USER -i %[1]s -j SWITCHBOARD; ", s.Bridge)
-	fmt.Fprintf(&b, "iptables -C INPUT -i %[1]s -j DROP 2>/dev/null || iptables -I INPUT -i %[1]s -j DROP", s.Bridge)
+	chain("SWITCHBOARD", s.Bridge, "")
+	if s.ControlNetwork != "" {
+		chain("SWITCHBOARD-CTL", s.ControlBridge, fmt.Sprintf("-d %s/32 -p tcp --dport %d", s.HostGateway, s.ServerPort))
+	}
+	b.WriteString("true")
 	return b.String()
 }
 
-// Prepare makes sure the network exists and the firewall is in place.
+// ServerURL is how a container on the control network reaches the server.
+func (s Sandbox) ServerURL() string {
+	return fmt.Sprintf("https://%s:%d", s.HostGateway, s.ServerPort)
+}
+
+// Prepare makes sure the networks exist and the firewall is in place.
 func (s Sandbox) Prepare() error {
-	if err := exec.Command("docker", "network", "inspect", s.Network).Run(); err != nil {
+	nets := [][2]string{{s.Network, s.Bridge}}
+	if s.ControlNetwork != "" {
+		if s.ServerPort == 0 || s.HostGateway == "" {
+			return fmt.Errorf("control network: no server port or host address set")
+		}
+		nets = append(nets, [2]string{s.ControlNetwork, s.ControlBridge})
+	}
+	for _, n := range nets {
+		if err := exec.Command("docker", "network", "inspect", n[0]).Run(); err == nil {
+			continue
+		}
 		out, err := exec.Command("docker", "network", "create", "--driver", "bridge",
-			"-o", "com.docker.network.bridge.name="+s.Bridge,
-			"-o", "com.docker.network.bridge.enable_icc=false", s.Network).CombinedOutput()
+			"-o", "com.docker.network.bridge.name="+n[1],
+			"-o", "com.docker.network.bridge.enable_icc=false", n[0]).CombinedOutput()
 		if err != nil {
-			return fmt.Errorf("creating docker network %s: %v: %s", s.Network, err, out)
+			return fmt.Errorf("creating docker network %s: %v: %s", n[0], err, out)
 		}
 	}
 	args := append(append([]string{}, s.VMShell[1:]...), s.firewallScript())
@@ -104,21 +143,57 @@ func (s Sandbox) CheckProjectDir(dir string) error {
 	return nil
 }
 
+// RunSpec says what one sandboxed session gets.
+type RunSpec struct {
+	Name, Image string
+	ProjectDir  string // mounted read-write at /work; empty for none
+	OutboxDir   string // mounted at /switchboard
+	Control     bool   // the main session's network instead of the workers'
+	Mounts      []Mount
+	Env         map[string]string // not secret: it shows in `ps`
+	Cmd         []string
+}
+
+// Mount is one extra bind mount.
+type Mount struct {
+	Host, Container string
+	ReadOnly        bool
+}
+
 // Command is the argv that runs one sandboxed session in a terminal.
-func (s Sandbox) Command(name, image, projectDir, outboxDir string, env map[string]string, cmd []string) []string {
-	argv := []string{"docker", "run", "--rm", "-it", "--name", name, "--hostname", name,
-		"--network", s.Network,
+func (s Sandbox) Command(r RunSpec) []string {
+	network := s.Network
+	if r.Control {
+		network = s.ControlNetwork
+	}
+	argv := []string{"docker", "run", "--rm", "-it", "--name", r.Name, "--hostname", r.Name,
+		"--network", network,
 		"--cap-drop", "ALL", "--security-opt", "no-new-privileges",
 		"--memory", s.Memory, "--pids-limit", fmt.Sprint(s.PIDs),
-		"-v", projectDir + ":/work", "-v", outboxDir + ":/switchboard", "-w", "/work"}
+		"-v", r.OutboxDir + ":/switchboard"}
+	if r.ProjectDir != "" {
+		argv = append(argv, "-v", r.ProjectDir+":/work", "-w", "/work")
+	}
+	for _, m := range r.Mounts {
+		v := m.Host + ":" + m.Container
+		if m.ReadOnly {
+			v += ":ro"
+		}
+		argv = append(argv, "-v", v)
+	}
 	for _, d := range s.DNS {
 		argv = append(argv, "--dns", d)
 	}
-	for k, v := range env {
-		argv = append(argv, "-e", k+"="+v)
+	keys := make([]string, 0, len(r.Env))
+	for k := range r.Env {
+		keys = append(keys, k)
 	}
-	argv = append(argv, image)
-	return append(argv, cmd...)
+	sort.Strings(keys)
+	for _, k := range keys {
+		argv = append(argv, "-e", k+"="+r.Env[k])
+	}
+	argv = append(argv, r.Image)
+	return append(argv, r.Cmd...)
 }
 
 // Remove stops and deletes a session's container (it is --rm, so this only

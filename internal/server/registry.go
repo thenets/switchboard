@@ -44,9 +44,15 @@ type Session struct {
 	ExitCode  string `json:"exit_code,omitempty"`
 	// Container sessions: the container's name, and the outbox folder its
 	// `switchboard speak` writes to (read up to OutboxRead bytes).
-	Container  string    `json:"container,omitempty"`
-	Outbox     string    `json:"outbox,omitempty"`
-	OutboxRead int64     `json:"outbox_read,omitempty"`
+	Container  string `json:"container,omitempty"`
+	Outbox     string `json:"outbox,omitempty"`
+	OutboxRead int64  `json:"outbox_read,omitempty"`
+	// PendingStart: the main session asked for this worker and Luiz has not
+	// answered yet; there is no terminal. StartedBy says who asked.
+	PendingStart bool   `json:"pending_start,omitempty"`
+	StartedBy    string `json:"started_by,omitempty"`
+	// MainDevice is the main session's token (auth device), revoked at its end.
+	MainDevice string    `json:"main_device,omitempty"`
 	Created    time.Time `json:"created"`
 	Updated    time.Time `json:"updated"`
 }
@@ -90,6 +96,7 @@ type registry struct {
 	Sessions []*Session `json:"sessions"`
 	Tasks    []*Task    `json:"tasks"`
 	Seq      int64      `json:"seq"`
+	Settings Settings   `json:"settings"`
 }
 
 func loadRegistry(path string) (*registry, error) {

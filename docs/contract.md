@@ -73,4 +73,4 @@ idle.
 
 ## Not yet
 
-The permissions gate for starting workers, the main session, push notifications, other agents' key files.
+Push notifications to the phone, other agents' key files.

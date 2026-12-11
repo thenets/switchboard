@@ -2,8 +2,8 @@
 
 A self-hosted server that runs coding-agent sessions (Claude Code today, any
 terminal agent through a key file), sends them messages and collects their
-answers. Voice clients and the main session come later; for now the client is
-the `switchboard` CLI.
+answers. Luiz talks to it from the iPhone app (voice) or the `switchboard`
+CLI, and a main session (Claude) drives the workers for him.
 
 Design and plans live in OpenLinear, project "Switchboard" (TN-468 to TN-479).
 How the server talks to sessions: [docs/contract.md](docs/contract.md).
@@ -56,6 +56,40 @@ or `switchboard deny foo` from another terminal. `switchboard attach foo`
 opens the real terminal; detach with `C-b d`.
 
 Other commands: `switchboard help`.
+
+## Main session
+
+The main session is Luiz's assistant: he talks to it, it drives workers.
+It is `containers/main/main.mjs`, a Claude Agent SDK program (Claude Sonnet
+5.5, no built-in tools) run like any agent, from `agents/main.toml`, in a
+terminal held by the server.
+
+```sh
+make agent-images                  # also builds switchboard-main:1
+bin/switchboard chat               # starts it if needed, then talk to it
+bin/switchboard settings main-starts-workers ask|free
+```
+
+- **Its tools** call the switchboard CLI with a token of the `main` role: list
+  sessions and agents, start a worker, send a worker a task, read its tasks or
+  screen, interrupt it, and `speak` to Luiz. It can never approve, deny or
+  stop anything; the server refuses, whatever the model asks for.
+- **Starting workers.** By default (`ask`) a start it asks for is held as a
+  session waiting on a `start` prompt, with no terminal, until Luiz approves
+  it (phone, `switchboard approve`, or `/approve` in `chat`). With `free` it
+  starts them itself. Only Luiz starts the main session, and only one runs.
+- **Results come to it.** It follows the server's events; a worker's finished
+  task, a prompt waiting on Luiz, a start or an exit is pushed into its
+  conversation (one turn at a time) as a `[switchboard event]` message, and it
+  tells Luiz when it matters. What it says unasked shows in the conversation
+  as a reply with no request.
+- **Its container** is like a worker's, with no project folder, on its own
+  network (`switchboard-control`, bridge `sbc0`): the internet (the Claude
+  API) plus the server's port on the Mac (`192.168.5.2:7317`, Colima's host
+  address), nothing else on the LAN or the Mac. Its token (issued when it
+  starts, revoked when it ends) and the Anthropic API key
+  (`~/.config/switchboard/anthropic-api-key`, 0600) are mounted read-only,
+  never put in argv or the environment.
 
 ## iPhone app (test build)
 
@@ -126,7 +160,7 @@ LAN, link-local or Tailscale (100.64/10) addresses.
 - `internal/auth`: devices, tokens, pairing codes, roles.
 - `internal/tlsx`: the server's TLS key and certificate, and pinning.
 - `internal/host/sandbox.go`: the container sandbox; `containers/opencode`
-  its image.
+  the worker image, `containers/main` the main session.
 - `ios`: the iPhone app (`project.yml` for xcodegen, `Sources`).
 
 `make test` runs the unit tests; they need neither tmux nor an agent.

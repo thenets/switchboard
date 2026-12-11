@@ -33,7 +33,19 @@ type Prompt struct {
 // Container says which image a sandboxed agent runs in.
 type Container struct {
 	Image string `toml:"image"`
+	// Role "main" marks the main session: its container may reach the
+	// Switchboard server (and only that, on the LAN side) with a token of
+	// the main role. Workers ("" ) reach nothing but the internet.
+	Role string `toml:"role"`
 }
+
+// IsMain says whether d is the main session's agent.
+func (d *Def) IsMain() bool { return d.Container != nil && d.Container.Role == "main" }
+
+// WantsStandingInstruction says whether the server should put its spoken-reply
+// instruction in front of the first message (agents with their own built-in
+// instructions, like the main session, say no).
+func (d *Def) WantsStandingInstruction() bool { return d.Standing == nil || *d.Standing }
 
 // Def is one agent's key file.
 type Def struct {
@@ -50,6 +62,8 @@ type Def struct {
 	Prompts []*Prompt `toml:"prompts"`
 	// Container, when set, runs Command inside a sandboxed container.
 	Container *Container `toml:"container"`
+	// Standing is standing_instruction (default true).
+	Standing *bool `toml:"standing_instruction"`
 
 	busyRe, readyRe *regexp.Regexp
 }

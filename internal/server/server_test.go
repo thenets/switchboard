@@ -5,6 +5,8 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"switchboard/internal/auth"
+	"switchboard/internal/host"
 	"sync"
 	"testing"
 	"time"
@@ -99,7 +101,7 @@ func newTestServer(t *testing.T, dir string, h *fakeHost) *Server {
 func TestMessageRoundTrip(t *testing.T) {
 	h := newFakeHost()
 	s := newTestServer(t, t.TempDir(), h)
-	sess, err := s.StartSession("fake", t.TempDir(), "demo")
+	sess, err := s.StartSession("fake", t.TempDir(), "demo", luiz)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -159,7 +161,7 @@ func TestMessageRoundTrip(t *testing.T) {
 func TestFinishedWithoutSpeaking(t *testing.T) {
 	h := newFakeHost()
 	s := newTestServer(t, t.TempDir(), h)
-	sess, _ := s.StartSession("fake", t.TempDir(), "")
+	sess, _ := s.StartSession("fake", t.TempDir(), "", luiz)
 	h.set(sess.Terminal, "> ")
 	s.Tick()
 	task, _ := s.Send(sess.ID, "do it")
@@ -180,8 +182,8 @@ func TestRestartMarksGoneSessionsLost(t *testing.T) {
 	dir := t.TempDir()
 	h := newFakeHost()
 	s := newTestServer(t, dir, h)
-	alive, _ := s.StartSession("fake", t.TempDir(), "alive")
-	dead, _ := s.StartSession("fake", t.TempDir(), "dead")
+	alive, _ := s.StartSession("fake", t.TempDir(), "alive", luiz)
+	dead, _ := s.StartSession("fake", t.TempDir(), "dead", luiz)
 	task, _ := s.Send("dead", "hello")
 
 	// The server goes away; one terminal dies meanwhile.
@@ -200,6 +202,7 @@ func TestRestartMarksGoneSessionsLost(t *testing.T) {
 }
 
 type fakeSandbox struct {
+	last     host.RunSpec
 	prepared int
 	removed  []string
 	failPrep bool
@@ -214,15 +217,17 @@ func (f *fakeSandbox) Prepare() error {
 }
 func (f *fakeSandbox) CheckImage(string) error      { return nil }
 func (f *fakeSandbox) CheckProjectDir(string) error { return nil }
-func (f *fakeSandbox) Command(name, image, dir, outbox string, env map[string]string, cmd []string) []string {
-	return append([]string{"docker", "run", name, image}, cmd...)
+func (f *fakeSandbox) Command(r host.RunSpec) []string {
+	f.last = r
+	return append([]string{"docker", "run", r.Name, r.Image}, r.Cmd...)
 }
+func (f *fakeSandbox) ServerURL() string        { return "https://192.168.5.2:7317" }
 func (f *fakeSandbox) Remove(name string) error { f.removed = append(f.removed, name); return nil }
 
 func TestContainerSessionRepliesThroughOutbox(t *testing.T) {
 	h := newFakeHost()
 	s := newTestServer(t, t.TempDir(), h)
-	sess, err := s.StartSession("boxed", t.TempDir(), "")
+	sess, err := s.StartSession("boxed", t.TempDir(), "", luiz)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -259,11 +264,13 @@ func TestSandboxRules(t *testing.T) {
 	h := newFakeHost()
 	s := newTestServer(t, t.TempDir(), h)
 	s.cfg.AllowHost = false
-	if _, err := s.StartSession("fake", t.TempDir(), ""); err == nil {
+	if _, err := s.StartSession("fake", t.TempDir(), "", luiz); err == nil {
 		t.Error("a host agent started without --allow-host-agents")
 	}
 	s.cfg.Sandbox.(*fakeSandbox).failPrep = true
-	if _, err := s.StartSession("boxed", t.TempDir(), ""); err == nil {
+	if _, err := s.StartSession("boxed", t.TempDir(), "", luiz); err == nil {
 		t.Error("a container session started without its firewall")
 	}
 }
+
+var luiz = auth.Caller{Role: auth.Owner, Name: "test"}

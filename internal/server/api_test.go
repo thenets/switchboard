@@ -20,7 +20,7 @@ func TestAPIRights(t *testing.T) {
 		t.Fatal(err)
 	}
 	s.cfg.Auth = store
-	sess, err := s.StartSession("fake", t.TempDir(), "")
+	sess, err := s.StartSession("fake", t.TempDir(), "", luiz)
 	if err != nil {
 		t.Fatal(err)
 	}

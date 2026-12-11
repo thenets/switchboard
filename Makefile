@@ -11,6 +11,10 @@ test:
 OPENCODE_VERSION ?= 2.5.1
 agent-images:
 	docker build -t switchboard-opencode:$(OPENCODE_VERSION) --build-arg OPENCODE_VERSION=$(OPENCODE_VERSION) containers/opencode
+	GOOS=linux GOARCH=$(DOCKER_ARCH) CGO_ENABLED=0 go build -o containers/main/switchboard ./cmd/switchboard
+	docker build -t switchboard-main:1 containers/main
+
+DOCKER_ARCH ?= $(shell docker info --format '{{.Architecture}}' 2>/dev/null | sed 's/aarch64/arm64/; s/x86_64/amd64/')
 
 # iPhone app (ios/). The project is generated from ios/project.yml (xcodegen).
 # ios-install: IOS_TEAM_ID is the developer team that signs (never written in

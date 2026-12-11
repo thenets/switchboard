@@ -1,0 +1,175 @@
+package main
+
+import (
+	"bufio"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"os/signal"
+	"strings"
+	"time"
+
+	"switchboard/internal/client"
+	"switchboard/internal/server"
+)
+
+func cmdSettings(args []string) error {
+	c := api()
+	var st server.Settings
+	if len(args) == 0 {
+		if err := c.Do("GET", "/settings", nil, &st); err != nil {
+			return err
+		}
+	} else {
+		if len(args) != 2 || args[0] != "main-starts-workers" {
+			return errors.New("usage: switchboard settings [main-starts-workers ask|free]")
+		}
+		if err := c.Do("PUT", "/settings", server.Settings{MainStartsWorkers: args[1]}, &st); err != nil {
+			return err
+		}
+	}
+	what := "asks you first (approve or deny the start)"
+	if st.MainStartsWorkers == server.StartFree {
+		what = "starts them on its own"
+	}
+	fmt.Printf("main-starts-workers %s: the main session %s\n", st.MainStartsWorkers, what)
+	return nil
+}
+
+// cmdChat is a terminal stand-in for the iPhone: lines go to the main
+// session, its spoken replies and anything that needs Luiz come back.
+func cmdChat(args []string) error {
+	c := api()
+	m, err := mainSession(c)
+	if err != nil {
+		return err
+	}
+	fmt.Printf("talking to the main session %s. /approve ID, /deny ID, /quit\n", m.ID)
+
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
+	defer stop()
+	names := map[string]string{}
+	go func() {
+		_ = c.Events(ctx, "", func(b []byte) {
+			var e server.Event
+			if json.Unmarshal(b, &e) != nil {
+				return
+			}
+			switch {
+			case e.Type == "speak" && e.Session == m.ID:
+				fmt.Printf("\rmain: %s\n> ", e.Text)
+			case e.Type == "task.done" && e.Session == m.ID && strings.HasPrefix(e.Text, "finished without"):
+				fmt.Printf("\r(main finished without a spoken reply)\n> ")
+			case e.Type == "session.prompt":
+				label := e.Session
+				if n := names[e.Session]; n != "" {
+					label += " " + n
+				} else {
+					var s server.Session
+					if c.Do("GET", "/sessions/"+e.Session, nil, &s) == nil && s.Name != "" {
+						names[e.Session] = s.Name
+						label += " " + s.Name
+					}
+				}
+				fmt.Printf("\rneeds you [%s, %s]:\n%s\n  /approve %s  or  /deny %s\n> ", label, e.Status, indent(lastLines(e.Text, 6)), e.Session, e.Session)
+			case e.Type == "session.status" && e.Session == m.ID && (e.Status == server.SessExited || e.Status == server.SessLost):
+				fmt.Printf("\rthe main session %s: %s\n", e.Status, e.Text)
+				stop()
+			}
+		})
+	}()
+
+	in := bufio.NewScanner(os.Stdin)
+	lines := make(chan string)
+	go func() {
+		for in.Scan() {
+			lines <- in.Text()
+		}
+		close(lines)
+	}()
+	fmt.Print("> ")
+	for {
+		select {
+		case <-ctx.Done():
+			fmt.Println()
+			return nil
+		case line, ok := <-lines:
+			if !ok {
+				return nil
+			}
+			line = strings.TrimSpace(line)
+			switch {
+			case line == "":
+			case line == "/quit":
+				return nil
+			case strings.HasPrefix(line, "/approve ") || strings.HasPrefix(line, "/deny "):
+				verb, id, _ := strings.Cut(strings.TrimPrefix(line, "/"), " ")
+				var out struct{ Prompt string }
+				if err := c.Do("POST", "/sessions/"+strings.TrimSpace(id)+"/"+verb, nil, &out); err != nil {
+					fmt.Println("error:", err)
+				} else {
+					fmt.Printf("%s: %s\n", verb, out.Prompt)
+				}
+			default:
+				if err := c.Do("POST", "/sessions/"+m.ID+"/messages", map[string]string{"text": line}, nil); err != nil {
+					fmt.Println("error:", err)
+				}
+			}
+			fmt.Print("> ")
+		}
+	}
+}
+
+// mainSession finds the live main session, or starts one and waits for it.
+func mainSession(c *client.Client) (server.Session, error) {
+	var agents []struct{ Name, Role string }
+	if err := c.Do("GET", "/agents", nil, &agents); err != nil {
+		return server.Session{}, err
+	}
+	name := ""
+	for _, a := range agents {
+		if a.Role == "main" {
+			name = a.Name
+		}
+	}
+	if name == "" {
+		return server.Session{}, errors.New("no agent key file has [container] role = \"main\"")
+	}
+	var ss []server.Session
+	if err := c.Do("GET", "/sessions", nil, &ss); err != nil {
+		return server.Session{}, err
+	}
+	for _, s := range ss {
+		if s.Agent == name && s.Status != server.SessExited && s.Status != server.SessLost {
+			return s, nil
+		}
+	}
+	fmt.Println("starting the main session…")
+	home, _ := os.UserHomeDir()
+	var s server.Session
+	if err := c.Do("POST", "/sessions", map[string]string{"agent": name, "dir": home, "name": "main"}, &s); err != nil {
+		return s, err
+	}
+	for deadline := time.Now().Add(90 * time.Second); time.Now().Before(deadline); time.Sleep(time.Second) {
+		if err := c.Do("GET", "/sessions/"+s.ID, nil, &s); err != nil {
+			return s, err
+		}
+		switch s.Status {
+		case server.SessIdle:
+			return s, nil
+		case server.SessExited, server.SessLost:
+			return s, fmt.Errorf("the main session %s before it was ready; see: switchboard screen %s", s.Status, s.ID)
+		}
+	}
+	return s, fmt.Errorf("the main session is not ready after 90s; see: switchboard screen %s", s.ID)
+}
+
+func lastLines(s string, n int) string {
+	l := strings.Split(strings.TrimRight(s, "\n"), "\n")
+	if len(l) > n {
+		l = l[len(l)-n:]
+	}
+	return strings.Join(l, "\n")
+}

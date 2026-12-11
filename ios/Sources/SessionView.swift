@@ -226,12 +226,15 @@ private struct Exchange: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
-            HStack {
-                Spacer(minLength: 40)
-                Text(task.text)
-                    .padding(10)
-                    .background(Color.accentColor, in: RoundedRectangle(cornerRadius: 16))
-                    .foregroundStyle(.white)
+            // The main session also speaks unasked (a worker finished): no bubble of yours then.
+            if !task.text.isEmpty {
+                HStack {
+                    Spacer(minLength: 40)
+                    Text(task.text)
+                        .padding(10)
+                        .background(Color.accentColor, in: RoundedRectangle(cornerRadius: 16))
+                        .foregroundStyle(.white)
+                }
             }
             HStack {
                 answer

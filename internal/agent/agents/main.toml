@@ -1,0 +1,26 @@
+# The main session: Luiz's voice assistant that drives the workers
+# (containers/main/main.mjs, Claude via the Agent SDK). Start it with
+# `switchboard chat`, or `switchboard start main`; only Luiz may.
+#
+# [container] role = "main" gives it what workers never get: the control
+# network (the internet plus the switchboard server's port, nothing else on
+# the LAN), a main-role token for its own session, and the Anthropic API key
+# from ~/.config/switchboard/anthropic-api-key, both mounted read-only. It
+# has no project folder. Its own system prompt tells it how to reply, so the
+# server's standing instruction is left out.
+
+name = "main"
+standing_instruction = false
+command = ["node", "/app/main.mjs"]
+
+[container]
+image = "switchboard-main:1"
+role = "main"
+
+[keys]
+submit = ["Enter"]
+interrupt = ["Escape"]
+
+[screen]
+busy = "esc to interrupt"
+ready = "(?m)^main>( |$)"

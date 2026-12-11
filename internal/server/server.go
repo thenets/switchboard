@@ -25,6 +25,7 @@ import (
 
 	"switchboard/internal/agent"
 	"switchboard/internal/auth"
+	"switchboard/internal/host"
 )
 
 // StandingInstruction goes in front of the first message a session gets.
@@ -78,6 +79,8 @@ type Config struct {
 	// AgentEnv is extra environment for a host agent session (how its
 	// `switchboard speak` reaches and authenticates to this server).
 	AgentEnv func(session string) map[string]string
+	// MainKeyFile is the Anthropic API key the main session uses (0600).
+	MainKeyFile string
 }
 
 // Sandbox runs agent sessions in isolated containers (internal/host.Sandbox).
@@ -85,7 +88,8 @@ type Sandbox interface {
 	Prepare() error
 	CheckImage(image string) error
 	CheckProjectDir(dir string) error
-	Command(name, image, projectDir, outboxDir string, env map[string]string, cmd []string) []string
+	Command(r host.RunSpec) []string
+	ServerURL() string
 	Remove(name string) error
 }
 
@@ -123,7 +127,7 @@ func New(cfg Config) (*Server, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	for _, sess := range reg.Sessions {
-		if !sess.live() {
+		if !sess.live() || sess.PendingStart { // a pending start has no terminal yet
 			continue
 		}
 		exists, exited, code := cfg.Host.Status(sess.Terminal)
@@ -147,40 +151,74 @@ func (c Config) eventsPath() string   { return filepath.Join(c.StateDir, "events
 
 // ---- public operations (called by the API) ----
 
-// StartSession launches an agent in a new terminal.
-func (s *Server) StartSession(agentName, dir, name string) (Session, error) {
+// Who may start workers without asking Luiz first.
+const (
+	StartAsk  = "ask"  // the main session's starts wait for Luiz's approval
+	StartFree = "free" // the main session starts workers on its own
+)
+
+// Settings are Luiz's switches, kept in the registry.
+type Settings struct {
+	MainStartsWorkers string `json:"main_starts_workers"` // StartAsk (default) or StartFree
+}
+
+// Settings returns the current settings.
+func (s *Server) Settings() Settings {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.settingsLocked()
+}
+
+func (s *Server) settingsLocked() Settings {
+	st := s.reg.Settings
+	if st.MainStartsWorkers != StartFree {
+		st.MainStartsWorkers = StartAsk
+	}
+	return st
+}
+
+// SetSettings changes the settings (owner only, in the API).
+func (s *Server) SetSettings(st Settings) (Settings, error) {
+	if st.MainStartsWorkers != StartAsk && st.MainStartsWorkers != StartFree {
+		return Settings{}, fmt.Errorf("main_starts_workers must be %q or %q", StartAsk, StartFree)
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.reg.Settings = st
+	s.emit(Event{Type: "settings", Text: "main_starts_workers=" + st.MainStartsWorkers})
+	s.saveLocked()
+	return st, nil
+}
+
+// StartSession starts an agent in a new terminal for caller. A worker the
+// main session asks for waits for Luiz's approval unless the setting says
+// otherwise; the main session itself is started by Luiz only.
+func (s *Server) StartSession(agentName, dir, name string, caller auth.Caller) (Session, error) {
 	def, ok := s.cfg.Agents[agentName]
 	if !ok {
 		return Session{}, fmt.Errorf("unknown agent %q (have: %s)", agentName, strings.Join(agent.Names(s.cfg.Agents), ", "))
 	}
-	if st, err := os.Stat(dir); err != nil || !st.IsDir() || !filepath.IsAbs(dir) {
-		return Session{}, fmt.Errorf("dir must be an existing absolute directory: %q", dir)
+	if def.IsMain() {
+		if caller.Role != auth.Owner {
+			return Session{}, errors.New("only Luiz starts the main session")
+		}
+		dir = "" // it gets no project folder
+	} else if err := s.checkWorker(def, dir); err != nil {
+		return Session{}, err
 	}
-	if def.Container == nil && !s.cfg.AllowHost {
-		return Session{}, fmt.Errorf("agent %q runs directly on this Mac, not in a container; start the server with --allow-host-agents to allow it", agentName)
-	}
-	if def.Container != nil {
-		if s.cfg.Sandbox == nil {
-			return Session{}, fmt.Errorf("agent %q needs the container sandbox, which this server has not set up", agentName)
-		}
-		if err := s.cfg.Sandbox.CheckProjectDir(dir); err != nil {
-			return Session{}, err
-		}
-		if err := s.cfg.Sandbox.CheckImage(def.Container.Image); err != nil {
-			return Session{}, err
-		}
-		// Every time: a restart of the Docker VM drops the firewall rules.
-		if err := s.cfg.Sandbox.Prepare(); err != nil {
-			return Session{}, fmt.Errorf("sandbox not ready, not starting: %w", err)
-		}
-	}
+
 	s.mu.Lock()
-	if name != "" {
-		for _, o := range s.reg.Sessions {
-			if o.Name == name && o.live() {
-				s.mu.Unlock()
-				return Session{}, fmt.Errorf("a live session is already named %q (%s)", name, o.ID)
-			}
+	for _, o := range s.reg.Sessions {
+		if !o.live() {
+			continue
+		}
+		if name != "" && o.Name == name {
+			s.mu.Unlock()
+			return Session{}, fmt.Errorf("a live session is already named %q (%s)", name, o.ID)
+		}
+		if def.IsMain() && s.cfg.Agents[o.Agent] != nil && s.cfg.Agents[o.Agent].IsMain() {
+			s.mu.Unlock()
+			return Session{}, fmt.Errorf("the main session is already running (%s)", o.ID)
 		}
 	}
 	id := newID("s")
@@ -190,11 +228,85 @@ func (s *Server) StartSession(agentName, dir, name string) (Session, error) {
 		Log:      filepath.Join(s.cfg.StateDir, "sessions", id, "terminal.log"),
 		Status:   SessStarting, Created: time.Now(), Updated: time.Now(),
 	}
+	if def.IsMain() {
+		sess.Dir = filepath.Dir(sess.Log)
+	}
+	if caller.Role == auth.Main {
+		sess.StartedBy = "main"
+		if s.settingsLocked().MainStartsWorkers == StartAsk {
+			// Recorded, not started: Luiz approves or denies it like any prompt.
+			sess.PendingStart = true
+			sess.Status, sess.Prompt = SessWaiting, "start"
+			sess.PromptTxt = fmt.Sprintf("The main session wants to start %s in %s.", agentName, dir)
+			s.reg.Sessions = append(s.reg.Sessions, sess)
+			s.emit(Event{Type: "session.prompt", Session: id, Status: "start", Text: sess.PromptTxt})
+			s.emit(Event{Type: "session.status", Session: id, Status: SessWaiting})
+			s.saveLocked()
+			s.mu.Unlock()
+			return *sess, nil
+		}
+	}
 	s.mu.Unlock()
-
-	if err := ensureDir(sess.Log); err != nil {
+	if err := s.launch(sess, def); err != nil {
 		return Session{}, err
 	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.reg.Sessions = append(s.reg.Sessions, sess)
+	s.started(sess)
+	s.saveLocked()
+	return *sess, nil
+}
+
+// checkWorker refuses a worker that could not start, before anyone is asked.
+func (s *Server) checkWorker(def *agent.Def, dir string) error {
+	if st, err := os.Stat(dir); err != nil || !st.IsDir() || !filepath.IsAbs(dir) {
+		return fmt.Errorf("dir must be an existing absolute directory: %q", dir)
+	}
+	if def.Container == nil && !s.cfg.AllowHost {
+		return fmt.Errorf("agent %q runs directly on this Mac, not in a container; start the server with --allow-host-agents to allow it", def.Name)
+	}
+	if def.Container != nil {
+		if s.cfg.Sandbox == nil {
+			return fmt.Errorf("agent %q needs the container sandbox, which this server has not set up", def.Name)
+		}
+		if err := s.cfg.Sandbox.CheckProjectDir(dir); err != nil {
+			return err
+		}
+		if err := s.cfg.Sandbox.CheckImage(def.Container.Image); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (s *Server) started(sess *Session) {
+	where := sess.Agent + " in " + sess.Dir
+	if sess.Container != "" {
+		where += " (container " + sess.Container + ")"
+	}
+	s.emit(Event{Type: "session.started", Session: sess.ID, Text: where})
+}
+
+// launch opens the session's terminal. It fills in the session's container,
+// outbox and token fields; the caller registers it.
+func (s *Server) launch(sess *Session, def *agent.Def) error {
+	if def.Container != nil {
+		if s.cfg.Sandbox == nil {
+			return fmt.Errorf("agent %q needs the container sandbox, which this server has not set up", def.Name)
+		}
+		if err := s.cfg.Sandbox.CheckImage(def.Container.Image); err != nil {
+			return err
+		}
+		// Every time: a restart of the Docker VM drops the firewall rules.
+		if err := s.cfg.Sandbox.Prepare(); err != nil {
+			return fmt.Errorf("sandbox not ready, not starting: %w", err)
+		}
+	}
+	if err := ensureDir(sess.Log); err != nil {
+		return err
+	}
+	id := sess.ID
 	env := map[string]string{
 		"SWITCHBOARD_SESSION": id,
 		"SWITCHBOARD_URL":     s.cfg.URL,
@@ -208,32 +320,68 @@ func (s *Server) StartSession(agentName, dir, name string) (Session, error) {
 	for i, a := range def.Command {
 		argv[i] = strings.ReplaceAll(a, ExePlaceholder, s.cfg.Exe)
 	}
+	cwd := sess.Dir
 	if def.Container != nil {
-		// The agent replies by writing to its outbox; it gets no address
-		// for the server, and its network could not reach it anyway.
+		// The agent replies by writing to its outbox. A worker gets no
+		// address for the server, and its network could not reach it anyway.
 		sess.Container = sess.Terminal
 		sess.Outbox = filepath.Join(filepath.Dir(sess.Log), "outbox")
 		if err := os.MkdirAll(sess.Outbox, 0o700); err != nil {
-			return Session{}, err
+			return err
 		}
-		argv = s.cfg.Sandbox.Command(sess.Container, def.Container.Image, dir, sess.Outbox,
-			map[string]string{"SWITCHBOARD_SESSION": id}, argv)
+		spec := host.RunSpec{Name: sess.Container, Image: def.Container.Image, ProjectDir: sess.Dir,
+			OutboxDir: sess.Outbox, Env: map[string]string{"SWITCHBOARD_SESSION": id}, Cmd: argv}
+		if def.IsMain() {
+			if err := s.mainSpec(sess, &spec); err != nil {
+				return err
+			}
+		}
+		argv = s.cfg.Sandbox.Command(spec)
 		env = map[string]string{}
 	}
-	if err := s.cfg.Host.Start(sess.Terminal, dir, env, argv, sess.Log); err != nil {
-		return Session{}, err
+	if err := s.cfg.Host.Start(sess.Terminal, cwd, env, argv, sess.Log); err != nil {
+		if sess.MainDevice != "" && s.cfg.Auth != nil {
+			_ = s.cfg.Auth.Revoke(sess.MainDevice)
+		}
+		return err
 	}
+	return nil
+}
 
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.reg.Sessions = append(s.reg.Sessions, sess)
-	where := agentName + " in " + dir
-	if sess.Container != "" {
-		where += " (container " + sess.Container + ")"
+// mainSpec gives the main session what only it has: the control network,
+// a main-role token for this session (revoked when it ends), and the
+// Anthropic API key, both as read-only files, never in argv or env.
+func (s *Server) mainSpec(sess *Session, spec *host.RunSpec) error {
+	if s.cfg.Auth == nil || s.cfg.Pin == "" {
+		return errors.New("the main session needs the server's auth and TLS set up")
 	}
-	s.emit(Event{Type: "session.started", Session: id, Text: where})
-	s.saveLocked()
-	return *sess, nil
+	if st, err := os.Stat(s.cfg.MainKeyFile); err != nil || st.Size() == 0 {
+		return fmt.Errorf("no Anthropic API key for the main session at %s", s.cfg.MainKeyFile)
+	}
+	secrets := filepath.Join(filepath.Dir(sess.Log), "secrets")
+	if err := os.MkdirAll(secrets, 0o700); err != nil {
+		return err
+	}
+	tok, dev, err := s.cfg.Auth.Issue("main session "+sess.ID, auth.Main)
+	if err != nil {
+		return err
+	}
+	sess.MainDevice = dev.ID
+	data, _ := json.Marshal(map[string]string{"url": s.cfg.Sandbox.ServerURL(), "pin": s.cfg.Pin, "token": tok})
+	if err := os.WriteFile(filepath.Join(secrets, "client.json"), data, 0o600); err != nil {
+		_ = s.cfg.Auth.Revoke(dev.ID)
+		return err
+	}
+	spec.ProjectDir = ""
+	spec.Control = true
+	spec.Mounts = append(spec.Mounts,
+		host.Mount{Host: secrets, Container: "/run/switchboard", ReadOnly: true},
+		host.Mount{Host: s.cfg.MainKeyFile, Container: "/run/anthropic/api-key", ReadOnly: true})
+	spec.Env["XDG_CONFIG_HOME"] = "/run" // the CLI reads /run/switchboard/client.json
+	if home, err := os.UserHomeDir(); err == nil {
+		spec.Env["SWITCHBOARD_MAC_HOME"] = home // where project folders are, for its prompts
+	}
+	return nil
 }
 
 // Send queues a message for a session. The watcher delivers it when the
@@ -277,10 +425,16 @@ func (s *Server) speakLocked(sess *Session, text string) string {
 	if t != nil {
 		taskID = t.ID
 	}
-	s.emit(Event{Type: "speak", Session: sess.ID, Task: taskID, Text: text})
-	if t != nil {
-		s.finishLocked(t, TaskDone, text, "")
+	if t == nil {
+		// Said on its own (the main session reporting a worker's result):
+		// kept as a conversation entry with no request.
+		now := time.Now()
+		t = &Task{ID: newID("t"), Session: sess.ID, Status: TaskRunning, Created: now, Started: &now}
+		s.reg.Tasks = append(s.reg.Tasks, t)
 	}
+	taskID = t.ID
+	s.emit(Event{Type: "speak", Session: sess.ID, Task: taskID, Text: text})
+	s.finishLocked(t, TaskDone, text, "")
 	return taskID
 }
 
@@ -326,6 +480,9 @@ func (s *Server) Answer(ref string, allow bool) (string, error) {
 		s.mu.Unlock()
 		return "", fmt.Errorf("session %s is %s, nothing is waiting for an answer", sess.ID, sess.Status)
 	}
+	if sess.PendingStart {
+		return "start", s.answerStartLocked(sess, allow) // unlocks
+	}
 	p := s.cfg.Agents[sess.Agent].PromptByName(sess.Prompt)
 	if p == nil {
 		s.mu.Unlock()
@@ -342,6 +499,38 @@ func (s *Server) Answer(ref string, allow bool) (string, error) {
 	s.saveLocked()
 	s.mu.Unlock()
 	return promptName, s.cfg.Host.Keys(terminal, keys...)
+}
+
+// answerStartLocked approves or denies a start the main session asked for.
+// It is called with s.mu held and releases it.
+func (s *Server) answerStartLocked(sess *Session, allow bool) error {
+	sess.PendingStart = false
+	sess.Prompt, sess.PromptTxt = "", ""
+	if !allow {
+		s.endSession(sess, SessExited, "", TaskFailed, "Luiz denied the start")
+		s.saveLocked()
+		s.mu.Unlock()
+		return nil
+	}
+	sess.Status = SessStarting
+	s.emit(Event{Type: "session.answered", Session: sess.ID, Status: "allow", Text: "start"})
+	s.saveLocked()
+	def := s.cfg.Agents[sess.Agent]
+	s.mu.Unlock()
+
+	err := s.checkWorker(def, sess.Dir) // things may have changed while it waited
+	if err == nil {
+		err = s.launch(sess, def)
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if err != nil {
+		s.endSession(sess, SessExited, "", TaskFailed, "could not start: "+err.Error())
+	} else {
+		s.started(sess)
+	}
+	s.saveLocked()
+	return err
 }
 
 // Interrupt sends the agent's interrupt keys.
@@ -367,7 +556,10 @@ func (s *Server) Stop(ref string) error {
 		return err
 	}
 	if sess.live() {
-		_ = s.cfg.Host.Kill(sess.Terminal)
+		if !sess.PendingStart {
+			_ = s.cfg.Host.Kill(sess.Terminal)
+		}
+		sess.PendingStart = false
 		s.endSession(sess, SessExited, "", TaskFailed, "session stopped")
 	}
 	s.saveLocked()
@@ -491,7 +683,7 @@ func (s *Server) Tick() {
 	s.mu.Lock()
 	var live []*Session
 	for _, sess := range s.reg.Sessions {
-		if sess.live() {
+		if sess.live() && !sess.PendingStart {
 			live = append(live, sess)
 		}
 	}
@@ -604,7 +796,7 @@ func (s *Server) observeLocked(sess *Session, screen string) *dispatch {
 			now := time.Now()
 			t.Status, t.Started = TaskRunning, &now
 			text := "[voice] " + t.Text
-			if !sess.Primed {
+			if !sess.Primed && def.WantsStandingInstruction() {
 				exe := s.cfg.Exe
 				if sess.Container != "" {
 					exe = "switchboard" // the image's own, which writes to the outbox
@@ -662,6 +854,10 @@ func (s *Server) endSession(sess *Session, status, code, taskStatus, why string)
 	if sess.Container != "" && s.cfg.Sandbox != nil {
 		_ = s.cfg.Sandbox.Remove(sess.Container) // never leave one running unwatched
 	}
+	if sess.MainDevice != "" && s.cfg.Auth != nil {
+		_ = s.cfg.Auth.Revoke(sess.MainDevice) // the token dies with its session
+		sess.MainDevice = ""
+	}
 	sess.Status, sess.ExitCode, sess.Updated = status, code, time.Now()
 	sess.Prompt, sess.PromptTxt = "", ""
 	s.emit(Event{Type: "session.status", Session: sess.ID, Status: status, Text: why})
@@ -701,6 +897,9 @@ func (s *Server) agentList() []map[string]any {
 		a := map[string]any{"name": n, "command": d.Command}
 		if d.Container != nil {
 			a["image"] = d.Container.Image
+			if d.Container.Role != "" {
+				a["role"] = d.Container.Role
+			}
 		}
 		out = append(out, a)
 	}

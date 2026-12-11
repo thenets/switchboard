@@ -61,7 +61,7 @@ func (s *Server) Handler() http.Handler {
 		if !decode(w, r, &in) {
 			return
 		}
-		sess, err := s.StartSession(in.Agent, in.Dir, in.Name)
+		sess, err := s.StartSession(in.Agent, in.Dir, in.Name, callerOf(r))
 		reply(w, sess, err)
 	})
 	handle("GET /sessions/{id}", read, func(w http.ResponseWriter, r *http.Request) {
@@ -155,6 +155,17 @@ func (s *Server) Handler() http.Handler {
 	})
 	handle("DELETE /devices/{id}", owner, func(w http.ResponseWriter, r *http.Request) {
 		reply(w, ok(), s.auth().Revoke(r.PathValue("id")))
+	})
+	handle("GET /settings", read, func(w http.ResponseWriter, r *http.Request) {
+		reply(w, s.Settings(), nil)
+	})
+	handle("PUT /settings", owner, func(w http.ResponseWriter, r *http.Request) {
+		var in Settings
+		if !decode(w, r, &in) {
+			return
+		}
+		st, err := s.SetSettings(in)
+		reply(w, st, err)
 	})
 	handle("GET /whoami", read, func(w http.ResponseWriter, r *http.Request) {
 		c := callerOf(r)

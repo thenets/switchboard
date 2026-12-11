@@ -21,7 +21,8 @@ func TestCheckProjectDir(t *testing.T) {
 
 func TestCommandMountsOnlyTheProject(t *testing.T) {
 	s := DefaultSandbox()
-	argv := strings.Join(s.Command("sb-x", "img", "/Users/luiz/projects/foo", "/Users/luiz/.local/state/switchboard/sessions/x/outbox", nil, []string{"opencode"}), " ")
+	argv := strings.Join(s.Command(RunSpec{Name: "sb-x", Image: "img", ProjectDir: "/Users/luiz/projects/foo",
+		OutboxDir: "/Users/luiz/.local/state/switchboard/sessions/x/outbox", Cmd: []string{"opencode"}}), " ")
 	for _, want := range []string{"--network switchboard", "--cap-drop ALL", "no-new-privileges", "-v /Users/luiz/projects/foo:/work", ":/switchboard", "img opencode"} {
 		if !strings.Contains(argv, want) {
 			t.Errorf("missing %q in %s", want, argv)
@@ -29,5 +30,29 @@ func TestCommandMountsOnlyTheProject(t *testing.T) {
 	}
 	if strings.Count(argv, " -v ") != 2 || strings.Contains(argv, "docker.sock") || strings.Contains(argv, "--privileged") {
 		t.Errorf("unexpected mounts or privileges: %s", argv)
+	}
+}
+
+func TestControlNetworkReachesOnlyTheServer(t *testing.T) {
+	s := DefaultSandbox()
+	s.ServerPort = 7317
+	fw := s.firewallScript()
+	ctl := fw[strings.Index(fw, "SWITCHBOARD-CTL"):]
+	allow := "-A SWITCHBOARD-CTL -d 192.168.5.2/32 -p tcp --dport 7317 -j RETURN"
+	i := strings.Index(ctl, allow)
+	if i < 0 {
+		t.Fatalf("no server exception in %s", ctl)
+	}
+	// The exception comes before the private-range drops, and is the only one.
+	if j := strings.Index(ctl, "-d 192.168.0.0/16 -j DROP"); j < i {
+		t.Fatalf("exception after the drop: %s", ctl)
+	}
+	if strings.Count(fw, "-j RETURN") != 1 {
+		t.Fatalf("more than one exception: %s", fw)
+	}
+	argv := strings.Join(s.Command(RunSpec{Name: "sb-m", Image: "main", OutboxDir: "/o", Control: true,
+		Mounts: []Mount{{Host: "/k", Container: "/run/sb/k", ReadOnly: true}}}), " ")
+	if !strings.Contains(argv, "--network switchboard-control") || !strings.Contains(argv, "-v /k:/run/sb/k:ro") || strings.Contains(argv, ":/work") {
+		t.Fatalf("argv %s", argv)
 	}
 }
