@@ -31,19 +31,24 @@ const (
 
 // Session is one agent running in a terminal held by the host.
 type Session struct {
-	ID        string    `json:"id"`
-	Name      string    `json:"name,omitempty"`
-	Agent     string    `json:"agent"`
-	Dir       string    `json:"dir"`
-	Terminal  string    `json:"terminal"` // host terminal name
-	Log       string    `json:"log"`      // full terminal output
-	Status    string    `json:"status"`
-	Prompt    string    `json:"prompt,omitempty"`      // name of the prompt waiting on Luiz
-	PromptTxt string    `json:"prompt_text,omitempty"` // what it says on screen
-	Primed    bool      `json:"primed"`                // standing instruction already sent
-	ExitCode  string    `json:"exit_code,omitempty"`
-	Created   time.Time `json:"created"`
-	Updated   time.Time `json:"updated"`
+	ID        string `json:"id"`
+	Name      string `json:"name,omitempty"`
+	Agent     string `json:"agent"`
+	Dir       string `json:"dir"`
+	Terminal  string `json:"terminal"` // host terminal name
+	Log       string `json:"log"`      // full terminal output
+	Status    string `json:"status"`
+	Prompt    string `json:"prompt,omitempty"`      // name of the prompt waiting on Luiz
+	PromptTxt string `json:"prompt_text,omitempty"` // what it says on screen
+	Primed    bool   `json:"primed"`                // standing instruction already sent
+	ExitCode  string `json:"exit_code,omitempty"`
+	// Container sessions: the container's name, and the outbox folder its
+	// `switchboard speak` writes to (read up to OutboxRead bytes).
+	Container  string    `json:"container,omitempty"`
+	Outbox     string    `json:"outbox,omitempty"`
+	OutboxRead int64     `json:"outbox_read,omitempty"`
+	Created    time.Time `json:"created"`
+	Updated    time.Time `json:"updated"`
 }
 
 func (s *Session) live() bool { return s.Status != SessExited && s.Status != SessLost }

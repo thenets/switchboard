@@ -1,4 +1,4 @@
-.PHONY: build test
+.PHONY: build test agent-images
 
 build:
 	go build -o bin/switchboard ./cmd/switchboard
@@ -6,6 +6,11 @@ build:
 test:
 	go vet ./...
 	go test ./...
+
+# Images for sandboxed agents (their key files name the tag).
+OPENCODE_VERSION ?= 2.5.1
+agent-images:
+	docker build -t switchboard-opencode:$(OPENCODE_VERSION) --build-arg OPENCODE_VERSION=$(OPENCODE_VERSION) containers/opencode
 
 # iPhone app (ios/). The project is generated from ios/project.yml (xcodegen).
 # ios-install: IOS_TEAM_ID is the developer team that signs (never written in

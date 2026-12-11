@@ -57,12 +57,26 @@ type Config struct {
 	Exe      string                // absolute path of the switchboard binary, for `speak`
 	Agents   map[string]*agent.Def // key files
 	Host     Host
-	Poll     time.Duration // screen check interval
+	// Sandbox runs agents whose key file has [container]; nil disables them.
+	Sandbox Sandbox
+	// AllowHost lets agents without [container] run directly on the Mac.
+	// Off by default: development happens in containers.
+	AllowHost bool
+	Poll      time.Duration // screen check interval
 	// IdleGrace is how long a session must sit idle, after working on a task,
 	// before the task counts as finished without a spoken reply.
 	IdleGrace time.Duration
 	// PasteDelay is the pause between pasting text and pressing submit.
 	PasteDelay time.Duration
+}
+
+// Sandbox runs agent sessions in isolated containers (internal/host.Sandbox).
+type Sandbox interface {
+	Prepare() error
+	CheckImage(image string) error
+	CheckProjectDir(dir string) error
+	Command(name, image, projectDir, outboxDir string, env map[string]string, cmd []string) []string
+	Remove(name string) error
 }
 
 // Server holds the registry and drives sessions.
@@ -71,6 +85,8 @@ type Server struct {
 	mu   sync.Mutex
 	reg  *registry
 	subs map[chan Event]struct{}
+	// dirty marks a registry change that emitted no event.
+	dirty bool
 }
 
 // New loads the registry and reconciles it with the terminals that are
@@ -130,6 +146,24 @@ func (s *Server) StartSession(agentName, dir, name string) (Session, error) {
 	if st, err := os.Stat(dir); err != nil || !st.IsDir() || !filepath.IsAbs(dir) {
 		return Session{}, fmt.Errorf("dir must be an existing absolute directory: %q", dir)
 	}
+	if def.Container == nil && !s.cfg.AllowHost {
+		return Session{}, fmt.Errorf("agent %q runs directly on this Mac, not in a container; start the server with --allow-host-agents to allow it", agentName)
+	}
+	if def.Container != nil {
+		if s.cfg.Sandbox == nil {
+			return Session{}, fmt.Errorf("agent %q needs the container sandbox, which this server has not set up", agentName)
+		}
+		if err := s.cfg.Sandbox.CheckProjectDir(dir); err != nil {
+			return Session{}, err
+		}
+		if err := s.cfg.Sandbox.CheckImage(def.Container.Image); err != nil {
+			return Session{}, err
+		}
+		// Every time: a restart of the Docker VM drops the firewall rules.
+		if err := s.cfg.Sandbox.Prepare(); err != nil {
+			return Session{}, fmt.Errorf("sandbox not ready, not starting: %w", err)
+		}
+	}
 	s.mu.Lock()
 	if name != "" {
 		for _, o := range s.reg.Sessions {
@@ -159,6 +193,18 @@ func (s *Server) StartSession(agentName, dir, name string) (Session, error) {
 	for i, a := range def.Command {
 		argv[i] = strings.ReplaceAll(a, ExePlaceholder, s.cfg.Exe)
 	}
+	if def.Container != nil {
+		// The agent replies by writing to its outbox; it gets no address
+		// for the server, and its network could not reach it anyway.
+		sess.Container = sess.Terminal
+		sess.Outbox = filepath.Join(filepath.Dir(sess.Log), "outbox")
+		if err := os.MkdirAll(sess.Outbox, 0o700); err != nil {
+			return Session{}, err
+		}
+		argv = s.cfg.Sandbox.Command(sess.Container, def.Container.Image, dir, sess.Outbox,
+			map[string]string{"SWITCHBOARD_SESSION": id}, argv)
+		env = map[string]string{}
+	}
 	if err := s.cfg.Host.Start(sess.Terminal, dir, env, argv, sess.Log); err != nil {
 		return Session{}, err
 	}
@@ -166,7 +212,11 @@ func (s *Server) StartSession(agentName, dir, name string) (Session, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.reg.Sessions = append(s.reg.Sessions, sess)
-	s.emit(Event{Type: "session.started", Session: id, Text: agentName + " in " + dir})
+	where := agentName + " in " + dir
+	if sess.Container != "" {
+		where += " (container " + sess.Container + ")"
+	}
+	s.emit(Event{Type: "session.started", Session: id, Text: where})
 	s.saveLocked()
 	return *sess, nil
 }
@@ -201,6 +251,12 @@ func (s *Server) Speak(sessionID, text string) (string, error) {
 	if err != nil {
 		return "", err
 	}
+	taskID := s.speakLocked(sess, text)
+	s.saveLocked()
+	return taskID, nil
+}
+
+func (s *Server) speakLocked(sess *Session, text string) string {
 	t := s.runningTaskLocked(sess.ID)
 	taskID := ""
 	if t != nil {
@@ -210,8 +266,36 @@ func (s *Server) Speak(sessionID, text string) (string, error) {
 	if t != nil {
 		s.finishLocked(t, TaskDone, text, "")
 	}
-	s.saveLocked()
-	return taskID, nil
+	return taskID
+}
+
+// readOutboxLocked turns new lines of a container session's outbox
+// ({"text": ...} per line, written by `switchboard speak` in the container)
+// into replies.
+func (s *Server) readOutboxLocked(sess *Session) {
+	if sess.Outbox == "" {
+		return
+	}
+	f, err := os.Open(filepath.Join(sess.Outbox, "outbox.jsonl"))
+	if err != nil {
+		return
+	}
+	defer f.Close()
+	buf := make([]byte, 64<<10) // at most this much per check
+	n, _ := f.ReadAt(buf, sess.OutboxRead)
+	data := buf[:n]
+	end := strings.LastIndexByte(string(data), '\n')
+	if end < 0 {
+		return // no complete line yet
+	}
+	for _, line := range strings.Split(string(data[:end]), "\n") {
+		var msg struct{ Text string }
+		if json.Unmarshal([]byte(line), &msg) == nil && strings.TrimSpace(msg.Text) != "" {
+			s.speakLocked(sess, strings.TrimSpace(msg.Text))
+		}
+	}
+	sess.OutboxRead += int64(end + 1)
+	s.dirty = true // persist the new read position
 }
 
 // Answer sends the Allow or Deny keys for the prompt the session waits on.
@@ -414,12 +498,14 @@ func (s *Server) Tick() {
 		case exited:
 			s.endSession(sess, SessExited, code, TaskFailed, "agent exited")
 		default:
+			s.readOutboxLocked(sess)
 			if d := s.observeLocked(sess, screen); d != nil {
 				sends = append(sends, *d)
 			}
 		}
-		if s.reg.Seq != before { // something changed
+		if s.reg.Seq != before || s.dirty { // something changed
 			s.saveLocked()
+			s.dirty = false
 		}
 		s.mu.Unlock()
 	}
@@ -504,7 +590,11 @@ func (s *Server) observeLocked(sess *Session, screen string) *dispatch {
 			t.Status, t.Started = TaskRunning, &now
 			text := "[voice] " + t.Text
 			if !sess.Primed {
-				text = StandingInstruction(s.cfg.Exe) + "\n\n" + text
+				exe := s.cfg.Exe
+				if sess.Container != "" {
+					exe = "switchboard" // the image's own, which writes to the outbox
+				}
+				text = StandingInstruction(exe) + "\n\n" + text
 				sess.Primed = true
 			}
 			// Assume busy until the screen says otherwise, so the next queued
@@ -554,6 +644,9 @@ func (s *Server) finishLocked(t *Task, status, reply, note string) {
 }
 
 func (s *Server) endSession(sess *Session, status, code, taskStatus, why string) {
+	if sess.Container != "" && s.cfg.Sandbox != nil {
+		_ = s.cfg.Sandbox.Remove(sess.Container) // never leave one running unwatched
+	}
 	sess.Status, sess.ExitCode, sess.Updated = status, code, time.Now()
 	sess.Prompt, sess.PromptTxt = "", ""
 	s.emit(Event{Type: "session.status", Session: sess.ID, Status: status, Text: why})
@@ -590,7 +683,11 @@ func (s *Server) agentList() []map[string]any {
 	var out []map[string]any
 	for _, n := range agent.Names(s.cfg.Agents) {
 		d := s.cfg.Agents[n]
-		out = append(out, map[string]any{"name": n, "command": d.Command})
+		a := map[string]any{"name": n, "command": d.Command}
+		if d.Container != nil {
+			a["image"] = d.Container.Image
+		}
+		out = append(out, a)
 	}
 	return out
 }

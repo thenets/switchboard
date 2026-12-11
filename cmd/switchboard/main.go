@@ -133,6 +133,7 @@ func serve(args []string) error {
 	state := fs.String("state", defaultStateDir(), "state directory")
 	agentsDir := fs.String("agents", filepath.Join(configDir(), "agents"), "extra agent key files")
 	socket := fs.String("tmux-socket", "switchboard", "tmux socket name holding the sessions")
+	allowHost := fs.Bool("allow-host-agents", false, "also run agents without a container (e.g. claude) directly on this Mac")
 	_ = fs.Parse(args)
 
 	if len(addrs) == 0 {
@@ -175,12 +176,21 @@ func serve(args []string) error {
 		return err
 	}
 	exe, _ = filepath.EvalSymlinks(exe)
+	sandbox := host.DefaultSandbox()
+	if err := sandbox.Prepare(); err != nil {
+		// Not fatal: container sessions retry it and refuse to start without it.
+		fmt.Fprintln(os.Stderr, "switchboard: warning:", err)
+	} else {
+		fmt.Fprintf(os.Stderr, "switchboard: sandbox ready (docker network %s, LAN and Mac firewalled off)\n", sandbox.Network)
+	}
 	srv, err := server.New(server.Config{
-		StateDir: *state,
-		URL:      "http://" + local,
-		Exe:      exe,
-		Agents:   defs,
-		Host:     host.Tmux{Socket: *socket},
+		StateDir:  *state,
+		URL:       "http://" + local,
+		Exe:       exe,
+		Agents:    defs,
+		Host:      host.Tmux{Socket: *socket},
+		Sandbox:   sandbox,
+		AllowHost: *allowHost,
 	})
 	if err != nil {
 		return err
@@ -278,12 +288,17 @@ func cmdAgents() error {
 	var out []struct {
 		Name    string
 		Command []string
+		Image   string
 	}
 	if err := api().Do("GET", "/agents", nil, &out); err != nil {
 		return err
 	}
 	for _, a := range out {
-		fmt.Printf("%-10s %s\n", a.Name, strings.Join(a.Command, " "))
+		where := "on this Mac (needs serve --allow-host-agents)"
+		if a.Image != "" {
+			where = "in container " + a.Image
+		}
+		fmt.Printf("%-10s %s  [%s]\n", a.Name, strings.Join(a.Command, " "), where)
 	}
 	return nil
 }

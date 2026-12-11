@@ -30,6 +30,11 @@ type Prompt struct {
 	re *regexp.Regexp
 }
 
+// Container says which image a sandboxed agent runs in.
+type Container struct {
+	Image string `toml:"image"`
+}
+
 // Def is one agent's key file.
 type Def struct {
 	Name    string   `toml:"name"`
@@ -43,6 +48,8 @@ type Def struct {
 		Ready string `toml:"ready"`
 	} `toml:"screen"`
 	Prompts []*Prompt `toml:"prompts"`
+	// Container, when set, runs Command inside a sandboxed container.
+	Container *Container `toml:"container"`
 
 	busyRe, readyRe *regexp.Regexp
 }
@@ -71,6 +78,9 @@ func Parse(data []byte) (*Def, error) {
 	}
 	if d.Name == "" || len(d.Command) == 0 {
 		return nil, fmt.Errorf("key file needs name and command")
+	}
+	if d.Container != nil && d.Container.Image == "" {
+		return nil, fmt.Errorf("[container] needs an image")
 	}
 	if len(d.Keys.Submit) == 0 {
 		d.Keys.Submit = []string{"Enter"}

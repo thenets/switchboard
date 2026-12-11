@@ -1,0 +1,15 @@
+#!/bin/sh
+# switchboard, as seen from inside an agent container. Only `speak` exists:
+# it appends the reply to /switchboard/outbox.jsonl (a per-session folder
+# the server watches). The container has no route to the server itself.
+set -eu
+if [ "${1:-}" != "speak" ]; then
+  echo "usage: switchboard speak \"short spoken reply\"" >&2
+  exit 2
+fi
+shift
+text="$*"
+[ -n "$text" ] || { echo "switchboard speak: empty reply" >&2; exit 2; }
+# JSON-escape with python (in the image) so quotes and newlines survive.
+python3 -c 'import json,sys,time; print(json.dumps({"text": sys.argv[1], "time": time.time()}))' "$text" >> /switchboard/outbox.jsonl
+echo "said."

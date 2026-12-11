@@ -11,6 +11,9 @@ restarting the server leaves every session running. `pipe-pane` appends all
 terminal output to `<state>/sessions/<id>/terminal.log` whether the server is
 up or not. herdr-core can take tmux's place behind `server.Host`.
 
+Agents with `[container]` in their key file run inside a sandboxed Docker
+container started in that terminal (see the README, "Sandboxed agents").
+
 ## Key file (one per agent)
 
 `internal/agent/agents/<name>.toml`, or `~/.config/switchboard/agents/<name>.toml`
@@ -45,6 +48,11 @@ environment. The absolute path is used because agents' shells often rebuild
 `speak` finishes the session's running task with that line as its reply. If
 the agent goes idle after working without speaking, the task finishes after a
 few seconds with a note instead of a reply.
+
+A container session gets no server address and its network cannot reach
+the server: `switchboard speak` in the image appends `{"text": ...}` to
+`/switchboard/outbox.jsonl`, a per-session folder the server reads each
+tick.
 
 ## Events
 

@@ -1,6 +1,9 @@
 package server
 
 import (
+	"errors"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -77,9 +80,14 @@ func newTestServer(t *testing.T, dir string, h *fakeHost) *Server {
 	if err != nil {
 		t.Fatal(err)
 	}
+	boxed, err := agent.Parse([]byte(strings.Replace(testAgent, `name = "fake"`, `name = "boxed"`, 1)+"\n[container]\nimage = \"img\"\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
 	s, err := New(Config{
 		StateDir: dir, URL: "http://x", Exe: "/opt/sb/switchboard",
-		Agents: map[string]*agent.Def{"fake": def}, Host: h,
+		Agents: map[string]*agent.Def{"fake": def, "boxed": boxed}, Host: h,
+		Sandbox: &fakeSandbox{}, AllowHost: true,
 		IdleGrace: time.Millisecond, PasteDelay: time.Millisecond,
 	})
 	if err != nil {
@@ -188,5 +196,74 @@ func TestRestartMarksGoneSessionsLost(t *testing.T) {
 	}
 	if tk, _ := s2.Task(task.ID); tk.Status != TaskLost {
 		t.Errorf("task on dead session: %s, want lost", tk.Status)
+	}
+}
+
+type fakeSandbox struct {
+	prepared int
+	removed  []string
+	failPrep bool
+}
+
+func (f *fakeSandbox) Prepare() error {
+	if f.failPrep {
+		return errors.New("no firewall")
+	}
+	f.prepared++
+	return nil
+}
+func (f *fakeSandbox) CheckImage(string) error      { return nil }
+func (f *fakeSandbox) CheckProjectDir(string) error { return nil }
+func (f *fakeSandbox) Command(name, image, dir, outbox string, env map[string]string, cmd []string) []string {
+	return append([]string{"docker", "run", name, image}, cmd...)
+}
+func (f *fakeSandbox) Remove(name string) error { f.removed = append(f.removed, name); return nil }
+
+func TestContainerSessionRepliesThroughOutbox(t *testing.T) {
+	h := newFakeHost()
+	s := newTestServer(t, t.TempDir(), h)
+	sess, err := s.StartSession("boxed", t.TempDir(), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if sess.Container == "" || sess.Outbox == "" {
+		t.Fatalf("container session without container/outbox: %+v", sess)
+	}
+	h.set(sess.Terminal, "> ")
+	s.Tick()
+	task, _ := s.Send(sess.ID, "hi")
+	s.Tick()
+	if !strings.Contains(h.pasted[0], "  switchboard speak") {
+		t.Fatalf("container sessions must be told the in-image command, got %q", h.pasted[0])
+	}
+	// The agent writes its reply to the outbox; a partial line waits.
+	box := filepath.Join(sess.Outbox, "outbox.jsonl")
+	os.WriteFile(box, []byte(`{"text":"Done, two files."}`+"\n"+`{"text":"par`), 0o600)
+	s.Tick()
+	if tk, _ := s.Task(task.ID); tk.Status != TaskDone || tk.Reply != "Done, two files." {
+		t.Fatalf("task after outbox reply: %+v", tk)
+	}
+	s.Tick() // the same line is not read twice
+	if got, _ := s.Session(sess.ID); got.OutboxRead != int64(len(`{"text":"Done, two files."}`)+1) {
+		t.Fatalf("outbox read position %d", got.OutboxRead)
+	}
+	if err := s.Stop(sess.ID); err != nil {
+		t.Fatal(err)
+	}
+	if fs := s.cfg.Sandbox.(*fakeSandbox); len(fs.removed) == 0 {
+		t.Fatal("stopping a container session must remove its container")
+	}
+}
+
+func TestSandboxRules(t *testing.T) {
+	h := newFakeHost()
+	s := newTestServer(t, t.TempDir(), h)
+	s.cfg.AllowHost = false
+	if _, err := s.StartSession("fake", t.TempDir(), ""); err == nil {
+		t.Error("a host agent started without --allow-host-agents")
+	}
+	s.cfg.Sandbox.(*fakeSandbox).failPrep = true
+	if _, err := s.StartSession("boxed", t.TempDir(), ""); err == nil {
+		t.Error("a container session started without its firewall")
 	}
 }

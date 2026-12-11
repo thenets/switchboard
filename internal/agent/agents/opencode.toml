@@ -1,0 +1,23 @@
+# Key file for opencode, run inside its own container (free models only).
+#
+# [container] makes the server run `command` inside a sandboxed container
+# instead of on the Mac: only the project folder is mounted (at /work), no
+# home folder, keychain, SSH keys or credentials, and the container's network
+# reaches the internet but not the LAN, the Mac or other containers.
+# The image is built from containers/opencode (`make agent-images`).
+
+name = "opencode"
+command = ["opencode"]
+
+[container]
+image = "switchboard-opencode:2.5.1"
+
+[keys]
+submit = ["Enter"]
+interrupt = ["Escape", "Escape"]   # opencode asks for a second esc
+
+[screen]
+busy = "esc interrupt"
+ready = "ctrl\\+p commands"
+# All tools are allowed inside the container (containers/opencode/opencode.json),
+# so opencode shows no permission prompts: the container is the boundary.

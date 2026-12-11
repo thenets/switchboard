@@ -43,6 +43,26 @@ func TestClaudeScreens(t *testing.T) {
 	}
 }
 
+func TestOpencodeScreens(t *testing.T) {
+	defs, err := LoadAll("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	oc := defs["opencode"]
+	if oc == nil || oc.Container == nil || oc.Container.Image == "" {
+		t.Fatal("built-in opencode key file must run in a container")
+	}
+	for file, want := range map[string]State{"opencode-ready.txt": Idle, "opencode-busy.txt": Busy} {
+		data, err := os.ReadFile("testdata/" + file)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if r := oc.Classify(string(data)); r.State != want {
+			t.Errorf("%s: got %s, want %s", file, r.State, want)
+		}
+	}
+}
+
 func TestParseRejectsBadFiles(t *testing.T) {
 	if _, err := Parse([]byte(`name = "x"`)); err == nil {
 		t.Error("missing command accepted")

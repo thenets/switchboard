@@ -10,17 +10,45 @@ How the server talks to sessions: [docs/contract.md](docs/contract.md).
 
 ## Try it
 
-Needs Go and tmux.
+Needs Go, tmux and Docker (Colima here).
 
 ```sh
-make build
+make build agent-images
 bin/switchboard serve &                          # 127.0.0.1:7317, state in ~/.local/state/switchboard
 
-bin/switchboard start claude --dir ~/projects/foo --name foo
-bin/switchboard approve foo                      # if it asks to trust the folder
+bin/switchboard start opencode --dir ~/projects/foo --name foo
 bin/switchboard send foo "what does this repo do?"
 # … prints the agent's short spoken reply
 ```
+
+## Sandboxed agents
+
+Agents whose key file has `[container]` (opencode, on its free models) run
+in their own Docker container, so they can run anything, or be attacked,
+without touching the Mac:
+
+- only the project folder is mounted (at `/work`), plus an outbox folder
+  for replies; no home folder, keychain, SSH keys, credentials or Docker
+  socket. Project folders must be inside the home folder (what Colima
+  shares) and not in `~/.something` or `~/Library`;
+- not root, all capabilities dropped, no-new-privileges, 1 GB memory and
+  512 processes at most;
+- its own Docker network (`switchboard`, bridge `sb0`, containers isolated
+  from each other) whose traffic to private ranges is dropped in the Docker
+  VM's firewall: the internet works, the LAN, the Mac (Colima's gateway) and
+  the Switchboard server do not;
+- the agent replies with `switchboard speak`, which in the image only appends
+  to the outbox; the server reads it. No network path back.
+
+The firewall rules are applied when the server starts and again before
+every session; a session never starts without them.
+
+Agents without a container (the `claude` key file) are refused unless the
+server runs with `--allow-host-agents`.
+
+Not covered: the container shares the Colima VM, which by default mounts the
+whole home folder. A container escape into the VM would see it; narrowing
+Colima's `mounts` to `~/projects` closes that (it needs a Colima restart).
 
 While a message runs, a prompt that needs you (a permission, a trust dialog)
 is printed with the screen around it; answer with `switchboard approve foo`
@@ -54,6 +82,8 @@ is never on the public internet unless a router forwards the port.
 - `internal/agent`: key files (`agents/*.toml`) and screen reading.
 - `internal/host`: the terminal holder (tmux).
 - `internal/client`: HTTP client used by the CLI.
+- `internal/host/sandbox.go`: the container sandbox; `containers/opencode`
+  its image.
 - `ios`: the iPhone app (`project.yml` for xcodegen, `Sources`).
 
 `make test` runs the unit tests; they need neither tmux nor an agent.

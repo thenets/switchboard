@@ -1,0 +1,50 @@
+ ⠙ New session                   +
+
+  ┃                                                                                                                                                             New session - 2026-12-11T11:58:45.
+  ┃  Create a file note.txt containing the word hi.                                                                                                             137Z
+  ┃  Then run this shell command: switchboard speak "I wrote note dot txt."
+  ┃                                                                                                                                                             Context
+                                                                                                                                                                5,021 tokens
+     + 1 edit, 1 thought                                                                                                                                        3% used
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+                                                                                                                                                                  ⬖ Getting started                ✕
+
+                                                                                                                                                                    OpenCode includes free models so
+                                                                                                                                                                    you can start immediately.
+
+                                                                                                                                                                    Connect from 75+ providers to
+                                                                                                                                                                    use other models, including
+  ┃                                                                                                                                                                 Claude, GPT, Gemini etc
+  ┃
+  ┃                                                                                                                                                                 Connect provider        /connect
+  ┃  Build · Big Pickle OpenCode
+  ╹▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀
+   ⬝⬝⬝⬝⬝⬝⬝⬝ esc interrupt                                                                                                         5.0K (3%)  ctrl+p commands    /work
+
