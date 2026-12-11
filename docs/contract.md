@@ -64,5 +64,5 @@ idle.
 
 ## Not yet
 
-Auth and the permissions gate (the API binds to localhost and trusts every
-caller), the main session, push notifications, other agents' key files.
+Auth and the permissions gate (the API listens on private addresses only,
+`serve --lan` included, and trusts every caller), the main session, push notifications, other agents' key files.

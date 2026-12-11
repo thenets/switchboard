@@ -6,3 +6,25 @@ build:
 test:
 	go vet ./...
 	go test ./...
+
+# iPhone app (ios/). The project is generated from ios/project.yml (xcodegen).
+# ios-install: IOS_TEAM_ID is the developer team that signs (never written in
+# the repo); IOS_DEVICE a paired iPhone's name or id (xcrun devicectl list devices).
+IOS_TEAM_ID ?=
+IOS_DEVICE  ?=
+.PHONY: ios-project ios ios-install
+ios-project:
+	cd ios && xcodegen generate --quiet --spec project.yml
+
+ios: ios-project ## build for the simulator
+	xcodebuild -quiet -project ios/Switchboard.xcodeproj -scheme Switchboard -configuration Debug \
+		-destination 'generic/platform=iOS Simulator' -derivedDataPath ios/build/DerivedData build
+
+ios-install: ios-project ## build signed, install and launch on IOS_DEVICE (USB or Wi-Fi)
+	@[ -n "$(IOS_TEAM_ID)" ] || { echo "set IOS_TEAM_ID"; exit 1; }
+	@[ -n "$(IOS_DEVICE)" ] || { echo "set IOS_DEVICE:"; xcrun devicectl list devices; exit 1; }
+	IOS_TEAM_ID='$(IOS_TEAM_ID)' xcodebuild -quiet -project ios/Switchboard.xcodeproj -scheme Switchboard \
+		-configuration Debug -destination 'generic/platform=iOS' -derivedDataPath ios/build/DeviceDerivedData \
+		-allowProvisioningUpdates -allowProvisioningDeviceRegistration build
+	xcrun devicectl device install app --device '$(IOS_DEVICE)' ios/build/DeviceDerivedData/Build/Products/Debug-iphoneos/Switchboard.app
+	xcrun devicectl device process launch --device '$(IOS_DEVICE)' org.thenets.switchboard

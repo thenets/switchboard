@@ -1,0 +1,187 @@
+import SwiftUI
+
+/// One session: the conversation, a prompt to answer, and a box to send.
+struct SessionView: View {
+    let api: API
+    let sessionID: String
+
+    @State private var session: AgentSession?
+    @State private var tasks: [AgentTask] = []
+    @State private var draft = ""
+    @State private var error: String?
+    @State private var sending = false
+    @State private var answering = false
+
+    var body: some View {
+        VStack(spacing: 0) {
+            ScrollViewReader { proxy in
+                ScrollView {
+                    LazyVStack(alignment: .leading, spacing: 12) {
+                        if tasks.isEmpty {
+                            Text("Nothing sent yet.")
+                                .foregroundStyle(.secondary)
+                                .frame(maxWidth: .infinity)
+                                .padding(.top, 40)
+                        }
+                        ForEach(tasks) { t in
+                            Exchange(task: t)
+                        }
+                        Color.clear.frame(height: 1).id("bottom")
+                    }
+                    .padding()
+                }
+                .onChange(of: tasks) { proxy.scrollTo("bottom") }
+            }
+
+            if let session, session.status == "waiting" {
+                PromptCard(session: session, busy: answering) { allow in
+                    await answer(allow)
+                }
+            }
+            if let error {
+                Text(error).font(.footnote).foregroundStyle(.red).padding(.horizontal)
+            }
+            composer
+        }
+        .navigationTitle(session?.title ?? sessionID)
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            if let session { StatusBadge(status: session.status) }
+        }
+        .task { await poll(every: 1.5) { await load() } }
+    }
+
+    private var composer: some View {
+        HStack(alignment: .bottom, spacing: 8) {
+            TextField("Ask the agent…", text: $draft, axis: .vertical)
+                .lineLimit(1...5)
+                .padding(10)
+                .background(.quaternary, in: RoundedRectangle(cornerRadius: 18))
+            Button {
+                Task { await send() }
+            } label: {
+                Image(systemName: "arrow.up.circle.fill").font(.system(size: 32))
+            }
+            .disabled(sending || draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                      || session?.isLive == false)
+        }
+        .padding()
+        .background(.bar)
+    }
+
+    private func load() async {
+        do {
+            async let s = api.sessions()
+            async let t = api.tasks(session: sessionID)
+            session = try await s.first { $0.id == sessionID }
+            tasks = try await t
+            error = nil
+        } catch {
+            self.error = error.localizedDescription
+        }
+    }
+
+    private func send() async {
+        let text = draft.trimmingCharacters(in: .whitespacesAndNewlines)
+        sending = true
+        defer { sending = false }
+        do {
+            try await api.send(session: sessionID, text: text)
+            draft = ""
+            await load()
+        } catch {
+            self.error = error.localizedDescription
+        }
+    }
+
+    private func answer(_ allow: Bool) async {
+        answering = true
+        defer { answering = false }
+        do {
+            try await api.answer(session: sessionID, allow: allow)
+            await load()
+        } catch {
+            self.error = error.localizedDescription
+        }
+    }
+}
+
+/// What was sent, and what came back.
+private struct Exchange: View {
+    let task: AgentTask
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                Spacer(minLength: 40)
+                Text(task.text)
+                    .padding(10)
+                    .background(Color.accentColor, in: RoundedRectangle(cornerRadius: 16))
+                    .foregroundStyle(.white)
+            }
+            HStack {
+                answer
+                Spacer(minLength: 40)
+            }
+        }
+    }
+
+    @ViewBuilder private var answer: some View {
+        if let reply = task.reply, !reply.isEmpty {
+            Text(reply)
+                .padding(10)
+                .background(.quaternary, in: RoundedRectangle(cornerRadius: 16))
+        } else {
+            HStack(spacing: 6) {
+                switch task.status {
+                case "queued": Text("Queued…")
+                case "running": ProgressView(); Text("Working…")
+                case "waiting": Image(systemName: "hand.raised.fill"); Text("Waiting for your answer")
+                default: Text(task.note ?? task.status)
+                }
+            }
+            .font(.callout)
+            .foregroundStyle(.secondary)
+        }
+    }
+}
+
+/// A prompt on the agent's screen (permission, trust) with Allow / Deny.
+private struct PromptCard: View {
+    let session: AgentSession
+    let busy: Bool
+    let answer: (Bool) async -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Label("\((session.prompt ?? "prompt").capitalized) needs your answer",
+                  systemImage: "exclamationmark.shield.fill")
+                .font(.headline)
+                .foregroundStyle(.orange)
+            ScrollView {
+                Text(session.prompt_text ?? "")
+                    .font(.system(size: 11, design: .monospaced))
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            .frame(maxHeight: 160)
+            HStack {
+                Button(role: .destructive) {
+                    Task { await answer(false) }
+                } label: {
+                    Text("Deny").frame(maxWidth: .infinity)
+                }
+                .buttonStyle(.bordered)
+                Button {
+                    Task { await answer(true) }
+                } label: {
+                    Text("Approve").frame(maxWidth: .infinity)
+                }
+                .buttonStyle(.borderedProminent)
+                .tint(.green)
+            }
+            .disabled(busy)
+        }
+        .padding()
+        .background(.orange.opacity(0.08))
+    }
+}

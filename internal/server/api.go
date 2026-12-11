@@ -10,8 +10,8 @@ import (
 // Handler is the HTTP API. Every check lives here and in Server, never in
 // the CLI, so calling the API directly gets around nothing.
 //
-// No auth yet: listen on localhost only. Tokens (main-session rights vs
-// Luiz's rights) come with the permissions gate.
+// No auth yet: the server listens on private addresses only (netaddr.go).
+// Tokens (main-session rights vs Luiz's rights) come with the permissions gate.
 func (s *Server) Handler() http.Handler {
 	m := http.NewServeMux()
 	m.HandleFunc("GET /agents", func(w http.ResponseWriter, r *http.Request) {

@@ -14,6 +14,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"net"
 	"net/http"
 	"os"
 	"os/exec"
@@ -35,7 +36,11 @@ const defaultAddr = "127.0.0.1:7317"
 const usage = `switchboard: run coding-agent sessions and talk to them.
 
 Server:
-  serve [--addr HOST:PORT] [--state DIR]   run the server (sessions outlive it)
+  serve [--addr HOST:PORT]... [--lan] [--state DIR]
+                                           run the server (sessions outlive it);
+                                           --lan also listens on this machine's
+                                           LAN/Tailscale addresses. Private
+                                           addresses only, and no auth yet.
 
 Sessions:
   agents                                   list known agents (key files)
@@ -119,11 +124,47 @@ func main() {
 
 func serve(args []string) error {
 	fs := flag.NewFlagSet("serve", flag.ExitOnError)
-	addr := fs.String("addr", defaultAddr, "listen address (keep it on localhost: no auth yet)")
+	var addrs []string
+	fs.Func("addr", "listen address, repeatable; private IPs only (default "+defaultAddr+")", func(v string) error {
+		addrs = append(addrs, v)
+		return nil
+	})
+	lan := fs.Bool("lan", false, "also listen on this machine's private LAN/Tailscale addresses (same port)")
 	state := fs.String("state", defaultStateDir(), "state directory")
 	agentsDir := fs.String("agents", filepath.Join(configDir(), "agents"), "extra agent key files")
 	socket := fs.String("tmux-socket", "switchboard", "tmux socket name holding the sessions")
 	_ = fs.Parse(args)
+
+	if len(addrs) == 0 {
+		addrs = []string{defaultAddr}
+	}
+	if *lan {
+		_, port, err := net.SplitHostPort(addrs[0])
+		if err != nil {
+			return err
+		}
+		for _, ip := range server.LANAddrs() {
+			addrs = append(addrs, net.JoinHostPort(ip, port))
+		}
+	}
+	local := "" // the address agents on this machine use
+	var remote []string
+	for _, a := range addrs {
+		if err := server.CheckListenAddr(a); err != nil {
+			return err
+		}
+		host, _, _ := net.SplitHostPort(a)
+		if ip := net.ParseIP(host); host == "localhost" || (ip != nil && ip.IsLoopback()) {
+			if local == "" {
+				local = a
+			}
+		} else {
+			remote = append(remote, "http://"+a)
+		}
+	}
+	if local == "" {
+		return fmt.Errorf("listen on a loopback address too (e.g. --addr %s): the agents reach the server there", defaultAddr)
+	}
 
 	defs, err := agent.LoadAll(*agentsDir)
 	if err != nil {
@@ -136,7 +177,7 @@ func serve(args []string) error {
 	exe, _ = filepath.EvalSymlinks(exe)
 	srv, err := server.New(server.Config{
 		StateDir: *state,
-		URL:      "http://" + *addr,
+		URL:      "http://" + local,
 		Exe:      exe,
 		Agents:   defs,
 		Host:     host.Tmux{Socket: *socket},
@@ -149,18 +190,35 @@ func serve(args []string) error {
 	defer stop()
 	go srv.Run(ctx)
 
-	hs := &http.Server{Addr: *addr, Handler: srv.Handler()}
-	go func() {
-		<-ctx.Done()
-		sctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-		defer cancel()
-		_ = hs.Shutdown(sctx)
-	}()
-	fmt.Fprintf(os.Stderr, "switchboard: serving on http://%s (state %s, agents: %s)\n",
-		*addr, *state, strings.Join(agent.Names(defs), ", "))
+	handler := srv.Handler()
+	errs := make(chan error, len(addrs))
+	var servers []*http.Server
+	for _, a := range addrs {
+		ln, err := net.Listen("tcp", a)
+		if err != nil {
+			return err
+		}
+		hs := &http.Server{Handler: handler}
+		servers = append(servers, hs)
+		go func() { errs <- hs.Serve(ln) }()
+		fmt.Fprintf(os.Stderr, "switchboard: listening on http://%s\n", a)
+	}
+	fmt.Fprintf(os.Stderr, "switchboard: state %s, agents: %s\n", *state, strings.Join(agent.Names(defs), ", "))
 	fmt.Fprintln(os.Stderr, "switchboard: sessions keep running when the server stops")
-	if err := hs.ListenAndServe(); !errors.Is(err, http.ErrServerClosed) {
-		return err
+	if len(remote) > 0 {
+		fmt.Fprintln(os.Stderr, "switchboard: no authentication: anyone on these networks can drive the sessions")
+	}
+	select {
+	case <-ctx.Done():
+	case err := <-errs:
+		if !errors.Is(err, http.ErrServerClosed) {
+			return err
+		}
+	}
+	sctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	for _, hs := range servers {
+		_ = hs.Shutdown(sctx)
 	}
 	return nil
 }

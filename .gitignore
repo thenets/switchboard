@@ -1,1 +1,4 @@
 bin/
+ios/build/
+ios/Switchboard.xcodeproj/
+ios/Sources/Info.plist

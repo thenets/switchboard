@@ -29,6 +29,24 @@ opens the real terminal; detach with `C-b d`.
 
 Other commands: `switchboard help`.
 
+## iPhone app (test build)
+
+`ios/` is a minimal SwiftUI client: the list of sessions, each session's
+messages and spoken replies, a box to send, and Approve / Deny when a prompt
+waits on you. It talks to the server over the local network, at the address
+hard-coded in `ios/Sources/API.swift` (`defaultServer`; the gear button
+changes it in the app).
+
+```sh
+bin/switchboard serve --lan        # loopback + this Mac's LAN/Tailscale IPs
+make ios-install IOS_TEAM_ID=<team> IOS_DEVICE=<iPhone name or id>
+```
+
+**No authentication yet.** `--lan` lets anyone on the same Wi-Fi (or
+tailnet) drive the sessions. The server refuses to listen on anything but
+loopback, private LAN, link-local or Tailscale (100.64/10) addresses, so it
+is never on the public internet unless a router forwards the port.
+
 ## Layout
 
 - `cmd/switchboard`: the server (`serve`) and the CLI, in one binary.
@@ -36,5 +54,6 @@ Other commands: `switchboard help`.
 - `internal/agent`: key files (`agents/*.toml`) and screen reading.
 - `internal/host`: the terminal holder (tmux).
 - `internal/client`: HTTP client used by the CLI.
+- `ios`: the iPhone app (`project.yml` for xcodegen, `Sources`).
 
 `make test` runs the unit tests; they need neither tmux nor an agent.

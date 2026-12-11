@@ -1,0 +1,37 @@
+name: Switchboard
+options:
+  bundleIdPrefix: org.thenets
+  deploymentTarget:
+    iOS: "18.0"
+settings:
+  base:
+    SWIFT_VERSION: "6.0"
+targets:
+  Switchboard:
+    type: application
+    platform: iOS
+    sources: [Sources]
+    info:
+      path: Sources/Info.plist
+      properties:
+        CFBundleDisplayName: Switchboard
+        CFBundleShortVersionString: "0.1"
+        CFBundleVersion: "1"
+        UILaunchScreen: {}
+        UISupportedInterfaceOrientations: [UIInterfaceOrientationPortrait]
+        # The server is on the local network (or Tailscale), over plain HTTP.
+        NSLocalNetworkUsageDescription: Switchboard talks to your Switchboard server on the local network.
+        # Plain HTTP to a LAN IP or a Tailscale name. (NSAllowsLocalNetworking
+        # alone would not cover Tailscale's 100.x addresses, and setting both
+        # makes iOS ignore NSAllowsArbitraryLoads.)
+        NSAppTransportSecurity:
+          NSAllowsArbitraryLoads: true
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: org.thenets.switchboard
+        TARGETED_DEVICE_FAMILY: "1"
+        GENERATE_INFOPLIST_FILE: NO
+        CODE_SIGN_STYLE: Automatic
+        # Never written in the repo: `make ios-install IOS_TEAM_ID=...`.
+        DEVELOPMENT_TEAM: "$(IOS_TEAM_ID)"
+        "CODE_SIGNING_ALLOWED[sdk=iphonesimulator*]": NO
