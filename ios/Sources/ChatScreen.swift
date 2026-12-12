@@ -391,10 +391,18 @@ struct ChatScreen: View {
                 }
                 .scrollIndicators(.hidden)
                 .defaultScrollAnchor(.bottom)
-                .onScrollGeometryChange(for: Bool.self) { g in
-                    g.contentOffset.y + g.containerSize.height >= g.contentSize.height - 40
-                } action: { _, now in
-                    withAnimation(Motion.fade) { atBottom = now }
+                .onScrollGeometryChange(for: ScrollPin.self) { g in
+                    ScrollPin(height: g.containerSize.height, content: g.contentSize.height,
+                              bottom: g.contentOffset.y + g.containerSize.height >= g.contentSize.height - 40)
+                } action: { old, now in
+                    // Pinned, and the view or its content changed size (the
+                    // voice row opening, a card or reply arriving): stay at
+                    // the bottom; only his own scroll unpins it.
+                    if atBottom, !now.bottom, now.height != old.height || now.content != old.content {
+                        proxy.scrollTo("bottom", anchor: .bottom)
+                        return
+                    }
+                    if now.bottom != atBottom { withAnimation(Motion.fade) { atBottom = now.bottom } }
                 }
                 .scrollClipDisabled()
                 .onChange(of: lines.count) {
@@ -1220,4 +1228,12 @@ enum ChatDemo {
                      created: at(5), channel: "demo", origin: "event"),
         ]
     }
+}
+
+/// What the chat's scroll view reports: its height, its content's height,
+/// and whether the end is in view.
+private struct ScrollPin: Equatable {
+    var height: CGFloat
+    var content: CGFloat
+    var bottom: Bool
 }
