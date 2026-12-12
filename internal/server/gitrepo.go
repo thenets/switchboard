@@ -14,12 +14,27 @@ import (
 // .git is a plain folder inside it, so the worker container needs nothing
 // mounted but the clone itself.
 
+// safeGitFlags go before every git command the server runs. A worker can
+// write anything into its channel clone, and git honours settings that run
+// programs (docs/isolation.md): these turn off the ones that need no named
+// driver. Commands that read a worker's clone also go through safeGitDir,
+// which drops the clone's own config altogether.
+var safeGitFlags = []string{
+	"-c", "core.fsmonitor=false",
+	"-c", "core.hooksPath=/dev/null",
+	"-c", "protocol.ext.allow=never",
+	"-c", "core.sshCommand=false",
+	"-c", "diff.external=",
+}
+
 func git(dir string, args ...string) (string, error) {
 	var out, errb bytes.Buffer
-	c := exec.Command("git", append([]string{"-C", dir}, args...)...)
+	full := append(append(append([]string{}, safeGitFlags...), "-C", dir), args...)
+	c := exec.Command("git", full...)
 	c.Stdout, c.Stderr = &out, &errb
 	// Never ask for anything: no editor, no credentials, no pager.
-	c.Env = append(os.Environ(), "GIT_TERMINAL_PROMPT=0", "GIT_EDITOR=true", "GIT_PAGER=cat")
+	c.Env = append(os.Environ(), "GIT_TERMINAL_PROMPT=0", "GIT_EDITOR=true", "GIT_PAGER=cat",
+		"GIT_CONFIG_NOSYSTEM=1", "GIT_NO_REPLACE_OBJECTS=1")
 	if err := c.Run(); err != nil {
 		msg := strings.TrimSpace(errb.String())
 		if msg == "" {
@@ -28,6 +43,81 @@ func git(dir string, args ...string) (string, error) {
 		return out.String(), fmt.Errorf("git %s: %v: %s", args[0], err, msg)
 	}
 	return out.String(), nil
+}
+
+// gitIn runs git on the work tree dir, reading the repository through gitdir.
+func gitIn(gitdir, dir string, args ...string) (string, error) {
+	return git(dir, append([]string{"--git-dir=" + gitdir, "--work-tree=" + dir}, args...)...)
+}
+
+// safeGitDir makes a throw-away git directory for a worker's clone: its
+// HEAD, index, refs and excludes, its objects borrowed through alternates,
+// and a fresh config of our own. Git run on it never reads the clone's
+// config, so nothing the worker planted there (fsmonitor, filter drivers,
+// core.worktree, hooks) can run on this machine. A .git that is not a plain
+// directory, or holds symlinks where we copy, is refused. The caller removes
+// the returned directory.
+func safeGitDir(dir string) (string, error) {
+	src := filepath.Join(dir, ".git")
+	if fi, err := os.Lstat(src); err != nil {
+		return "", err
+	} else if !fi.IsDir() {
+		return "", fmt.Errorf("%s is not a plain git directory", src)
+	}
+	tmp, err := os.MkdirTemp("", "sb-gitdir-")
+	if err != nil {
+		return "", err
+	}
+	fail := func(err error) (string, error) { _ = os.RemoveAll(tmp); return "", err }
+	for _, name := range []string{"HEAD", "index", "packed-refs", "info/exclude"} {
+		if err := copyPlainFile(filepath.Join(src, name), filepath.Join(tmp, name)); err != nil && !os.IsNotExist(err) {
+			return fail(err)
+		}
+	}
+	if fi, err := os.Lstat(filepath.Join(src, "refs")); err == nil {
+		if !fi.IsDir() {
+			return fail(fmt.Errorf("%s/refs is not a directory", src))
+		}
+		if err := os.CopyFS(filepath.Join(tmp, "refs"), os.DirFS(filepath.Join(src, "refs"))); err != nil {
+			return fail(err)
+		}
+	}
+	objs := filepath.Join(src, "objects")
+	if fi, err := os.Lstat(objs); err != nil || !fi.IsDir() {
+		return fail(fmt.Errorf("%s has no plain objects directory", src))
+	}
+	if err := os.MkdirAll(filepath.Join(tmp, "objects", "info"), 0o700); err != nil {
+		return fail(err)
+	}
+	if err := os.MkdirAll(filepath.Join(tmp, "refs"), 0o700); err != nil {
+		return fail(err)
+	}
+	if err := os.WriteFile(filepath.Join(tmp, "objects", "info", "alternates"), []byte(objs+"\n"), 0o600); err != nil {
+		return fail(err)
+	}
+	if err := os.WriteFile(filepath.Join(tmp, "config"), []byte("[core]\n\trepositoryformatversion = 0\n\tbare = false\n"), 0o600); err != nil {
+		return fail(err)
+	}
+	return tmp, nil
+}
+
+// copyPlainFile copies a regular file, refusing symlinks and anything else.
+func copyPlainFile(from, to string) error {
+	fi, err := os.Lstat(from)
+	if err != nil {
+		return err
+	}
+	if !fi.Mode().IsRegular() {
+		return fmt.Errorf("%s is not a regular file", from)
+	}
+	b, err := os.ReadFile(from)
+	if err != nil {
+		return err
+	}
+	if err := os.MkdirAll(filepath.Dir(to), 0o700); err != nil {
+		return err
+	}
+	return os.WriteFile(to, b, 0o600)
 }
 
 // isGitRepo says whether dir is the top of a git work tree.
@@ -62,7 +152,12 @@ func cloneRemovable(repo, dir, branch string) (string, error) {
 	if _, err := os.Stat(dir); os.IsNotExist(err) {
 		return "", nil // already gone
 	}
-	st, err := git(dir, "status", "--porcelain")
+	gd, err := safeGitDir(dir)
+	if err != nil {
+		return "", err
+	}
+	defer os.RemoveAll(gd)
+	st, err := gitIn(gd, dir, "status", "--porcelain", "--ignore-submodules=all")
 	if err != nil {
 		return "", err
 	}
@@ -73,7 +168,7 @@ func cloneRemovable(repo, dir, branch string) (string, error) {
 		}
 		return "the clone has uncommitted changes:\n" + strings.Join(lines, "\n"), nil
 	}
-	sha, err := git(dir, "rev-parse", "--verify", "--quiet", branch+"^{commit}")
+	sha, err := gitIn(gd, dir, "rev-parse", "--verify", "--quiet", branch+"^{commit}")
 	if err != nil {
 		return "", nil // no commits on the branch at all
 	}
@@ -93,7 +188,14 @@ func mergeChannel(repo, dir, branch string) (string, error) {
 	} else if strings.TrimSpace(st) != "" {
 		return "", fmt.Errorf("%s has uncommitted changes; commit or stash them first", repo)
 	}
-	if _, err := git(repo, "fetch", "--quiet", dir, branch); err != nil {
+	// Fetch from a clean copy of the clone's git directory, so git never
+	// reads the config the worker could have written.
+	gd, err := safeGitDir(dir)
+	if err != nil {
+		return "", err
+	}
+	defer os.RemoveAll(gd)
+	if _, err := git(repo, "fetch", "--quiet", "--no-recurse-submodules", gd, branch); err != nil {
 		return "", err
 	}
 	out, err := git(repo, "merge", "--no-edit", "FETCH_HEAD")
