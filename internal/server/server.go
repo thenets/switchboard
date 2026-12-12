@@ -55,6 +55,9 @@ type Host interface {
 	AttachCommand(name string) []string
 	Resize(name string, cols, rows int) error
 	Restore(name string) error
+	CaptureAll(name string, history int) (above, screen string, alt bool, err error)
+	Type(name, text string) error
+	Scroll(name string, lines int) error
 }
 
 // Config sets up a Server.

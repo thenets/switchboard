@@ -513,13 +513,15 @@ enum Mono {
     /// The font size at which `cols` cells fill `width` exactly.
     static func fit(cols: Int, width: CGFloat) -> CGFloat {
         guard cols > 0 else { return 9 }
-        return 9 * width / (CGFloat(cols) * advance(9))
+        return 9 * width / (CGFloat(cols) * advance(9)) * 0.995
     }
 }
 
 /// A worker's whole live screen. The phone asks the server to size the
 /// terminal to fit it (as herdr does), and the agent re-renders for that
 /// size; the font is then chosen so the columns fill the width exactly.
+/// Swipe to scroll (a full-screen app gets mouse-wheel turns; a plain
+/// terminal scrolls its history here), and type with the keyboard button.
 struct TerminalView: View {
     let api: API
     let sessionID: String
@@ -528,12 +530,19 @@ struct TerminalView: View {
 
     @State private var session: AgentSession?
     @State private var rows: [String] = []
+    @State private var history: [String] = []
+    /// A full-screen app has the screen (alternate screen): no history here.
+    @State private var alt = true
     @State private var problem: String?
     @State private var ended = false
     @State private var loads = 0
     @State private var area = CGSize.zero
     /// The size the server gave the terminal; nil while not sized (yet).
     @State private var applied: (cols: Int, rows: Int)?
+    @State private var typing = false
+    @State private var sender = InputSender()
+    @State private var wheel: CGFloat = 0
+    @State private var lastDrag: CGFloat = 0
 
     var body: some View {
         Group {
@@ -546,15 +555,30 @@ struct TerminalView: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .onGeometryChange(for: CGSize.self) { $0.size } action: { area = $0 }
         .background(Color(.secondarySystemBackground))
-        .safeAreaInset(edge: .bottom) {
-            if let problem {
-                Text(problem).font(.footnote).foregroundStyle(ended ? .secondary : Color.red)
-                    .frame(maxWidth: .infinity).padding(8).background(.bar)
+        .background {
+            KeyCatcher(active: $typing, onText: typed, onDelete: { press("BSpace") })
+                .frame(width: 1, height: 1).opacity(0.01)
+        }
+        .safeAreaInset(edge: .bottom, spacing: 0) {
+            VStack(spacing: 0) {
+                if let problem {
+                    Text(problem).font(.footnote).foregroundStyle(ended ? .secondary : Color.red)
+                        .frame(maxWidth: .infinity).padding(8)
+                }
+                if typing { keyBar }
             }
+            .background(.bar)
         }
         .navigationTitle(session?.title ?? sessionID)
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
+            ToolbarItem(placement: .topBarTrailing) {
+                Button { typing.toggle() } label: {
+                    Image(systemName: typing ? "keyboard.chevron.compact.down" : "keyboard")
+                }
+                .accessibilityLabel(typing ? "Hide the keyboard" : "Type into the terminal")
+                .disabled(ended)
+            }
             ToolbarItem(placement: .topBarTrailing) {
                 NavigationLink(value: Route(id: sessionID)) {
                     Label("Chat", systemImage: "bubble.left.and.bubble.right")
@@ -570,7 +594,7 @@ struct TerminalView: View {
                 if tick % 2 == 0 { await lease() } // renew every 3 s
                 await load()
                 tick += 1
-                try? await Task.sleep(for: .seconds(1.5))
+                try? await Task.sleep(for: .seconds(typing ? 0.6 : 1.5))
             }
         }
         .onChange(of: area) { Task { await lease() } }
@@ -580,29 +604,42 @@ struct TerminalView: View {
         }
     }
 
-    /// Exactly `cols` cells across: each row clipped to one line.
+    // MARK: the screen
+
+    /// Exactly `cols` cells across. A plain terminal scrolls through its
+    /// history; a full-screen app fits exactly and a swipe turns its wheel.
     private func fitted(cols: Int) -> some View {
         let size = Mono.fit(cols: cols, width: area.width - 2 * Self.pad)
+        let lineHeight = Mono.lineHeight(size)
+        let lines = alt ? rows : history + rows
         return ScrollView(.vertical) {
-            VStack(alignment: .leading, spacing: 0) {
-                ForEach(Array(rows.enumerated()), id: \.offset) { _, row in
-                    Text(row.isEmpty ? " " : row).lineLimit(1).fixedSize(horizontal: false, vertical: true)
+            LazyVStack(alignment: .leading, spacing: 0) {
+                // Each row exactly one line high: the same height the row
+                // count was worked out with, so the screen never overflows.
+                ForEach(Array(lines.enumerated()), id: \.offset) { _, row in
+                    Text(row.isEmpty ? " " : row).lineLimit(1)
+                        .frame(height: lineHeight, alignment: .leading)
                 }
             }
             .font(.system(size: size, design: .monospaced))
-            .frame(width: area.width - 2 * Self.pad, alignment: .leading)
+            .frame(width: max(0, area.width - 2 * Self.pad), alignment: .leading)
             .clipped()
             .padding(Self.pad)
-            .textSelection(.enabled)
         }
         .defaultScrollAnchor(.bottom)
+        .defaultScrollAnchor(.bottom, for: .sizeChanges)
+        .scrollDisabled(alt)
+        .scrollIndicators(alt ? .hidden : .automatic)
+        .contentShape(Rectangle())
+        .simultaneousGesture(alt ? swipe(lineHeight: lineHeight) : nil)
+        .onTapGesture { if !typing { typing = true } }
     }
 
     /// No size from the server (an older one, or not yet): the 200-column
     /// screen, scrolling both ways.
     private var scrolling: some View {
         ScrollView([.horizontal, .vertical]) {
-            Text(TerminalText.trimmed(rows.joined(separator: "\n")).joined(separator: "\n"))
+            Text(TerminalText.trimmed((history + rows).joined(separator: "\n")).joined(separator: "\n"))
                 .font(.system(size: 9, design: .monospaced))
                 .textSelection(.enabled)
                 .fixedSize()
@@ -611,29 +648,127 @@ struct TerminalView: View {
         .defaultScrollAnchor(.bottomLeading)
     }
 
+    /// A swipe on a full-screen app: one wheel turn per 3 lines of finger
+    /// travel (down shows older, like any scroll view).
+    private func swipe(lineHeight: CGFloat) -> some Gesture {
+        DragGesture(minimumDistance: 4)
+            .onChanged { v in
+                wheel += v.translation.height - lastDrag
+                lastDrag = v.translation.height
+                let step = max(lineHeight * 3, 12)
+                let turns = Int(wheel / step)
+                if turns != 0 {
+                    wheel -= CGFloat(turns) * step
+                    scroll(-turns)
+                }
+            }
+            .onEnded { _ in wheel = 0; lastDrag = 0 }
+    }
+
+    // MARK: typing
+
+    private var keyBar: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 6) {
+                key("esc", "Escape")
+                key("tab", "Tab")
+                key("^C", "C-c")
+                key("↑", "Up")
+                key("↓", "Down")
+                key("←", "Left")
+                key("→", "Right")
+                key("PgUp", "PPage")
+                key("PgDn", "NPage")
+                key("⏎", "Enter")
+            }
+            .padding(.horizontal, 8).padding(.vertical, 6)
+        }
+    }
+
+    private func key(_ label: String, _ name: String) -> some View {
+        Button(label) { press(name) }
+            .font(.system(.callout, design: .monospaced).weight(.semibold))
+            .buttonStyle(.bordered)
+            .accessibilityLabel(name)
+    }
+
+    /// Text from the keyboard: a return is the Enter key.
+    private func typed(_ text: String) {
+        let parts = text.split(separator: "\n", omittingEmptySubsequences: false)
+        for (i, part) in parts.enumerated() {
+            if i > 0 { press("Enter") }
+            if !part.isEmpty { send(text: String(part)) }
+        }
+    }
+
+    private func press(_ name: String) { send(key: name) }
+
+    private func send(text: String = "", key: String = "") {
+        let api = api, id = sessionID
+        sender.send { try? await api.input(session: id, text: text, key: key) }
+        refreshSoon()
+    }
+
+    private func scroll(_ lines: Int) {
+        let api = api, id = sessionID
+        sender.send { try? await api.scroll(session: id, lines: lines) }
+        refreshSoon()
+    }
+
+    private func refreshSoon() {
+        Task {
+            await sender.idle()
+            await load()
+        }
+    }
+
+    // MARK: size and screen
+
     /// Asks for the terminal at this screen's size (or renews the lease).
+    /// The rows are counted at the font that fills the width with the
+    /// columns the server grants, so the screen never overflows.
     private func lease() async {
         guard area.width > 0, area.height > 0, !ended else { return }
         let w = area.width - 2 * Self.pad, h = area.height - 2 * Self.pad
-        let cols = Int(w / Mono.advance(9)), lines = Int(h / Mono.lineHeight(9))
-        if let got = try? await api.resize(session: sessionID, cols: cols, rows: lines), got.cols > 0 {
-            if applied?.cols != got.cols || applied?.rows != got.rows { applied = got }
-        } else {
-            applied = nil
+        func rowsFitting(_ cols: Int) -> Int {
+            Int((h / Mono.lineHeight(Mono.fit(cols: cols, width: w))).rounded(.down)) - 1 // a row of slack
         }
+        let want = Int(w / Mono.advance(9))
+        let cols = applied?.cols ?? want
+        guard var got = try? await api.resize(session: sessionID, cols: want, rows: rowsFitting(cols)), got.cols > 0 else {
+            applied = nil
+            return
+        }
+        // The server may give more columns (the agent's minimum): a smaller
+        // font, so more rows fit.
+        let fits = rowsFitting(got.cols)
+        if fits != got.rows, let again = try? await api.resize(session: sessionID, cols: want, rows: fits), again.cols > 0 {
+            got = again
+        }
+        if applied?.cols != got.cols || applied?.rows != got.rows { applied = got }
     }
 
     private func load() async {
         do {
-            var screen = try await api.screen(session: sessionID).split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
+            let dump = try await api.screenAll(session: sessionID, history: alt ? 1 : 1000)
+            var screen = dump.screen.split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
             if screen.last == "" { screen.removeLast() }
             rows = screen
+            alt = dump.alt ?? true
+            if !alt, let h = dump.history {
+                var lines = h.split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
+                if lines.last == "" { lines.removeLast() }
+                history = lines
+            } else if alt {
+                history = []
+            }
             problem = nil
         } catch {
             // Find out why: a session that ended has no screen to read.
             session = try? await api.sessions().first { $0.id == sessionID }
             if let s = session, !s.isLive {
                 ended = true
+                typing = false
                 problem = "Session ended."
             } else if session?.status == "starting" {
                 problem = "Starting…"
@@ -646,5 +781,66 @@ struct TerminalView: View {
         if session == nil || loads % 4 == 0 { // the status badge, every 6 s
             session = try? await api.sessions().first { $0.id == sessionID }
         }
+    }
+}
+
+/// Sends keystrokes one after another, in order.
+@MainActor
+final class InputSender {
+    private var last: Task<Void, Never>?
+
+    func send(_ op: @escaping @Sendable () async -> Void) {
+        let prev = last
+        last = Task { await prev?.value; await op() }
+    }
+
+    /// Waits until everything sent so far has gone.
+    func idle() async { await last?.value }
+}
+
+/// An invisible view that holds the keyboard while `active`, and passes on
+/// what is typed: no autocorrection, no smart quotes, nothing changed.
+struct KeyCatcher: UIViewRepresentable {
+    @Binding var active: Bool
+    let onText: (String) -> Void
+    let onDelete: () -> Void
+
+    func makeUIView(context: Context) -> KeyCatcherView { KeyCatcherView() }
+
+    func updateUIView(_ view: KeyCatcherView, context: Context) {
+        view.onText = onText
+        view.onDelete = onDelete
+        view.onResign = { if active { active = false } }
+        if active && !view.isFirstResponder {
+            DispatchQueue.main.async { view.becomeFirstResponder() }
+        } else if !active && view.isFirstResponder {
+            DispatchQueue.main.async { _ = view.resignFirstResponder() }
+        }
+    }
+}
+
+final class KeyCatcherView: UIView, UIKeyInput {
+    var onText: (String) -> Void = { _ in }
+    var onDelete: () -> Void = {}
+    var onResign: () -> Void = {}
+
+    var autocorrectionType: UITextAutocorrectionType = .no
+    var autocapitalizationType: UITextAutocapitalizationType = .none
+    var spellCheckingType: UITextSpellCheckingType = .no
+    var smartQuotesType: UITextSmartQuotesType = .no
+    var smartDashesType: UITextSmartDashesType = .no
+    var smartInsertDeleteType: UITextSmartInsertDeleteType = .no
+    var keyboardType: UIKeyboardType = .asciiCapable
+    var inlinePredictionType: UITextInlinePredictionType = .no
+
+    override var canBecomeFirstResponder: Bool { true }
+    var hasText: Bool { true }
+    func insertText(_ text: String) { onText(text) }
+    func deleteBackward() { onDelete() }
+
+    override func resignFirstResponder() -> Bool {
+        let done = super.resignFirstResponder()
+        if done { onResign() }
+        return done
     }
 }

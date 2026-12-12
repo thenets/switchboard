@@ -100,6 +100,61 @@ func (t Tmux) Restore(name string) error {
 	return err
 }
 
+// CaptureAll returns the lines above the screen (up to history of them)
+// and the screen itself, and whether a full-screen app has the alternate
+// screen up (then tmux keeps no history: the app scrolls itself).
+func (t Tmux) CaptureAll(name string, history int) (above, screen string, alt bool, err error) {
+	mode, err := t.run("display-message", "-p", "-t", name, "#{alternate_on}")
+	if err != nil {
+		return "", "", false, err
+	}
+	alt = strings.TrimSpace(mode) == "1"
+	if screen, err = t.Capture(name); err != nil {
+		return "", "", alt, err
+	}
+	if history > 0 && !alt {
+		above, err = t.run("capture-pane", "-p", "-t", name, "-S", "-"+strconv.Itoa(history), "-E", "-1")
+	}
+	return above, screen, alt, err
+}
+
+// Type sends text as typed keys (literally: no key names, no Enter).
+func (t Tmux) Type(name, text string) error {
+	_, err := t.run("send-keys", "-t", name, "-l", text)
+	return err
+}
+
+// Scroll turns the mouse wheel over the middle of the screen: lines < 0
+// up (older), > 0 down. Only for an app that asked for the mouse.
+func (t Tmux) Scroll(name string, lines int) error {
+	info, err := t.run("display-message", "-p", "-t", name,
+		"#{mouse_any_flag} #{mouse_sgr_flag} #{pane_width} #{pane_height}")
+	if err != nil {
+		return err
+	}
+	var anyMouse, sgr, w, h int
+	if _, err := fmt.Sscan(info, &anyMouse, &sgr, &w, &h); err != nil {
+		return fmt.Errorf("tmux mouse state %q: %v", info, err)
+	}
+	if anyMouse == 0 {
+		return fmt.Errorf("the program in this terminal does not take the mouse")
+	}
+	button, n := 64, -lines // wheel up
+	if lines > 0 {
+		button, n = 65, lines
+	}
+	x, y := w/2+1, h/3+1
+	var seq strings.Builder
+	for range min(n, 50) {
+		if sgr == 1 {
+			fmt.Fprintf(&seq, "\x1b[<%d;%d;%dM", button, x, y)
+		} else {
+			seq.WriteString("\x1b[M" + string(rune(32+button)) + string(rune(32+min(x, 223))) + string(rune(32+min(y, 223))))
+		}
+	}
+	return t.Type(name, seq.String())
+}
+
 // Paste types text into the terminal as one bracketed paste, so newlines do
 // not submit early. It does not press Enter.
 func (t Tmux) Paste(name, text string) error {

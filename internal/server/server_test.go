@@ -24,6 +24,7 @@ type fakeHost struct {
 	keys    [][]string
 	started []string
 	sizes   []string
+	typed   []string
 }
 
 func newFakeHost() *fakeHost {
@@ -51,6 +52,23 @@ func (h *fakeHost) Restore(name string) error {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	h.sizes = append(h.sizes, name+" restore")
+	return nil
+}
+func (h *fakeHost) CaptureAll(name string, history int) (string, string, bool, error) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return "old line", h.screen[name], false, nil
+}
+func (h *fakeHost) Type(name, text string) error {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.typed = append(h.typed, text)
+	return nil
+}
+func (h *fakeHost) Scroll(name string, lines int) error {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.typed = append(h.typed, fmt.Sprintf("scroll %d", lines))
 	return nil
 }
 func (h *fakeHost) resizes() []string {

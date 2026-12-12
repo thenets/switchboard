@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"strconv"
 	"strings"
 	"time"
 
@@ -72,8 +73,37 @@ func (s *Server) Handler() http.Handler {
 		reply(w, ok(), s.Stop(r.PathValue("id")))
 	})
 	handle("GET /sessions/{id}/screen", read, func(w http.ResponseWriter, r *http.Request) {
+		// ?history=N also returns up to N lines above the screen, and
+		// whether a full-screen app holds it (it scrolls itself then).
+		if h, _ := strconv.Atoi(r.URL.Query().Get("history")); h > 0 {
+			above, scr, alt, err := s.ScreenAll(r.PathValue("id"), min(h, 5000))
+			reply(w, map[string]any{"screen": scr, "history": above, "alt": alt}, err)
+			return
+		}
 		scr, err := s.Screen(r.PathValue("id"))
 		reply(w, map[string]string{"screen": scr}, err)
+	})
+	// Luiz typing into a terminal from the phone (owner only): text is typed
+	// as is, key is one named key (Enter, BSpace, Up, C-c...).
+	handle("POST /sessions/{id}/input", owner, func(w http.ResponseWriter, r *http.Request) {
+		var in struct {
+			Text string `json:"text"`
+			Key  string `json:"key"`
+		}
+		if !decode(w, r, &in) {
+			return
+		}
+		reply(w, ok(), s.Input(r.PathValue("id"), in.Text, in.Key))
+	})
+	// Scroll a full-screen app (it took the mouse): lines < 0 is older.
+	handle("POST /sessions/{id}/scroll", owner, func(w http.ResponseWriter, r *http.Request) {
+		var in struct {
+			Lines int `json:"lines"`
+		}
+		if !decode(w, r, &in) {
+			return
+		}
+		reply(w, ok(), s.Scroll(r.PathValue("id"), in.Lines))
 	})
 	// The iPhone sizes a worker's terminal to its screen while it shows it
 	// (owner only: a narrow terminal is the phone's view, not an agent's).

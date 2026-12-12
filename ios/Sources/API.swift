@@ -35,6 +35,13 @@ struct ServerEvent: Decodable, Sendable, Equatable {
     let text: String?
 }
 
+/// `GET /sessions/{id}/screen?history=N`.
+struct ScreenDump: Decodable, Sendable {
+    let screen: String
+    let history: String?
+    let alt: Bool?
+}
+
 struct APIError: LocalizedError {
     let message: String
     var unauthorized = false
@@ -69,6 +76,22 @@ struct API: Sendable {
     func resize(session: String, cols: Int, rows: Int) async throws -> (cols: Int, rows: Int) {
         let r: [String: Int] = try await call("POST", "/sessions/\(session)/size", body: ["cols": cols, "rows": rows])
         return (r["cols"] ?? 0, r["rows"] ?? 0)
+    }
+
+    /// The screen, up to `history` lines above it, and whether a full-screen
+    /// app holds it (then tmux has no history: the app scrolls itself).
+    func screenAll(session: String, history: Int) async throws -> ScreenDump {
+        try await call("GET", "/sessions/\(session)/screen?history=\(history)")
+    }
+
+    /// Types text and/or presses one named key (Enter, BSpace, Up, C-c...).
+    func input(session: String, text: String = "", key: String = "") async throws {
+        let _: [String: Bool] = try await call("POST", "/sessions/\(session)/input", body: ["text": text, "key": key])
+    }
+
+    /// Turns the mouse wheel in a full-screen app: lines < 0 shows older.
+    func scroll(session: String, lines: Int) async throws {
+        let _: [String: Bool] = try await call("POST", "/sessions/\(session)/scroll", body: ["lines": lines])
     }
 
     func send(session: String, text: String) async throws {
