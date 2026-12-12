@@ -196,6 +196,8 @@ struct ChatScreen: View {
     /// Workers waiting for him to let them start, and the main session
     /// itself when it waits on a prompt.
     @State private var asks: [AgentSession] = []
+    /// Channels main asked to create (under "ask"), waiting for his yes.
+    @State private var pendingChannels: [Channel] = []
     @State private var loaded = false
     @State private var error: String?
     @State private var answering = false
@@ -206,7 +208,7 @@ struct ChatScreen: View {
             ScrollViewReader { proxy in
                 ScrollView {
                     VStack(alignment: .leading, spacing: 0) {
-                        if loaded && lines.isEmpty && asks.isEmpty {
+                        if loaded && lines.isEmpty && asks.isEmpty && pendingChannels.isEmpty {
                             Text("Nothing here yet.")
                                 .font(.system(size: 15))
                                 .foregroundStyle(Theme.secondary)
@@ -219,6 +221,9 @@ struct ChatScreen: View {
                         }
                         ForEach(asks) { s in
                             askRows(s).padding(.top, 26)
+                        }
+                        ForEach(pendingChannels) { c in
+                            channelAskRows(c).padding(.top, 26)
                         }
                         if let error {
                             Text(error).font(.footnote).foregroundStyle(.red).padding(.top, 12)
@@ -377,6 +382,21 @@ struct ChatScreen: View {
         }
     }
 
+    /// A channel main asked to create: the same needs row, card and
+    /// quick replies as any other question (TN-484 approval under "ask").
+    @ViewBuilder private func channelAskRows(_ c: Channel) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            row(.needs(id: "chan-n-\(c.id)", title: "New channel #\(c.name)?", session: nil))
+            ReplyCard(text: ([c.topic, c.repo.isEmpty ? nil : "Folder: `\(c.repo)`"].compactMap { $0 }
+                .filter { !$0.isEmpty }).joined(separator: "\n\n"))
+            QuickReplies(options: [("Create it", true), ("Not yet", false)], busy: answering) { allow in
+                await answerChannel(c.id, allow)
+            }
+            .padding(.top, 6)
+        }
+        .accessibilityIdentifier("channelAsk-\(c.name)")
+    }
+
     // MARK: data
 
     private func load() async {
@@ -388,12 +408,14 @@ struct ChatScreen: View {
                 lines = ChatBuilder.channel(tasks: ChatDemo.tasks, sessions: ChatDemo.sessions)
                 workers = all.filter { $0.isLive && $0.agent != "main" && $0.channel == nil }
                 asks = []
+                pendingChannels = []
             } else if let channel = current {
                 let tasks = try await api.chatChannelTasks(channel.id)
                 lines = ChatBuilder.channel(tasks: tasks, sessions: byID)
                 workers = all.filter { $0.isLive && $0.channel == channel.id && $0.launching != true
                     && !($0.status == "waiting" && $0.prompt == "start") }
                 asks = []
+                pendingChannels = []
             } else {
                 let main = all.first { $0.agent == "main" && $0.isLive } ?? all.first { $0.agent == "main" }
                 mainID = main?.id
@@ -402,7 +424,9 @@ struct ChatScreen: View {
                 async let r = api.chatChannelTasks("all")
                 async let c = api.channels()
                 let routed = ((try? await r) ?? []).filter { $0.origin == "main" }
-                let names = Dictionary(((try? await c) ?? []).map { ($0.id, $0.name) }, uniquingKeysWith: { a, _ in a })
+                let chans = (try? await c) ?? []
+                let names = Dictionary(chans.map { ($0.id, $0.name) }, uniquingKeysWith: { a, _ in a })
+                pendingChannels = chans.filter { $0.isPending && !$0.isArchived }
                 lines = ChatBuilder.main(tasks: try await t, routed: routed, channels: names, sessions: byID)
                 // Only main's own workers float here: a channel's float on its page.
                 workers = all.filter { $0.isLive && $0.agent != "main" && $0.channel == nil
@@ -412,6 +436,17 @@ struct ChatScreen: View {
             }
             loaded = true
             error = nil
+        } catch {
+            self.error = error.localizedDescription
+        }
+    }
+
+    private func answerChannel(_ id: String, _ allow: Bool) async {
+        answering = true
+        defer { answering = false }
+        do {
+            _ = try await api.channelOp(id, allow ? "approve" : "deny")
+            await load()
         } catch {
             self.error = error.localizedDescription
         }
