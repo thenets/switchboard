@@ -545,9 +545,5 @@ extension API {
         else { return nil }
         return NativeTranscript(snapshot: snap)
     }
-
-    /// Stops the agent's turn (the composer's ■).
-    func interrupt(session: String) async throws {
-        let _: [String: Bool] = try await call("POST", "/sessions/\(session)/interrupt")
-    }
+    // interrupt(session:) lives in ChatScreen.swift.
 }
