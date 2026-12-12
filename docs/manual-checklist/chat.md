@@ -22,6 +22,38 @@ On the iPhone, paired with the real server. Design: `docs/design/chat.md`
 - [ ] Scroll up: a round glass ↓ appears at the bottom right; tap it to go
   back down. New messages while at the bottom appear at once, no slide.
 
+## The main session's requests, by voice
+
+Needs the rebuilt main image, the restarted server and the new app.
+
+- [ ] Say "create a channel playstation on the dednets folder" (it waits
+  for you), then "rename this channel to vita". The main session renames
+  the pending channel (no second channel): the card now asks "New channel
+  #vita?". It never says it can't.
+- [ ] Ask for another channel, then say "cancel that channel request". It
+  goes away at once, no card; nothing appears under
+  `~/projects/.switchboard-channels`.
+- [ ] Say "close the vita channel" (an approved one). A card "Close #vita?"
+  appears with its reason and "Archives it… Its folder stays", then Allow /
+  Not now. Not now: the channel stays and main says you declined.
+- [ ] Ask again and say "allow". The channel is archived; main says so. Say
+  "re-open vita": it is back, no card.
+- [ ] Say "close the playstation channel" while playstation is still a
+  pending request: main withdraws the request instead (no card).
+- [ ] Say "delete the old channel": card "Delete #old?" saying the project
+  folder is never touched. Allow: it is gone from the sidebar; the project
+  folder is untouched. If its clone has uncommitted work, main says it
+  stayed archived and why.
+- [ ] Ask main to close a channel, stop another channel's session and remove
+  a schedule in one go: three cards. Say "yes, all of them" (or "allow"):
+  all three are done, and you hear "Approved: closing …, and stopping …,
+  and removing …".
+- [ ] Ask main to cancel a task it sent to a worker: a card "Cancel a task
+  on <worker>?" with the task's text. Allow: the task shows failed,
+  "cancelled by Luiz"; the worker stays open.
+- [ ] Say "rename the api worker to backend": the session's title changes,
+  no card.
+
 ## Channel chat
 
 - [ ] Bubbles take the channel's colour, deepened (dednets: dark pink).

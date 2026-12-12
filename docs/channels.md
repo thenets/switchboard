@@ -74,7 +74,10 @@ Channel {
 - **The main channel** is implicit: id `main`. It is the main session (the
   Sonnet agent) and the workers it starts itself, as today.
 - **Sub-channels** sit under main, one level only. Only Luiz and the main
-  session create them. Only Luiz archives or deletes them.
+  session create them. Only Luiz archives or deletes them (the main
+  session may ask him, one confirmation each, and may rename them, set
+  their topic and re-open them; docs/contract.md, "What the main session
+  can do").
 - **Clone.** If Repo is a git repo (it has a `.git`), creating the channel
   runs `git clone --local <Repo> ~/projects/.switchboard-channels/<repo>-<name>`
   (objects hardlinked, so it is cheap) and checks out a new branch
@@ -309,16 +312,22 @@ written atomically as today.
 | `GET /folders` | read | `[{name, path, git}]`: the folders one level under the project roots (default `~/projects`), for the app's folder picker. Hidden folders, and with the sandbox the folders it would refuse to mount, are left out. |
 | `POST /channels/{id}` | owner | `{instructions?, icon?, color?}`: a missing field keeps its value, `""` clears it. Instructions (up to 4000 characters) go ahead of every task the dispatcher types to the channel's worker, between `[#name channel instructions: …]` and `[end of channel instructions]`; `icon` is an SF Symbol name (or `check`), `color` six hex digits. |
 | `POST /channels/{id}/approve`, `/deny` | owner | answer a pending channel |
-| `POST /channels/{id}/archive`, `/unarchive`, `DELETE /channels/{id}` | owner | |
+| `POST /channels/{id}/archive`, `DELETE /channels/{id}` | owner | the main session asks Luiz instead (`POST /requests`, docs/contract.md "What the main session can do") |
+| `POST /channels/{id}/unarchive` | drive | re-open an archived channel; main finds them with `GET /channels?archived=1` |
+| `POST /channels/{id}/rename` | drive | `{name}`; a pending channel's clone and branch take the new name, an approved one keeps its clone folder and `sb/<old>` branch. `channel.renamed` |
+| `POST /channels/{id}/topic` | drive | `{topic}`, one line up to 200 characters. `channel.updated` |
+| `POST /channels/{id}/withdraw` | main only | drop a channel it asked for that is still pending. `channel.withdrawn` |
 | `POST /channels/{id}/merge` | owner | fetch `sb/<name>` into the repo and merge it |
 | `POST /channels/{id}/tasks` | drive | `{text, mode: auto\|continue\|fresh, why, voice}`. Origin is `luiz` for the owner, `main` for the main session. `voice: true` (owner only): dictated, cleaned first (docs/voice-cleanup.md). |
-| `POST /channels/{id}/stop` | owner | |
+| `POST /channels/{id}/stop` | owner | the main session asks (`channel.stop` request) |
+| `POST /tasks/{id}/cancel` | owner | end a queued or running task, "cancelled by Luiz" (the main session asks: `task.cancel`) |
 | `GET /tasks?channel=<id>\|all` | owner | the channel's tasks, newest first |
 | `POST /tasks/{id}/resolve` | owner | sets the task's `resolved` flag (the app's Resolved section); the task itself goes on |
 | `GET /schedules` | read | |
 | `POST /schedules` | drive | `{channel, text, every \| on, max_retries?, limit_min?}` |
 | `POST /schedules/{id}/pause` | drive | |
-| `POST /schedules/{id}/resume`, `DELETE /schedules/{id}` | owner | |
+| `POST /schedules/{id}/resume` | drive | the main session only for a schedule it paused itself |
+| `DELETE /schedules/{id}` | owner | the main session asks (`schedule.delete` request) |
 | `GET /files/recent?limit=N` | owner | the Make tab: files changed lately in the sessions' and channels' git folders (status plus commits on HEAD in the last 14 days, read through `safeGitDir`), newest first: `[{path, rel, name, folder, change, modified, session, session_name, agent, channel}]` (docs/design/tasks.md §9.4) |
 | `PUT /settings` | owner | gains `session_policy` (`auto`, `continue`, `new`); an empty field keeps its value |
 
