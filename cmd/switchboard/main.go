@@ -14,6 +14,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"log"
 	"net"
 	"net/http"
 	"os"
@@ -29,6 +30,7 @@ import (
 	"switchboard/internal/auth"
 	"switchboard/internal/client"
 	"switchboard/internal/host"
+	"switchboard/internal/machines"
 	"switchboard/internal/server"
 	"switchboard/internal/tlsx"
 )
@@ -103,6 +105,14 @@ Channels (docs/channels.md):
            [--limit MIN] [--retries N]     a recurring or event-triggered task
   schedule pause|resume|delete SCHEDULE
 
+Remote machines (docs/machines.md):
+  machines suggest                         hosts from this server's SSH config
+  machines add NAME --host HOST --user USER [--port 22] [--key FILE] [--root DIR]...
+  machines trust NAME                      check and pin its host key, then connect
+  machines ls | check NAME | ack NAME W1   state, agents and warnings; probe again
+  machines rm NAME [--stop-sessions --uninstall [--delete-logs]]
+  start AGENT --machine NAME --dir DIR     a session there (DIR is on the machine)
+
 Agent side:
   speak TEXT...                            reply to the current message
                                            (uses $SWITCHBOARD_SESSION)
@@ -171,6 +181,8 @@ func main() {
 		err = cmdSchedules()
 	case "schedule":
 		err = cmdSchedule(args)
+	case "machines", "machine":
+		err = cmdMachines(args)
 	case "help", "-h", "--help":
 		fmt.Print(usage)
 	default:
@@ -200,6 +212,7 @@ func serve(args []string) error {
 	clientCfg := fs.String("client-config", clientConfigPath(), "where to write this Mac's CLI credentials")
 	noSandbox := fs.Bool("no-sandbox", false, "no container agents, and leave the Docker VM's firewall alone (a test server beside the real one)")
 	channelsDir := fs.String("channels-dir", "", "where channels' clones go (default ~/projects/.switchboard-channels)")
+	nodeDir := fs.String("sb-node-dir", "", "the sb-node builds for remote machines (default: share/switchboard/sb-node beside the binary)")
 	_ = fs.Parse(args)
 
 	if len(addrs) == 0 {
@@ -277,7 +290,22 @@ func serve(args []string) error {
 		}
 		sandbox = sb
 	}
+	agentCmds := map[string]string{}
+	for name, d := range defs {
+		if !d.IsMain() && len(d.Command) > 0 && !strings.Contains(d.Command[0], server.ExePlaceholder) {
+			agentCmds[name] = d.Command[0]
+		}
+	}
+	if *nodeDir == "" {
+		*nodeDir = defaultNodeDir(exe)
+	}
+	mgr, err := machines.New(machines.Config{StateDir: *state, NodeDir: *nodeDir, Agents: agentCmds,
+		Log: log.New(os.Stderr, "switchboard: ", 0)})
+	if err != nil {
+		return fmt.Errorf("machines: %w", err)
+	}
 	srv, err := server.New(server.Config{
+		Machines:    server.Hub(mgr),
 		StateDir:    *state,
 		URL:         localURL,
 		Exe:         exe,
@@ -304,6 +332,8 @@ func serve(args []string) error {
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
+	mgr.Start(srv)
+	defer mgr.Stop()
 	go srv.Run(ctx)
 
 	handler := srv.Handler()
@@ -335,6 +365,20 @@ func serve(args []string) error {
 		_ = hs.Shutdown(sctx)
 	}
 	return nil
+}
+
+// defaultNodeDir is where the sb-node builds ship: share/switchboard/sb-node
+// beside the binary's bin/ folder (make sb-node puts them there).
+func defaultNodeDir(exe string) string {
+	for _, d := range []string{
+		filepath.Join(filepath.Dir(filepath.Dir(exe)), "share", "switchboard", "sb-node"),
+		filepath.Join(filepath.Dir(exe), "share", "switchboard", "sb-node"),
+	} {
+		if st, err := os.Stat(d); err == nil && st.IsDir() {
+			return d
+		}
+	}
+	return filepath.Join(filepath.Dir(filepath.Dir(exe)), "share", "switchboard", "sb-node")
 }
 
 func defaultStateDir() string {
@@ -459,18 +503,22 @@ func cmdStart(args []string) error {
 	fs := flag.NewFlagSet("start", flag.ExitOnError)
 	dir := fs.String("dir", ".", "working directory")
 	name := fs.String("name", "", "optional name to address the session by")
+	machine := fs.String("machine", "", "run it on this remote machine (DIR is a path there)")
 	noWait := fs.Bool("no-wait", false, "return right away")
 	pos := parse(fs, args)
-	if err := need(pos, 1, "start AGENT [--dir DIR] [--name NAME]"); err != nil {
+	if err := need(pos, 1, "start AGENT [--dir DIR] [--name NAME] [--machine M]"); err != nil {
 		return err
 	}
-	abs, err := filepath.Abs(*dir)
-	if err != nil {
-		return err
+	abs := *dir
+	if *machine == "" {
+		var err error
+		if abs, err = filepath.Abs(*dir); err != nil {
+			return err
+		}
 	}
 	var s server.Session
 	c := api()
-	if err := c.Do("POST", "/sessions", map[string]string{"agent": pos[0], "dir": abs, "name": *name}, &s); err != nil {
+	if err := c.Do("POST", "/sessions", map[string]string{"agent": pos[0], "dir": abs, "name": *name, "machine": *machine}, &s); err != nil {
 		return err
 	}
 	fmt.Printf("started %s (%s in %s)\n", s.ID, s.Agent, s.Dir)

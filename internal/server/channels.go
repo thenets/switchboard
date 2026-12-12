@@ -18,6 +18,7 @@ import (
 
 	"switchboard/internal/agent"
 	"switchboard/internal/auth"
+	"switchboard/internal/node"
 )
 
 // Channel is one sub-channel under main.
@@ -29,6 +30,9 @@ type Channel struct {
 	Dir    string `json:"dir"`              // where its worker works: a clone of Repo, or Repo
 	Branch string `json:"branch,omitempty"` // the clone's branch ("" = no clone)
 	Agent  string `json:"agent"`
+	// Machine is the remote machine it works on ("" = this server); its
+	// clone is made there (docs/machines.md §7).
+	Machine string `json:"machine,omitempty"`
 	// Luiz's standing instructions for the channel's worker, sent ahead of
 	// each task; and how the channel looks in the app (an SF Symbol name or
 	// "check", and an RRGGBB colour). Set with UpdateChannel.
@@ -115,6 +119,12 @@ func (c Config) channelsDir() string {
 // branch sb/<name>; any other folder is used as is (the channel shares it).
 // The main session's request waits for Luiz under main_starts_workers=ask.
 func (s *Server) CreateChannel(name, folder, topic, agentName string, caller auth.Caller) (Channel, error) {
+	return s.CreateChannelOn(name, folder, topic, agentName, "", caller)
+}
+
+// CreateChannelOn is CreateChannel on a remote machine ("" = this server):
+// the folder is on that machine and so is the clone (docs/machines.md §7).
+func (s *Server) CreateChannelOn(name, folder, topic, agentName, machine string, caller auth.Caller) (Channel, error) {
 	if !channelNameRe.MatchString(name) || name == "main" || name == "all" {
 		return Channel{}, fmt.Errorf("a channel name is 1 to 32 of a-z, 0-9 and -, and not main or all: %q", name)
 	}
@@ -126,18 +136,24 @@ func (s *Server) CreateChannel(name, folder, topic, agentName string, caller aut
 		return Channel{}, fmt.Errorf("unknown worker agent %q (have: %s)", agentName, strings.Join(agent.Names(s.cfg.Agents), ", "))
 	}
 	folder = filepath.Clean(folder)
-	if err := s.checkPlace(def, folder); err != nil {
+	if machine != "" {
+		d, err := s.checkMachine(agentName, machine, folder)
+		if err != nil {
+			return Channel{}, err
+		}
+		folder = d
+	} else if err := s.checkPlace(def, "", folder); err != nil {
 		return Channel{}, err
 	}
 	ch := &Channel{ID: newID("c"), Name: name, Topic: strings.TrimSpace(topic), Repo: folder, Dir: folder,
-		Agent: agentName, Created: time.Now(), CreatedBy: OriginLuiz}
+		Agent: agentName, Machine: machine, Created: time.Now(), CreatedBy: OriginLuiz}
 	if caller.Role == auth.Main {
 		ch.CreatedBy = OriginMain
-		if strings.HasPrefix(folder+"/", s.cfg.channelsDir()+"/") {
+		if strings.HasPrefix(folder+"/", s.cfg.channelsDir()+"/") || (machine != "" && inMachineClones(folder)) {
 			return Channel{}, errors.New("a channel's folder is another channel's clone")
 		}
 	}
-	if isGitRepo(folder) {
+	if machine == "" && isGitRepo(folder) {
 		ch.Dir = filepath.Join(s.cfg.channelsDir(), filepath.Base(folder)+"-"+name)
 		ch.Branch = "sb/" + name
 		if def.Container != nil {
@@ -167,10 +183,8 @@ func (s *Server) CreateChannel(name, folder, topic, agentName string, caller aut
 	}
 	s.mu.Unlock()
 
-	if ch.Branch != "" {
-		if err := cloneChannel(ch.Repo, ch.Dir, ch.Branch); err != nil {
-			return Channel{}, err
-		}
+	if err := s.makeClone(ch); err != nil {
+		return Channel{}, err
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -258,15 +272,14 @@ func (s *Server) AnswerChannel(ref string, allow bool) (Channel, error) {
 		s.mu.Unlock()
 		return *ch, nil
 	}
-	repo, dir, branch := ch.Repo, ch.Dir, ch.Branch
+	work := *ch
 	s.mu.Unlock()
-	if branch != "" {
-		if err := cloneChannel(repo, dir, branch); err != nil {
-			return Channel{}, err
-		}
+	if err := s.makeClone(&work); err != nil {
+		return Channel{}, err
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	ch.Dir, ch.Branch = work.Dir, work.Branch
 	ch.Pending = false
 	s.emit(Event{Type: "channel.created", Channel: ch.ID, Text: ch.Name})
 	s.saveLocked()
@@ -482,7 +495,19 @@ func (s *Server) DeleteChannel(ref string) error {
 	}
 	c := *ch
 	s.mu.Unlock()
-	if c.Branch != "" && !c.Pending {
+	if c.Branch != "" && !c.Pending && c.Machine != "" {
+		if s.cfg.Machines == nil || !s.cfg.Machines.Known(c.Machine) {
+			// The machine was removed: its clone is out of reach.
+		} else {
+			why, err := s.cfg.Machines.GitRemove(c.Machine, c.Repo, c.Dir, c.Branch)
+			if err != nil {
+				return err
+			}
+			if why != "" {
+				return fmt.Errorf("not deleting channel %s: %s", c.Name, why)
+			}
+		}
+	} else if c.Branch != "" && !c.Pending {
 		why, err := cloneRemovable(c.Repo, c.Dir, c.Branch)
 		if err != nil {
 			return err
@@ -520,7 +545,15 @@ func (s *Server) MergeChannel(ref string) (string, error) {
 	}
 	c := *ch
 	s.mu.Unlock()
-	out, err := mergeChannel(c.Repo, c.Dir, c.Branch)
+	var out string
+	if c.Machine != "" {
+		if s.cfg.Machines == nil {
+			return "", errNoMachines
+		}
+		out, err = s.cfg.Machines.GitMerge(c.Machine, c.Repo, c.Dir, c.Branch)
+	} else {
+		out, err = mergeChannel(c.Repo, c.Dir, c.Branch)
+	}
 	if err != nil {
 		return "", err
 	}
@@ -600,6 +633,17 @@ func (s *Server) dispatchLocked(now time.Time) []*Session {
 		if ch.Archived || ch.Pending {
 			continue
 		}
+		if !s.machineOnline(ch.Machine) {
+			// Its tasks wait for the machine, however long (§7).
+			note := "waiting for " + ch.Machine
+			for _, t := range s.reg.Tasks {
+				if t.Channel == ch.ID && t.Status == TaskQueued && t.Session == "" && t.Note != note {
+					t.Note = note
+					s.emit(Event{Type: "task.waiting", Channel: ch.ID, Task: t.ID, Status: t.Status, Text: note})
+				}
+			}
+			continue
+		}
 		sess := s.channelSessionLocked(ch.ID)
 
 		// Over the time limit: the session goes, and the task fails.
@@ -646,12 +690,15 @@ func (s *Server) dispatchLocked(now time.Time) []*Session {
 		}
 		id := newID("s")
 		ns := &Session{
-			ID: id, Name: "#" + ch.Name, Agent: ch.Agent, Dir: ch.Dir, Channel: ch.ID,
+			ID: id, Name: "#" + ch.Name, Agent: ch.Agent, Dir: ch.Dir, Channel: ch.ID, Machine: ch.Machine,
 			Terminal: "sb-" + id, Log: filepath.Join(s.cfg.StateDir, "sessions", id, "terminal.log"),
 			Status: SessStarting, Launching: true, StartedBy: "channel", Created: now, Updated: now, ActiveAt: now,
 		}
 		s.reg.Sessions = append(s.reg.Sessions, ns)
 		s.emit(Event{Type: "session.launching", Session: id, Text: ch.Agent + " in " + ch.Dir})
+		if strings.HasPrefix(t.Note, "waiting for ") {
+			t.Note = ""
+		}
 		s.assignLocked(t, ns)
 		launches = append(launches, ns)
 	}
@@ -722,7 +769,7 @@ func (s *Server) channelSessionLocked(id string) *Session {
 // their channel's queue.
 func (s *Server) killLocked(sess *Session, taskStatus, why string) {
 	if !sess.Launching && !sess.PendingStart {
-		_ = s.cfg.Host.Kill(sess.Terminal)
+		_ = s.hostFor(sess).Kill(sess.Terminal)
 	}
 	sess.PendingStart = false
 	s.endSession(sess, SessExited, "", taskStatus, why)
@@ -734,10 +781,7 @@ func (s *Server) launchChannel(sess *Session) {
 	work := *sess // launch fills in fields; never touch the registry's copy unlocked
 	s.mu.Unlock()
 	def := s.cfg.Agents[work.Agent]
-	err := s.checkPlace(def, work.Dir)
-	if err == nil {
-		err = s.checkRoom(def)
-	}
+	err := s.checkWorker(def, work.Machine, work.Dir)
 	if err == nil {
 		err = s.launch(&work, def)
 	}
@@ -747,7 +791,7 @@ func (s *Server) launchChannel(sess *Session) {
 	defer s.saveLocked()
 	if !sess.live() { // stopped while it launched: undo it
 		if err == nil {
-			_ = s.cfg.Host.Kill(work.Terminal)
+			_ = s.hostFor(&work).Kill(work.Terminal)
 			if work.Container != "" && s.cfg.Sandbox != nil {
 				_ = s.cfg.Sandbox.Remove(work.Container)
 			}
@@ -902,15 +946,43 @@ func (s *Server) channelOfLocked(e Event) string {
 }
 
 // inChannelDirLocked says whether dir is, or is inside, a channel's folder.
-func (s *Server) inChannelDirLocked(dir string) bool {
+func (s *Server) inChannelDirLocked(machine, dir string) bool {
 	dir = filepath.Clean(dir)
-	if strings.HasPrefix(dir+"/", s.cfg.channelsDir()+"/") {
+	if machine == "" && strings.HasPrefix(dir+"/", s.cfg.channelsDir()+"/") {
+		return true
+	}
+	if machine != "" && inMachineClones(dir) {
 		return true
 	}
 	for _, ch := range s.reg.Channels {
-		if !ch.Archived && (dir == ch.Dir || strings.HasPrefix(dir, ch.Dir+"/")) {
+		if !ch.Archived && ch.Machine == machine && (dir == ch.Dir || strings.HasPrefix(dir, ch.Dir+"/")) {
 			return true
 		}
 	}
 	return false
+}
+
+// inMachineClones: dir is in a machine's channels folder.
+func inMachineClones(dir string) bool {
+	return strings.Contains(filepath.ToSlash(dir)+"/", "/"+node.ChannelsDirName+"/")
+}
+
+// makeClone makes a channel's clone, on its machine or here, and sets its
+// dir and branch.
+func (s *Server) makeClone(ch *Channel) error {
+	if ch.Machine != "" {
+		if s.cfg.Machines == nil {
+			return errNoMachines
+		}
+		dir, branch, err := s.cfg.Machines.GitClone(ch.Machine, ch.Repo, ch.Name)
+		if err != nil {
+			return err
+		}
+		ch.Dir, ch.Branch = dir, branch
+		return nil
+	}
+	if ch.Branch != "" {
+		return cloneChannel(ch.Repo, ch.Dir, ch.Branch)
+	}
+	return nil
 }

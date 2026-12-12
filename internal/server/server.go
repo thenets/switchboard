@@ -26,6 +26,7 @@ import (
 	"switchboard/internal/agent"
 	"switchboard/internal/auth"
 	"switchboard/internal/host"
+	"switchboard/internal/machines"
 )
 
 // StandingInstruction goes in front of the first message a session gets.
@@ -109,6 +110,9 @@ type Config struct {
 	// budget (CleanupTimeout by default).
 	Cleaner        Cleaner
 	CleanupTimeout time.Duration
+	// Machines are the remote machines sessions may run on (machines.go,
+	// docs/machines.md); nil: this server only.
+	Machines MachineHub
 }
 
 // Sandbox runs agent sessions in isolated containers (internal/host.Sandbox).
@@ -140,6 +144,7 @@ type Server struct {
 	chanMu     sync.Mutex        // one channel create or delete at a time; before mu
 	chanStatus map[string]string // last channel.status sent, by channel id, under mu
 	titling    map[string]bool   // sessions with a title check in flight, under mu
+	lastScreen map[string]string // a machine session's last screen, shown while it's stale; under mu
 	launches   sync.WaitGroup    // the dispatcher's launches in flight
 }
 
@@ -172,7 +177,7 @@ func New(cfg Config) (*Server, error) {
 		return nil, fmt.Errorf("registry: %w", err)
 	}
 	s := &Server{cfg: cfg, reg: reg, subs: map[chan Event]struct{}{},
-		sizes: map[string]*termSize{}, resizedAt: map[string]time.Time{}, chanStatus: map[string]string{}, titling: map[string]bool{}}
+		sizes: map[string]*termSize{}, resizedAt: map[string]time.Time{}, chanStatus: map[string]string{}, titling: map[string]bool{}, lastScreen: map[string]string{}}
 
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -181,7 +186,7 @@ func New(cfg Config) (*Server, error) {
 			// The dispatcher was starting it when the server went away: it
 			// may have a terminal or a container, half made. Both go; its
 			// task goes back to the channel's queue.
-			_ = cfg.Host.Kill(sess.Terminal)
+			_ = s.hostFor(sess).Kill(sess.Terminal)
 			if def := cfg.Agents[sess.Agent]; def != nil && def.Container != nil && cfg.Sandbox != nil {
 				_ = cfg.Sandbox.Remove(sess.Terminal)
 			}
@@ -191,6 +196,12 @@ func New(cfg Config) (*Server, error) {
 	}
 	for _, sess := range reg.Sessions {
 		if !sess.live() || sess.PendingStart { // a pending start has no terminal yet
+			continue
+		}
+		if sess.Machine != "" {
+			// Stale until its machine is attached again; the resync then
+			// says how it is (machines.go). Never lost for being away.
+			sess.Status, sess.Prompt, sess.PromptTxt = SessStarting, "", ""
 			continue
 		}
 		exists, exited, code := cfg.Host.Status(sess.Terminal)
@@ -207,6 +218,7 @@ func New(cfg Config) (*Server, error) {
 			s.emit(Event{Type: "session.reattached", Session: sess.ID})
 		}
 	}
+	s.truncateMachineLogsLocked()
 	for _, ch := range reg.Channels { // the status as it stands is no news
 		st, sum := s.channelStatusLocked(ch)
 		s.chanStatus[ch.ID] = st + "\x00" + sum
@@ -292,21 +304,35 @@ func (s *Server) SetSettings(in Settings) (Settings, error) {
 // main session asks for waits for Luiz's approval unless the setting says
 // otherwise; the main session itself is started by Luiz only.
 func (s *Server) StartSession(agentName, dir, name string, caller auth.Caller) (Session, error) {
+	return s.StartSessionOn(agentName, dir, name, "", caller)
+}
+
+// StartSessionOn is StartSession on a remote machine ("" = this server).
+func (s *Server) StartSessionOn(agentName, dir, name, machine string, caller auth.Caller) (Session, error) {
 	def, ok := s.cfg.Agents[agentName]
 	if !ok {
 		return Session{}, fmt.Errorf("unknown agent %q (have: %s)", agentName, strings.Join(agent.Names(s.cfg.Agents), ", "))
 	}
-	if def.IsMain() {
+	if machine != "" {
+		if def.IsMain() {
+			return Session{}, errors.New("the main session runs on this server only")
+		}
+		d, err := s.checkMachine(agentName, machine, dir)
+		if err != nil {
+			return Session{}, err
+		}
+		dir = d
+	} else if def.IsMain() {
 		if caller.Role != auth.Owner {
 			return Session{}, errors.New("only Luiz starts the main session")
 		}
 		dir = "" // it gets no project folder
-	} else if err := s.checkWorker(def, dir); err != nil {
+	} else if err := s.checkWorker(def, "", dir); err != nil {
 		return Session{}, err
 	}
 
 	s.mu.Lock()
-	if caller.Role == auth.Main && !def.IsMain() && s.inChannelDirLocked(dir) {
+	if caller.Role == auth.Main && !def.IsMain() && s.inChannelDirLocked(machine, dir) {
 		s.mu.Unlock()
 		return Session{}, errors.New("that folder belongs to a channel: send the work to the channel instead")
 	}
@@ -325,7 +351,7 @@ func (s *Server) StartSession(agentName, dir, name string, caller auth.Caller) (
 	}
 	id := newID("s")
 	sess := &Session{
-		ID: id, Name: name, Agent: agentName, Dir: dir,
+		ID: id, Name: name, Agent: agentName, Dir: dir, Machine: machine,
 		Terminal: "sb-" + id,
 		Log:      filepath.Join(s.cfg.StateDir, "sessions", id, "terminal.log"),
 		Status:   SessStarting, Created: time.Now(), Updated: time.Now(), ActiveAt: time.Now(),
@@ -340,6 +366,9 @@ func (s *Server) StartSession(agentName, dir, name string, caller auth.Caller) (
 			sess.PendingStart = true
 			sess.Status, sess.Prompt = SessWaiting, "start"
 			sess.PromptTxt = fmt.Sprintf("The main session wants to start %s in %s.", agentName, dir)
+			if machine != "" {
+				sess.PromptTxt = fmt.Sprintf("The main session wants to start %s on %s in %s.", agentName, machine, dir)
+			}
 			s.reg.Sessions = append(s.reg.Sessions, sess)
 			s.emit(Event{Type: "session.prompt", Session: id, Status: "start", Text: sess.PromptTxt})
 			s.emit(Event{Type: "session.status", Session: id, Status: SessWaiting})
@@ -361,9 +390,12 @@ func (s *Server) StartSession(agentName, dir, name string, caller auth.Caller) (
 }
 
 // checkWorker refuses a worker that could not start, before anyone is asked.
-func (s *Server) checkWorker(def *agent.Def, dir string) error {
-	if err := s.checkPlace(def, dir); err != nil {
+func (s *Server) checkWorker(def *agent.Def, machine, dir string) error {
+	if err := s.checkPlace(def, machine, dir); err != nil {
 		return err
+	}
+	if machine != "" {
+		return nil // no containers on machines
 	}
 	return s.checkRoom(def)
 }
@@ -381,7 +413,11 @@ func (s *Server) checkRoom(def *agent.Def) error {
 }
 
 // checkPlace refuses a worker whose folder, sandbox or image is wrong.
-func (s *Server) checkPlace(def *agent.Def, dir string) error {
+func (s *Server) checkPlace(def *agent.Def, machine, dir string) error {
+	if machine != "" {
+		_, err := s.checkMachine(def.Name, machine, dir)
+		return err
+	}
 	if st, err := os.Stat(dir); err != nil || !st.IsDir() || !filepath.IsAbs(dir) {
 		return fmt.Errorf("dir must be an existing absolute directory: %q", dir)
 	}
@@ -404,6 +440,9 @@ func (s *Server) checkPlace(def *agent.Def, dir string) error {
 
 func (s *Server) started(sess *Session) {
 	where := sess.Agent + " in " + sess.Dir
+	if sess.Machine != "" {
+		where = sess.Agent + " on " + sess.Machine + " in " + sess.Dir
+	}
 	if sess.Container != "" {
 		where += " (container " + sess.Container + ")"
 	}
@@ -413,6 +452,9 @@ func (s *Server) started(sess *Session) {
 // launch opens the session's terminal. It fills in the session's container,
 // outbox and token fields; the caller registers it.
 func (s *Server) launch(sess *Session, def *agent.Def) error {
+	if sess.Machine != "" {
+		return s.launchOnMachine(sess, def)
+	}
 	if def.Container != nil {
 		if s.cfg.Sandbox == nil {
 			return fmt.Errorf("agent %q needs the container sandbox, which this server has not set up", def.Name)
@@ -665,13 +707,13 @@ func (s *Server) AnswerPrompt(ref string, allow bool, expect string) (string, er
 	if allow {
 		keys, verb = p.Allow, "allow"
 	}
-	terminal, promptName := sess.Terminal, sess.Prompt
+	terminal, promptName, h := sess.Terminal, sess.Prompt, s.hostFor(sess)
 	// Re-read the screen before anything else is answered.
 	sess.Status, sess.Prompt, sess.PromptTxt = SessStarting, "", ""
 	s.emit(Event{Type: "session.answered", Session: sess.ID, Status: verb, Text: promptName})
 	s.saveLocked()
 	s.mu.Unlock()
-	return promptName, s.cfg.Host.Keys(terminal, keys...)
+	return promptName, h.Keys(terminal, keys...)
 }
 
 // answerStartLocked approves or denies a start the main session asked for.
@@ -691,7 +733,7 @@ func (s *Server) answerStartLocked(sess *Session, allow bool) error {
 	def := s.cfg.Agents[sess.Agent]
 	s.mu.Unlock()
 
-	err := s.checkWorker(def, sess.Dir) // things may have changed while it waited
+	err := s.checkWorker(def, sess.Machine, sess.Dir) // things may have changed while it waited
 	if err == nil {
 		err = s.launch(sess, def)
 	}
@@ -714,10 +756,10 @@ func (s *Server) Interrupt(ref string) error {
 		s.mu.Unlock()
 		return err
 	}
-	terminal, keys := sess.Terminal, s.cfg.Agents[sess.Agent].Keys.Interrupt
+	terminal, keys, h := sess.Terminal, s.cfg.Agents[sess.Agent].Keys.Interrupt, s.hostFor(sess)
 	s.emit(Event{Type: "session.interrupted", Session: sess.ID})
 	s.mu.Unlock()
-	return s.cfg.Host.Keys(terminal, keys...)
+	return h.Keys(terminal, keys...)
 }
 
 // Stop kills a session's terminal.
@@ -743,11 +785,16 @@ func (s *Server) Stop(ref string) error {
 func (s *Server) Screen(ref string) (string, error) {
 	s.mu.Lock()
 	sess, err := s.findLocked(ref)
-	s.mu.Unlock()
 	if err != nil {
+		s.mu.Unlock()
 		return "", err
 	}
-	return s.cfg.Host.Capture(sess.Terminal)
+	terminal, h, machine, last := sess.Terminal, s.hostFor(sess), sess.Machine, s.lastScreen[sess.ID]
+	s.mu.Unlock()
+	if !s.machineOnline(machine) {
+		return last, nil // stale: the last screen seen
+	}
+	return h.Capture(terminal)
 }
 
 // Attach returns the command a human runs to take over the terminal.
@@ -758,6 +805,9 @@ func (s *Server) Attach(ref string) ([]string, error) {
 	if err != nil {
 		return nil, err
 	}
+	if sess.Machine != "" {
+		return nil, machines.ErrNoAttach
+	}
 	return s.cfg.Host.AttachCommand(sess.Terminal), nil
 }
 
@@ -767,7 +817,9 @@ func (s *Server) Sessions() []Session {
 	defer s.mu.Unlock()
 	out := make([]Session, 0, len(s.reg.Sessions))
 	for i := len(s.reg.Sessions) - 1; i >= 0; i-- {
-		out = append(out, *s.reg.Sessions[i])
+		c := *s.reg.Sessions[i]
+		s.decorate(&c)
+		out = append(out, c)
 	}
 	return out
 }
@@ -780,7 +832,9 @@ func (s *Server) Session(ref string) (Session, error) {
 	if err != nil {
 		return Session{}, err
 	}
-	return *sess, nil
+	c := *sess
+	s.decorate(&c)
+	return c, nil
 }
 
 // Tasks lists tasks, newest first, optionally for one session.
@@ -866,6 +920,7 @@ func (s *Server) Run(ctx context.Context) {
 type dispatch struct {
 	task, terminal, text string
 	submit               []string
+	host                 Host
 }
 
 // Tick checks every live session once: reads its screen, updates statuses,
@@ -884,6 +939,10 @@ func (s *Server) Tick() {
 	var live []*Session
 	for _, sess := range s.reg.Sessions {
 		if sess.live() && !sess.PendingStart && !sess.Launching {
+			if !s.machineOnline(sess.Machine) {
+				s.markWaitingLocked(sess) // stale: its tasks wait, nothing is judged
+				continue
+			}
 			live = append(live, sess)
 			if sess.Title == "" && sess.TitledAt == 0 {
 				s.maybeTitleLocked(sess) // workers from before titles existed
@@ -901,12 +960,28 @@ func (s *Server) Tick() {
 
 	var sends []dispatch
 	for _, sess := range live {
-		exists, exited, code := s.cfg.Host.Status(sess.Terminal)
+		s.mu.Lock()
+		h, terminal, machine := s.hostFor(sess), sess.Terminal, sess.Machine
+		s.mu.Unlock()
+		exists, exited, code := true, false, ""
 		screen := ""
-		if exists && !exited {
-			screen, _ = s.cfg.Host.Capture(sess.Terminal)
+		if machine != "" {
+			// Its end comes as a journal record (machines.go); a screen
+			// that can't be read now (the machine just went) is no news.
+			var err error
+			if screen, err = h.Capture(terminal); err != nil {
+				continue
+			}
+		} else {
+			exists, exited, code = h.Status(terminal)
+			if exists && !exited {
+				screen, _ = h.Capture(terminal)
+			}
 		}
 		s.mu.Lock()
+		if machine != "" {
+			s.lastScreen[sess.ID] = screen
+		}
 		before := s.reg.Seq
 		switch {
 		case !sess.live(): // stopped meanwhile
@@ -930,13 +1005,13 @@ func (s *Server) Tick() {
 	for _, d := range sends {
 		var err error
 		if d.text != "" {
-			err = s.cfg.Host.Paste(d.terminal, d.text)
+			err = d.host.Paste(d.terminal, d.text)
 			if err == nil {
 				time.Sleep(s.cfg.PasteDelay)
 			}
 		}
 		if err == nil {
-			err = s.cfg.Host.Keys(d.terminal, d.submit...)
+			err = d.host.Keys(d.terminal, d.submit...)
 		}
 		if err != nil {
 			s.mu.Lock()
@@ -1014,7 +1089,7 @@ func (s *Server) observeLocked(sess *Session, screen string) *dispatch {
 				t.resubmits++
 				t.lastSubmit = time.Now()
 				s.emit(Event{Type: "task.resubmitted", Session: sess.ID, Task: t.ID})
-				return &dispatch{task: t.ID, terminal: sess.Terminal, submit: def.Keys.Submit}
+				return &dispatch{task: t.ID, terminal: sess.Terminal, submit: def.Keys.Submit, host: s.hostFor(sess)}
 			}
 			startedLongAgo := t.Started != nil && time.Since(*t.Started) > 20*time.Second
 			gaveUp := t.resubmits >= maxResubmits
@@ -1034,10 +1109,16 @@ func (s *Server) observeLocked(sess *Session, screen string) *dispatch {
 			t.Status, t.Started, t.lastSubmit = TaskRunning, &now, now
 			sess.ActiveAt = now
 			text := s.channelInstructionsLocked(t) + pasteText(t)
+			if strings.HasPrefix(t.Note, "waiting for ") {
+				t.Note = ""
+			}
 			if !sess.Primed && def.WantsStandingInstruction() {
 				exe := s.cfg.Exe
 				if sess.Container != "" {
 					exe = "switchboard" // the image's own, which writes to the outbox
+				}
+				if sess.Machine != "" && s.cfg.Machines != nil {
+					exe = s.cfg.Machines.Exe(sess.Machine) // sb-node there
 				}
 				text = StandingInstruction(exe) + "\n\n" + text
 				sess.Primed = true
@@ -1046,7 +1127,7 @@ func (s *Server) observeLocked(sess *Session, screen string) *dispatch {
 			// task is not delivered on top of this one.
 			sess.Status = SessBusy
 			s.emit(Event{Type: "task.status", Session: sess.ID, Task: t.ID, Status: TaskRunning})
-			return &dispatch{task: t.ID, terminal: sess.Terminal, text: text, submit: def.Keys.Submit}
+			return &dispatch{task: t.ID, terminal: sess.Terminal, text: text, submit: def.Keys.Submit, host: s.hostFor(sess)}
 		}
 	}
 	return nil

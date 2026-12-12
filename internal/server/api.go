@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"switchboard/internal/auth"
+	"switchboard/internal/machines"
 )
 
 // Who may call a route.
@@ -69,11 +70,11 @@ func (s *Server) Handler() http.Handler {
 		reply(w, out, nil)
 	})
 	handle("POST /sessions", drive, func(w http.ResponseWriter, r *http.Request) {
-		var in struct{ Agent, Dir, Name string }
+		var in struct{ Agent, Dir, Name, Machine string }
 		if !decode(w, r, &in) {
 			return
 		}
-		sess, err := s.StartSession(in.Agent, in.Dir, in.Name, callerOf(r))
+		sess, err := s.StartSessionOn(in.Agent, in.Dir, in.Name, in.Machine, callerOf(r))
 		reply(w, sess, err)
 	})
 	handle("GET /sessions/{id}", read, func(w http.ResponseWriter, r *http.Request) {
@@ -231,7 +232,17 @@ func (s *Server) Handler() http.Handler {
 		reply(w, s.Channels(callerOf(r)), nil)
 	})
 	// Candidate project folders for a new channel (folders.go).
+	// ?machine=NAME: that machine's folders, answered by its sb-node.
 	handle("GET /folders", read, func(w http.ResponseWriter, r *http.Request) {
+		if m := r.URL.Query().Get("machine"); m != "" {
+			if s.cfg.Machines == nil {
+				reply(w, nil, errNoMachines)
+				return
+			}
+			fs, err := s.cfg.Machines.Folders(m)
+			reply(w, fs, err)
+			return
+		}
 		reply(w, s.Folders(), nil)
 	})
 	handle("GET /channels/{id}", read, func(w http.ResponseWriter, r *http.Request) {
@@ -239,11 +250,11 @@ func (s *Server) Handler() http.Handler {
 		reply(w, v, err)
 	})
 	handle("POST /channels", drive, func(w http.ResponseWriter, r *http.Request) {
-		var in struct{ Name, Folder, Topic, Agent string }
+		var in struct{ Name, Folder, Topic, Agent, Machine string }
 		if !decode(w, r, &in) {
 			return
 		}
-		ch, err := s.CreateChannel(in.Name, in.Folder, in.Topic, in.Agent, callerOf(r))
+		ch, err := s.CreateChannelOn(in.Name, in.Folder, in.Topic, in.Agent, in.Machine, callerOf(r))
 		reply(w, ch, err)
 	})
 	// Instructions, icon and colour (owner): absent fields keep their value.
@@ -343,6 +354,88 @@ func (s *Server) Handler() http.Handler {
 		reply(w, map[string]string{"task": task}, err)
 	})
 	handle("GET /events", read, s.serveEvents)
+
+	// Remote machines (machines.go, docs/machines.md §2.4): Luiz alone
+	// adds, changes and removes them; the main session may read their
+	// names, states, agents and roots, nothing more.
+	hub := func(w http.ResponseWriter) MachineHub {
+		if s.cfg.Machines == nil {
+			reply(w, nil, errNoMachines)
+		}
+		return s.cfg.Machines
+	}
+	handle("GET /machines", read, func(w http.ResponseWriter, r *http.Request) {
+		if h := hub(w); h != nil {
+			if callerOf(r).Role == auth.Owner {
+				reply(w, h.List(), nil)
+			} else {
+				reply(w, h.ListMain(), nil)
+			}
+		}
+	})
+	handle("GET /machines/suggestions", owner, func(w http.ResponseWriter, r *http.Request) {
+		if h := hub(w); h != nil {
+			reply(w, h.Suggestions(), nil)
+		}
+	})
+	handle("GET /machines/{name}", owner, func(w http.ResponseWriter, r *http.Request) {
+		if h := hub(w); h != nil {
+			v, err := h.Get(r.PathValue("name"))
+			reply(w, v, err)
+		}
+	})
+	handle("POST /machines", owner, func(w http.ResponseWriter, r *http.Request) {
+		var in machines.AddRequest
+		if h := hub(w); h != nil && decode(w, r, &in) {
+			v, err := h.Add(in)
+			reply(w, v, err)
+		}
+	})
+	handle("POST /machines/{name}", owner, func(w http.ResponseWriter, r *http.Request) {
+		var in machines.EditRequest
+		if h := hub(w); h != nil && decode(w, r, &in) {
+			v, err := h.Edit(r.PathValue("name"), in)
+			reply(w, v, err)
+		}
+	})
+	handle("DELETE /machines/{name}", owner, func(w http.ResponseWriter, r *http.Request) {
+		q := r.URL.Query()
+		uninstall := q.Get("uninstall") == "1"
+		logs := q.Get("logs")
+		if logs != "" && logs != "keep" && logs != "delete" {
+			reply(w, nil, fmt.Errorf("logs must be keep or delete, not %q", logs))
+			return
+		}
+		if logs == "delete" && !uninstall {
+			reply(w, nil, errors.New("logs=delete needs uninstall=1"))
+			return
+		}
+		reply(w, ok(), s.RemoveMachine(r.PathValue("name"), uninstall, logs == "delete"))
+	})
+	handle("POST /machines/{name}/trust", owner, func(w http.ResponseWriter, r *http.Request) {
+		var in struct {
+			Fingerprint string `json:"fingerprint"`
+		}
+		if h := hub(w); h != nil && decode(w, r, &in) {
+			v, err := h.Trust(r.PathValue("name"), in.Fingerprint)
+			reply(w, v, err)
+		}
+	})
+	handle("POST /machines/{name}/check", owner, func(w http.ResponseWriter, r *http.Request) {
+		if h := hub(w); h != nil {
+			v, err := h.Check(r.PathValue("name"), 90*time.Second)
+			reply(w, v, err)
+		}
+	})
+	handle("POST /machines/{name}/ack", owner, func(w http.ResponseWriter, r *http.Request) {
+		var in struct {
+			ID string `json:"id"`
+		}
+		if h := hub(w); h != nil && decode(w, r, &in) {
+			v, err := h.Ack(r.PathValue("name"), in.ID)
+			reply(w, v, err)
+		}
+	})
 
 	// Pairing and devices.
 	handle("POST /pair", owner, func(w http.ResponseWriter, r *http.Request) {
@@ -511,7 +604,7 @@ func reply(w http.ResponseWriter, v any, err error) {
 	w.Header().Set("Content-Type", "application/json")
 	if err != nil {
 		code := http.StatusBadRequest
-		if m := err.Error(); strings.HasPrefix(m, "no session") || strings.HasPrefix(m, "no task") ||
+		if m := err.Error(); strings.HasPrefix(m, "no session") || strings.HasPrefix(m, "no task") || strings.HasPrefix(m, "no machine") ||
 			strings.HasPrefix(m, "no channel") || strings.HasPrefix(m, "no schedule") {
 			code = http.StatusNotFound
 		}
