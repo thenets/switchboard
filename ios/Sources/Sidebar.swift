@@ -503,6 +503,10 @@ struct SidebarView: View {
             withAnimation(.snappy) { channels.removeAll { $0.id == c.id } }
         } else {
             do {
+                // The server deletes only an archived channel: archive first.
+                if name == "delete" && !c.isArchived && !c.isPending {
+                    _ = try await api.channelOp(c.id, "archive")
+                }
                 _ = try await api.channelOp(c.id, name)
             } catch {
                 failure = error.localizedDescription
