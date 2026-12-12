@@ -303,6 +303,7 @@ written atomically as today.
 |---|---|---|
 | `GET /channels`, `GET /channels/{id}` | read | `[{id, name, topic, repo, dir, branch, agent, pending, archived, status, summary, queued, running?, session?}]` (`running`, `session`: owner only) |
 | `POST /channels` | drive | `{name, folder, topic, agent}`; from main under "ask", the channel is pending |
+| `GET /folders` | read | `[{name, path, git}]`: the folders one level under the project roots (default `~/projects`), for the app's folder picker. Hidden folders, and with the sandbox the folders it would refuse to mount, are left out. |
 | `POST /channels/{id}` | owner | `{instructions?, icon?, color?}`: a missing field keeps its value, `""` clears it. Instructions (up to 4000 characters) go ahead of every task the dispatcher types to the channel's worker, between `[#name channel instructions: …]` and `[end of channel instructions]`; `icon` is an SF Symbol name (or `check`), `color` six hex digits. |
 | `POST /channels/{id}/approve`, `/deny` | owner | answer a pending channel |
 | `POST /channels/{id}/archive`, `/unarchive`, `DELETE /channels/{id}` | owner | |

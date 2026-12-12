@@ -97,6 +97,9 @@ type Config struct {
 	SizeLease time.Duration
 	// ChannelsDir holds channels' clones (default ~/projects/.switchboard-channels).
 	ChannelsDir string
+	// FolderRoots are where GET /folders looks for project folders, one
+	// level down (default ~/projects).
+	FolderRoots []string
 	// ChannelIdleStop: a channel session idle this long is stopped (30 min).
 	ChannelIdleStop time.Duration
 	// Titler names sessions from their work (titles.go); nil: no titles.

@@ -100,6 +100,8 @@ struct ScreenDump: Decodable, Sendable {
 struct APIError: LocalizedError {
     let message: String
     var unauthorized = false
+    /// The HTTP status the server answered (0: none).
+    var status = 0
     var errorDescription: String? { message }
 }
 
@@ -238,7 +240,8 @@ final class Connection: Sendable {
         }
         if let http = resp as? HTTPURLResponse, http.statusCode >= 300 {
             let msg = (try? JSONDecoder().decode([String: String].self, from: data))?["error"]
-            throw APIError(message: msg ?? "Server answered \(http.statusCode)", unauthorized: http.statusCode == 401)
+            throw APIError(message: msg ?? "Server answered \(http.statusCode)", unauthorized: http.statusCode == 401,
+                           status: http.statusCode)
         }
         return try JSONDecoder().decode(T.self, from: data)
     }
