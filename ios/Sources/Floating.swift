@@ -236,6 +236,7 @@ enum CardPreview: Equatable, Sendable {
     /// Reads a session's preview: its tasks, else its terminal.
     @MainActor
     static func load(api: API, worker: AgentSession, rows: Int = 40) async -> CardPreview {
+        if ChatDemo.floating && worker.id.hasPrefix("demo-") { return ChatDemo.floatPreview(worker.id) }
         if let tasks = try? await api.chatTasks(session: worker.id) {
             let items = items(tasks: tasks, worker: worker)
             if items.contains(where: { $0.kind != .user }) { return .prose(items) }
@@ -462,6 +463,7 @@ struct FloatingSessions: View {
     /// The working card's ■: a channel's Stop, or a worker's interrupt
     /// (chat.md §7.5 item 1).
     private func stop(_ w: AgentSession) async {
+        if ChatDemo.floating && w.id.hasPrefix("demo-") { stopAsk = nil; return }
         if let ch = w.channel, !ch.isEmpty {
             _ = try? await api.channelOp(ch, "stop")
         } else {

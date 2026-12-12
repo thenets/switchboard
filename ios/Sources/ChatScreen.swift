@@ -570,6 +570,9 @@ struct ChatScreen: View {
                 asks = all.filter { $0.id != main.id && $0.status == "waiting" && $0.prompt == "start" }
                     + (main.status == "waiting" ? [main] : [])
             }
+            if ChatDemo.floating {
+                workers = ChatDemo.floatWorkers + workers
+            }
             loaded = true
             error = nil
         } catch {
@@ -1146,6 +1149,33 @@ enum ChatDemo {
         """.utf8))
         return Dictionary(uniqueKeysWithValues: list.map { ($0.id, $0) })
     }()
+
+    /// SB_SAMPLE_FLOAT=1: a waiting and a working session float over the
+    /// chat, with sample previews (screenshots; nothing is sent).
+    static let floating = ProcessInfo.processInfo.environment["SB_SAMPLE_FLOAT"] == "1"
+
+    static var floatWorkers: [AgentSession] {
+        let started = ISO8601DateFormatter().string(from: Date().addingTimeInterval(-252))
+        return try! JSONDecoder().decode([AgentSession].self, from: Data("""
+        [{"id":"demo-f1","agent":"opencode","dir":"/work/dednets-mono","status":"waiting","prompt":"permission",
+          "title":"DedNets-mono MCP web conversion",
+          "prompt_text":"Something I found: the repo has an old repository-level `DEPLOY_SSH_KEY`.\\n────\\nShould I delete it?\\n❯ 1. Yes\\n  2. No"},
+         {"id":"demo-f2","agent":"opencode","dir":"/work/switchboard","status":"busy","active_at":"\(started)",
+          "title":"Switchboard server foundation"}]
+        """.utf8))
+    }
+
+    static func floatPreview(_ id: String) -> CardPreview {
+        .prose(id == "demo-f1" ? [
+            PreviewItem(kind: .reply, text: "GitHub release workflow has no runner and will stay queued."),
+            PreviewItem(kind: .reply, text: "**Something I found:** the repo has an old repository-level `DEPLOY_SSH_KEY`, set on 2026-08-23. A workflow on any branch can read a repository-level secret, and the workflow's own notes say it must be deleted. It's probably the root key. I haven't touched it."),
+            PreviewItem(kind: .summary, text: "Should I delete the old repository-level `DEPLOY_SSH_KEY` secret from the dednets-mono repo?"),
+        ] : [
+            PreviewItem(kind: .user, text: "Start as soon as the design docs agree."),
+            PreviewItem(kind: .reply, text: "One agent is finishing that now. Then one small step puts the new colours and sizes into the app, and five areas get rebuilt in parallel: navigation, chat, the input bar with voice, tasks with the Make tab, and sessions."),
+            PreviewItem(kind: .reply, text: "**One question.** I got a short \"Yes, please\" from you, but not the message it answered, so I haven't acted on it."),
+        ])
+    }
 
     static var tasks: [ChatTask] {
         let now = Date()

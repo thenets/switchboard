@@ -85,11 +85,13 @@ final class FloatingUITests: XCTestCase {
         XCTAssertFalse(large.exists, "closed")
         XCTAssertFalse(terminal(app).exists, "holding does not open the terminal")
 
-        // 5. Tap the card: the worker's terminal opens, sized to the phone.
+        // 5. Tap the card: the session's page zooms out of it (chat.md §6.6).
         card.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
-        XCTAssertTrue(terminal(app).waitForExistence(timeout: 5), "terminal page")
-        sleep(4)
-        shot("7-terminal")
+        XCTAssertTrue(app.staticTexts["sessionTitle"].firstMatch.waitForExistence(timeout: 5)
+                      || app.textFields["sessionField"].firstMatch.waitForExistence(timeout: 5), "session page")
+        XCTAssertFalse(terminal(app).exists, "the card opens the session page, not the terminal")
+        sleep(2)
+        shot("7-session")
     }
 
     /// The worker terminal page: fits the screen, scrolls, takes typing.
@@ -172,6 +174,44 @@ final class FloatingUITests: XCTestCase {
         XCTAssertTrue(app.buttons["quickReply-Allow"].firstMatch.exists, "quick replies")
         sleep(2)
         shot("ch1-channel")
+    }
+
+    /// Sample sessions (SB_SAMPLE_FLOAT=1, nothing sent): the orange
+    /// needs-you card in front, ‹ › shuffle to the dark working card with
+    /// its run time, ■ and the count badge; ■ asks before it stops.
+    func testWorkingCardShuffleAndStop() throws {
+        let app = XCUIApplication()
+        app.launchEnvironment = ["SB_CHANNEL": "demo", "SB_SAMPLE_FLOAT": "1", "SB_FLOAT_RESET": "1"]
+        app.launch()
+        let card = app.otherElements["floatCard"]
+        XCTAssertTrue(card.waitForExistence(timeout: 15), "no floating card")
+        XCTAssertEqual(card.frame.maxX, app.frame.maxX - 16, accuracy: 4, "at marginScreen")
+        XCTAssertEqual(card.frame.width, 144, accuracy: 2)
+        XCTAssertFalse(app.buttons["floatStop"].exists, "the needs-you card has no stop")
+        app.buttons["Next worker"].firstMatch.tap()
+        sleep(1)
+        XCTAssertTrue(app.buttons["floatStop"].firstMatch.waitForExistence(timeout: 3), "working card's stop")
+        XCTAssertTrue(app.staticTexts["floatStatus"].firstMatch.label.hasPrefix("Working"), "run time line")
+        XCTAssertTrue(app.staticTexts["floatBadge"].firstMatch.exists || app.otherElements["floatBadge"].firstMatch.exists,
+                      "count of the sessions that need you")
+        shot("w1-working")
+        app.buttons["floatStop"].firstMatch.tap()
+        XCTAssertTrue(app.buttons["confirmStop"].firstMatch.waitForExistence(timeout: 3), "asks before stopping")
+        shot("w2-confirm")
+        app.buttons["confirmStop"].firstMatch.tap()
+    }
+
+    /// The channel's sent row opens message Details, not the session.
+    func testSentRowOpensMessageDetails() throws {
+        let app = XCUIApplication()
+        app.launchEnvironment = ["SB_CHANNEL": "demo", "SB_FLOAT_RESET": "1"]
+        app.launch()
+        let sent = app.buttons["sentRow"].firstMatch
+        XCTAssertTrue(sent.waitForExistence(timeout: 10), "sent row")
+        sent.tap()
+        XCTAssertTrue(app.buttons["openSession"].firstMatch.waitForExistence(timeout: 5), "message Details sheet")
+        XCTAssertTrue(app.staticTexts["Details"].firstMatch.exists)
+        shot("d1-details")
     }
 
     private func visibleText(_ app: XCUIApplication) -> String {

@@ -893,6 +893,15 @@ it's better". Each is built from existing tokens.
    in a small right-aligned `bubbleUser` bubble and its reply as text, then a
    waiting session's summary (item 3), anchored to the bottom. With no task
    text yet it falls back to the terminal's last lines.
+8. **The strip when nobody waits.** The strip counts the sessions that need
+   Luiz and pulses orange (§3.13). When the deck holds only working
+   sessions, the tucked face is the dark card's (`bg`, `chipStroke` rim, no
+   pulse) and its number counts the sessions in the deck.
+9. **Tap opens the session page**, not the terminal: the card is a
+   `matchedTransitionSource` when the app shell provides the `floatZoom`
+   namespace, so the page can zoom out of it (`motion.zoom`). The terminal
+   stays reachable from the session page and from the modal's … menu
+   ("Open session").
 
 ---
 
