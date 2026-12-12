@@ -64,3 +64,27 @@ testflight: ios-project
 	sed 's/TEAM_ID/$(IOS_TEAM_ID)/' ios/ExportOptions.plist > ios/build/ExportOptions.plist
 	xcodebuild -exportArchive -archivePath ios/build/Switchboard.xcarchive \
 		-exportOptionsPlist ios/build/ExportOptions.plist -exportPath ios/build/upload -allowProvisioningUpdates $(ASC_AUTH)
+
+# Temporary: files AirDropped to this Mac move from ~/Downloads to inbox/
+# (git-ignored), where Claude can read them. Only AirDrop's files (their
+# quarantine attribute names sharingd), never browser downloads. macOS has to
+# let bin/airdrop-inbox read Downloads (System Settings → Privacy & Security
+# → Files and Folders); the log says so when it can't.
+AIRDROP_LABEL = org.thenets.airdrop-inbox
+AIRDROP_PLIST = $(HOME)/Library/LaunchAgents/$(AIRDROP_LABEL).plist
+.PHONY: airdrop-inbox-on airdrop-inbox-off
+airdrop-inbox-on:
+	go build -o bin/airdrop-inbox ./tools/airdrop-inbox
+	mkdir -p inbox $(HOME)/.local/state
+	sed -e 's|@LABEL@|$(AIRDROP_LABEL)|' -e 's|@BIN@|$(CURDIR)/bin/airdrop-inbox|' \
+		-e 's|@FROM@|$(HOME)/Downloads|' -e 's|@TO@|$(CURDIR)/inbox|' \
+		-e 's|@LOG@|$(HOME)/.local/state/airdrop-inbox.log|' \
+		tools/airdrop-inbox/agent.plist > $(AIRDROP_PLIST)
+	launchctl bootout gui/$$(id -u)/$(AIRDROP_LABEL) 2>/dev/null || true
+	launchctl bootstrap gui/$$(id -u) $(AIRDROP_PLIST)
+	@echo "on: AirDropped files go to $(CURDIR)/inbox (log: ~/.local/state/airdrop-inbox.log)"
+
+airdrop-inbox-off:
+	launchctl bootout gui/$$(id -u)/$(AIRDROP_LABEL) 2>/dev/null || true
+	rm -f $(AIRDROP_PLIST)
+	@echo "off: AirDropped files stay in ~/Downloads (inbox/ is kept)"
