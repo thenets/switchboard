@@ -153,11 +153,18 @@ func (s *Server) Handler() http.Handler {
 		if !s.visible(w, r) {
 			return
 		}
-		var in struct{ Text string }
+		var in struct {
+			Text  string
+			Voice bool // dictated: cleaned first (owner only: only the phone dictates)
+		}
 		if !decode(w, r, &in) {
 			return
 		}
-		t, err := s.Send(r.PathValue("id"), in.Text)
+		send := s.Send
+		if in.Voice && callerOf(r).Role == auth.Owner {
+			send = s.SendSpoken
+		}
+		t, err := send(r.PathValue("id"), in.Text)
 		reply(w, t, err)
 	})
 	answer := func(allow bool) http.HandlerFunc {
@@ -245,7 +252,10 @@ func (s *Server) Handler() http.Handler {
 		reply(w, ch, err)
 	})
 	handle("POST /channels/{id}/tasks", drive, func(w http.ResponseWriter, r *http.Request) {
-		var in struct{ Text, Mode, Why string }
+		var in struct {
+			Text, Mode, Why string
+			Voice           bool // dictated: cleaned first (owner only)
+		}
 		if !decode(w, r, &in) {
 			return
 		}
@@ -255,7 +265,11 @@ func (s *Server) Handler() http.Handler {
 				return
 			}
 		}
-		t, err := s.SendChannel(r.PathValue("id"), in.Text, in.Mode, in.Why, callerOf(r))
+		sendChannel := s.SendChannel
+		if in.Voice && callerOf(r).Role == auth.Owner {
+			sendChannel = s.SendChannelSpoken
+		}
+		t, err := sendChannel(r.PathValue("id"), in.Text, in.Mode, in.Why, callerOf(r))
 		if callerOf(r).Role != auth.Owner {
 			t = Task{ID: t.ID, Channel: t.Channel, Status: t.Status, Origin: t.Origin, Created: t.Created}
 		}

@@ -87,8 +87,8 @@ extension API {
     }
 
     @discardableResult
-    func sendChannel(_ id: String, text: String, mode: String = "auto") async throws -> AgentTask {
-        try await call("POST", "/channels/\(id)/tasks", body: ["text": text, "mode": mode])
+    func sendChannel(_ id: String, text: String, mode: String = "auto", voice: Bool = false) async throws -> AgentTask {
+        try await call("POST", "/channels/\(id)/tasks", body: MessageBody(text: text, mode: mode, voice: voice ? true : nil))
     }
 
     /// stop, archive, unarchive, approve, deny, merge; or delete.

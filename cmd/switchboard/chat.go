@@ -29,8 +29,11 @@ func cmdSettings(args []string) error {
 			in.MainStartsWorkers = args[1]
 		case len(args) == 2 && args[0] == "session-policy":
 			in.SessionPolicy = args[1]
+		case len(args) == 2 && args[0] == "voice-cleanup" && (args[1] == "on" || args[1] == "off"):
+			on := args[1] == "on"
+			in.VoiceCleanup = &on
 		default:
-			return errors.New("usage: switchboard settings [main-starts-workers ask|free | session-policy auto|continue|new]")
+			return errors.New("usage: switchboard settings [main-starts-workers ask|free | session-policy auto|continue|new | voice-cleanup on|off]")
 		}
 		if err := c.Do("PUT", "/settings", in, &st); err != nil {
 			return err
@@ -42,6 +45,13 @@ func cmdSettings(args []string) error {
 	}
 	fmt.Printf("main-starts-workers %s: the main session %s\n", st.MainStartsWorkers, what)
 	fmt.Printf("session-policy %s: which session a channel task gets (auto: main decides, your messages continue)\n", st.SessionPolicy)
+	if st.VoiceCleanup != nil {
+		cleanup := "on: Haiku fixes misheard words in what you say"
+		if !*st.VoiceCleanup {
+			cleanup = "off: what you say goes as heard"
+		}
+		fmt.Printf("voice-cleanup %s\n", cleanup)
+	}
 	return nil
 }
 

@@ -307,7 +307,7 @@ written atomically as today.
 | `POST /channels/{id}/approve`, `/deny` | owner | answer a pending channel |
 | `POST /channels/{id}/archive`, `/unarchive`, `DELETE /channels/{id}` | owner | |
 | `POST /channels/{id}/merge` | owner | fetch `sb/<name>` into the repo and merge it |
-| `POST /channels/{id}/tasks` | drive | `{text, mode: auto\|continue\|fresh, why}`. Origin is `luiz` for the owner, `main` for the main session. |
+| `POST /channels/{id}/tasks` | drive | `{text, mode: auto\|continue\|fresh, why, voice}`. Origin is `luiz` for the owner, `main` for the main session. `voice: true` (owner only): dictated, cleaned first (docs/voice-cleanup.md). |
 | `POST /channels/{id}/stop` | owner | |
 | `GET /tasks?channel=<id>\|all` | owner | the channel's tasks, newest first |
 | `POST /tasks/{id}/resolve` | owner | sets the task's `resolved` flag (the app's Resolved section); the task itself goes on |

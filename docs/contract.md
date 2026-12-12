@@ -38,6 +38,11 @@ pastes the text as one bracketed paste, marked `[voice] `, and presses submit.
 The first message of a session starts with the standing instruction (see
 `server.StandingInstruction`).
 
+A message the phone dictated (`"voice": true`, owner only) first goes
+through the voice cleanup: Haiku's word-level fixes, at most 1.2 s, raw text
+on any failure. When it changed the text, the paste gains the transcript on
+a second line, `[as heard: <raw>]` (docs/voice-cleanup.md).
+
 ## Replies
 
 The agent replies by running `<abs path>/switchboard speak "<short line>"`.

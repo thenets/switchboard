@@ -35,7 +35,8 @@ func StandingInstruction(exe string) string {
 	return `[voice] You are being driven by voice through Switchboard. Messages marked [voice] come from Luiz, who is listening, not reading.
 When you finish handling each [voice] message, reply by running this shell command once, as your last step:
   ` + exe + ` speak "<one or two short spoken sentences>"
-Say only what a listener needs: the outcome, or the one question you need answered. Keep code, tables, paths and long output on screen, never in the spoken line.`
+Say only what a listener needs: the outcome, or the one question you need answered. Keep code, tables, paths and long output on screen, never in the spoken line.
+A line [as heard: ...] under a message is the raw speech-to-text before automatic correction: go by the corrected message, and check the raw line only if something seems off.`
 }
 
 // maxResubmits is how many more times a lost submit key is pressed.
@@ -100,6 +101,11 @@ type Config struct {
 	ChannelIdleStop time.Duration
 	// Titler names sessions from their work (titles.go); nil: no titles.
 	Titler Titler
+	// Cleaner fixes speech-to-text mistakes in spoken messages
+	// (cleanup.go); nil: they go on as heard. CleanupTimeout is its hard
+	// budget (CleanupTimeout by default).
+	Cleaner        Cleaner
+	CleanupTimeout time.Duration
 }
 
 // Sandbox runs agent sessions in isolated containers (internal/host.Sandbox).
@@ -222,6 +228,9 @@ type Settings struct {
 	MainStartsWorkers string `json:"main_starts_workers"` // StartAsk (default) or StartFree
 	// SessionPolicy: which session a channel task gets (PolicyAuto default).
 	SessionPolicy string `json:"session_policy"`
+	// VoiceCleanup: spoken messages go through the cleanup (cleanup.go)
+	// first. On unless set false; always set in what Settings returns.
+	VoiceCleanup *bool `json:"voice_cleanup,omitempty"`
 }
 
 // Settings returns the current settings.
@@ -239,6 +248,8 @@ func (s *Server) settingsLocked() Settings {
 	if st.SessionPolicy != PolicyContinue && st.SessionPolicy != PolicyNew {
 		st.SessionPolicy = PolicyAuto
 	}
+	on := st.VoiceCleanup == nil || *st.VoiceCleanup
+	st.VoiceCleanup = &on
 	return st
 }
 
@@ -260,8 +271,16 @@ func (s *Server) SetSettings(in Settings) (Settings, error) {
 		}
 		st.SessionPolicy = in.SessionPolicy
 	}
+	if in.VoiceCleanup != nil {
+		on := *in.VoiceCleanup
+		st.VoiceCleanup = &on
+	}
 	s.reg.Settings = st
-	s.emit(Event{Type: "settings", Text: "main_starts_workers=" + st.MainStartsWorkers + " session_policy=" + st.SessionPolicy})
+	cleanup := "on"
+	if !*st.VoiceCleanup {
+		cleanup = "off"
+	}
+	s.emit(Event{Type: "settings", Text: "main_starts_workers=" + st.MainStartsWorkers + " session_policy=" + st.SessionPolicy + " voice_cleanup=" + cleanup})
 	s.saveLocked()
 	return st, nil
 }
@@ -486,7 +505,29 @@ func (s *Server) mainSpec(sess *Session, spec *host.RunSpec) error {
 
 // Send queues a message for a session. The watcher delivers it when the
 // session is idle.
-func (s *Server) Send(ref, text string) (Task, error) {
+func (s *Server) Send(ref, text string) (Task, error) { return s.send(ref, text, nil) }
+
+// SendSpoken is Send for words Luiz said: the cleanup fixes misheard words
+// first (cleanup.go), outside the lock, and the task keeps what was heard.
+func (s *Server) SendSpoken(ref, text string) (Task, error) {
+	text = strings.TrimSpace(text)
+	if text == "" {
+		return Task{}, errors.New("empty message")
+	}
+	s.mu.Lock()
+	var in *CleanupInput
+	if sess, err := s.findLocked(ref); err == nil && sess.live() && s.cleanupOnLocked() {
+		in = s.cleanupInputLocked(text, sess.Channel, sess.ID)
+	}
+	s.mu.Unlock()
+	cleaned := text
+	if in != nil {
+		cleaned = s.cleanVoice(in)
+	}
+	return s.send(ref, cleaned, &spoken{raw: text})
+}
+
+func (s *Server) send(ref, text string, sp *spoken) (Task, error) {
 	if strings.TrimSpace(text) == "" {
 		return Task{}, errors.New("empty message")
 	}
@@ -508,10 +549,12 @@ func (s *Server) Send(ref, text string) (Task, error) {
 		}
 		t := &Task{ID: newID("t"), Channel: ch.ID, Text: text, Status: TaskQueued, Created: time.Now(),
 			Origin: OriginLuiz, Continues: sess.ID}
+		sp.mark(t)
 		s.queueLocked(t)
 		return *t, nil
 	}
 	t := &Task{ID: newID("t"), Session: sess.ID, Text: text, Status: TaskQueued, Created: time.Now()}
+	sp.mark(t)
 	s.reg.Tasks = append(s.reg.Tasks, t)
 	s.emit(Event{Type: "task.queued", Session: sess.ID, Task: t.ID, Status: t.Status, Text: text})
 	s.saveLocked()
@@ -987,7 +1030,7 @@ func (s *Server) observeLocked(sess *Session, screen string) *dispatch {
 			now := time.Now()
 			t.Status, t.Started, t.lastSubmit = TaskRunning, &now, now
 			sess.ActiveAt = now
-			text := s.channelInstructionsLocked(t) + "[voice] " + t.Text
+			text := s.channelInstructionsLocked(t) + pasteText(t)
 			if !sess.Primed && def.WantsStandingInstruction() {
 				exe := s.cfg.Exe
 				if sess.Container != "" {

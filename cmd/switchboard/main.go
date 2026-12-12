@@ -76,6 +76,8 @@ Main session:
                                            start workers on its own, or ask first
   settings session-policy auto|continue|new
                                            which session a channel task gets
+  settings voice-cleanup on|off            fix misheard words in spoken messages
+                                           with Haiku before they reach an agent
 
 Work:
   send SESSION TEXT... [--no-wait] [--timeout DUR]
@@ -289,6 +291,7 @@ func serve(args []string) error {
 		RemoteURLs:  remote,
 		MainKeyFile: filepath.Join(configDir(), "anthropic-api-key"),
 		Titler:      server.HaikuTitler{KeyFile: filepath.Join(configDir(), "anthropic-api-key")},
+		Cleaner:     server.HaikuCleaner{KeyFile: filepath.Join(configDir(), "anthropic-api-key")},
 		AgentEnv: func(session string) map[string]string {
 			// A host agent's `switchboard speak` may speak for its own
 			// session and nothing else.

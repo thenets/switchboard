@@ -323,6 +323,8 @@ struct TasksTab: View {
     /// "Dictate a task": the words fill the field.
     @State private var voice = Voice()
     @State private var beforeDictation = ""
+    /// Some of the draft came from the mic: it goes as voice.
+    @State private var dictated = false
     @State private var channels: [Channel] = []
     @State private var filter: String? = nil // channel id
     @State private var open: Set<TaskSection> = Set(TaskSection.allCases.filter(\.startsOpen))
@@ -360,8 +362,12 @@ struct TasksTab: View {
         .onAppear { voice.onPause = { Task { await finishDictation() } } }
         .onDisappear { if voice.state == .listening { Task { _ = await voice.stopListening() } } }
         .onChange(of: voice.transcript) { _, said in
-            if voice.state == .listening, !said.isEmpty { draft = join(beforeDictation, said) }
+            if voice.state == .listening, !said.isEmpty {
+                draft = join(beforeDictation, said)
+                dictated = true
+            }
         }
+        .onChange(of: draft) { _, now in if now.isEmpty { dictated = false } }
         .accessibilityIdentifier("tasksTab")
     }
 
@@ -565,8 +571,9 @@ struct TasksTab: View {
         let text = draft.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty, let filter, channels.contains(where: { $0.id == filter }) else { return }
         do {
-            try await api.sendChannel(filter, text: text)
+            try await api.sendChannel(filter, text: text, voice: dictated)
             draft = ""
+            dictated = false
             await load()
         } catch {}
     }
@@ -583,7 +590,10 @@ struct TasksTab: View {
 
     private func finishDictation() async {
         let said = await voice.stopListening()
-        if !said.isEmpty { draft = join(beforeDictation, said) }
+        if !said.isEmpty {
+            draft = join(beforeDictation, said)
+            dictated = true
+        }
     }
 
     private func join(_ a: String, _ b: String) -> String {

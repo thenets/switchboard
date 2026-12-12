@@ -239,7 +239,7 @@ struct SessionView: View {
         let said = await voice.stopListening().trimmingCharacters(in: .whitespacesAndNewlines)
         guard !said.isEmpty else { return }
         draft = said
-        await send()
+        await send(voice: true)
     }
 
     /// SB_VOICE_FILE=<audio file>: send it as if spoken (no microphone in
@@ -251,15 +251,15 @@ struct SessionView: View {
         print("switchboard: heard (on-device: \(voice.onDevice)): \(said)")
         guard !said.isEmpty else { return }
         draft = said
-        await send()
+        await send(voice: true)
     }
 
-    private func send() async {
+    private func send(voice: Bool = false) async {
         let text = draft.trimmingCharacters(in: .whitespacesAndNewlines)
         sending = true
         defer { sending = false }
         do {
-            try await api.send(session: sessionID, text: text)
+            try await api.send(session: sessionID, text: text, voice: voice)
             draft = ""
             await load()
         } catch {
