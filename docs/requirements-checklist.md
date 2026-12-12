@@ -64,7 +64,7 @@ Server: af1ab26. The design is in `docs/channels.md`.
 | C10 | Linear ticket updated | Done | Comment of 04:00 on TN-484. The ticket's status is still Backlog. |
 | C11 | Approve a channel that main created, and merge a channel | Partial | **Approval is built** (6c2dc12): a "New channel #x?" needs row, card and "Create it / Not yet" chips in the main chat, the video's own pattern. Checked by a build only; it hasn't been tried live. **Merging** isn't shown in the video, so it waits on Luiz. |
 | C12 | Task groups across projects; routing from connectors | Missing | TN-484 follow-ups. |
-| C13 | "+ New channel" form (decided by Luiz: a medium/large sheet with name, folder picked on a pushed screen, and agent) | In progress | Built on branch `new-channel` (not merged): `ios/Sources/NewChannel.swift`, the sidebar's `newChannelRow`, and a new `GET /folders` on the server (`internal/server/folders.go`, folders_test.go). Live name check, server errors under their field, a typed path when the server can't list folders. NewChannelUITests passed against a scratch test server on :7417 with the new build (it created `ui-test-<random>`, then archived and deleted it) and with the old build (the picker's 404 state). Not tried on the live server or the iPhone. Design: `docs/design/sessions.md` §6b. |
+| C13 | "+ New channel" form (decided by Luiz: a medium/large sheet with name, folder picked on a pushed screen, and agent) | Done (merged to main; iPhone check pending) | Built on branch `new-channel`, now merged: `ios/Sources/NewChannel.swift`, the sidebar's `newChannelRow`, and a new `GET /folders` on the server (`internal/server/folders.go`, folders_test.go; with the sandbox it lists only folders inside ~/projects). Live name check, server errors under their field, a typed path when the server can't list folders. NewChannelUITests passed against a scratch test server on :7417 with the new build (it created `ui-test-<random>`, then archived and deleted it) and with the old build (the picker's 404 state). Not tried on the live server or the iPhone. Design: `docs/design/sessions.md` §6b. |
 
 ## The video UI copy
 | # | Item | Status | Evidence / gap |
@@ -77,7 +77,7 @@ Server: af1ab26. The design is in `docs/channels.md`.
 | # | Item | Status |
 |---|---|---|
 | 1 | Sample tasks shown only on request | In progress (fn-app) |
-| 2 | "+ New channel" | In progress (new-channel): Luiz decided the form; see C13 |
+| 2 | "+ New channel" | Done: Luiz decided the form; see C13 |
 | 3 | Archive session | In progress (fn-app) |
 | 4 | Open in ‹agent› | In progress (fn-app) |
 | 5 | "+ New session" | **Decision**: needs an agent and folder picker |
@@ -130,5 +130,13 @@ Source: `inbox/ScreenRecording_12-12-2026 04-30-56_1.MP4`. It is being mapped in
 |---|---|---|
 | X1 | Close the hole: a worker gets only one project folder strictly inside ~/projects, never ~/projects itself, never Documents, Desktop or home, no hidden folders except channel clones, symlinks resolved | Done (8196140): tests in `internal/host/sandbox_test.go`; the live server refused ~/projects, ~/Documents, ~ and ~/Desktop |
 | X2 | Host agents (running directly on the Mac) off | Done: the server runs without `--allow-host-agents` |
-| X3 | The live session s2ddf52 still has all of ~/projects mounted read-write (started before the fix) | **Decision**: stop it? |
-| X4 | Full isolation plan: a VM, or the server in a container with a container per session; Tailscale; folder sharing | In progress: `docs/isolation.md` |
+| X3 | The live session s2ddf52 had all of ~/projects mounted read-write (started before the fix) | Done: stopped with Luiz's OK; container sb-s2ddf52 is gone; no files touched |
+| X4 | Full isolation plan. Luiz chose one container for the server, with sessions inside it at full access and no containers per session | Plan written: `docs/isolation.md` (c6d28fb), phases 0–5. Not built: waiting for Luiz to go ahead |
+| X5 | Escape found by the isolation review: a worker writes `core.fsmonitor` or a filter driver into its channel clone's `.git/config`, and the server's `git status` there (on channel delete) runs it on the Mac | Done (c6d28fb): git reads a clone only through a throw-away git directory with no clone config; every git call turns off fsmonitor, hooks, `ext::` and ssh; a `.git` file pointing elsewhere is refused. `internal/server/gitrepo_test.go` fails on the old code (fsmonitor and the filter both ran) and passes now. Live server restarted with it |
+
+## Remote machines over SSH (`docs/machines.md`)
+
+| # | Requirement | Status | Evidence |
+|---|---|---|---|
+| M1 | Design first, settled in conversation before any code; no test containers yet | Done (design written) | `docs/machines.md`: Luiz's decisions (compute, SSH, user-configured, warn don't block, no credentials exchanged), add-a-machine flow, key storage, the guided install, sessions and offline, 12 risk warnings, the test setup on paper, 7 open questions |
+| M2 | Build it | Waiting on Luiz | after he reviews `docs/machines.md` and answers its open questions |
