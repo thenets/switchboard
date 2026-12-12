@@ -20,6 +20,8 @@ struct AgentSession: Decodable, Identifiable, Hashable, Sendable {
     var title: String? = nil
     /// Luiz named it by hand: it keeps that title.
     var title_set: Bool? = nil
+    /// Its last activity (a task ended, it started waiting...), RFC 3339.
+    var active_at: String? = nil
 
     /// What to call it on screen: the written title, else its name.
     var label: String {
@@ -28,6 +30,38 @@ struct AgentSession: Decodable, Identifiable, Hashable, Sendable {
     }
     var folder: String { URL(fileURLWithPath: dir).lastPathComponent }
     var isLive: Bool { status != "exited" && status != "lost" }
+
+    /// The Sessions sheet's line under the title, as the recording has it:
+    /// "Needs input · folder", "Working · folder", "Stopped 12 min ago · folder".
+    func sheetDetail(now: Date = Date()) -> String {
+        switch status {
+        case "waiting":
+            return "Needs input · \(folder)"
+        case "idle", "done", "exited", "lost":
+            if let at = ServerTime.parse(active_at) {
+                return "Stopped \(Ago.text(at, now: now)) · \(folder)"
+            }
+            return "\(isLive ? "Idle" : "Stopped") · \(folder)"
+        default:
+            return "Working · \(folder)"
+        }
+    }
+}
+
+/// "just now", "12 min ago", "4 hr ago", "2 days ago", "3 wk ago".
+enum Ago {
+    static func text(_ date: Date, now: Date) -> String {
+        let s = max(0, now.timeIntervalSince(date))
+        switch s {
+        case ..<60: return "just now"
+        case ..<3600: return "\(Int(s / 60)) min ago"
+        case ..<86400: return "\(Int(s / 3600)) hr ago"
+        case ..<(7 * 86400):
+            let d = Int(s / 86400)
+            return d == 1 ? "1 day ago" : "\(d) days ago"
+        default: return "\(Int(s / (7 * 86400))) wk ago"
+        }
+    }
 }
 
 struct AgentTask: Decodable, Identifiable, Hashable, Sendable {

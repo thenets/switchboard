@@ -183,7 +183,7 @@ struct SessionsSheet: View {
 
     private var needsInput: [SessionRowItem] {
         let real = workers.filter { $0.status == "waiting" }.map { s in
-            SessionRowItem(id: s.id, title: s.label, detail: s.folder, strong: true, session: s)
+            SessionRowItem(id: s.id, title: s.label, detail: s.sheetDetail(), strong: true, session: s)
         }
         return pad(real, with: SampleSessions.needs)
     }
@@ -193,7 +193,7 @@ struct SessionsSheet: View {
             .sorted { $0.isLive && !$1.isLive }
             .map { s in
                 SessionRowItem(id: s.id, title: s.label,
-                               detail: "\(s.isLive ? "Idle" : "Stopped") · \(s.folder)",
+                               detail: s.sheetDetail(),
                                unread: s.isLive, strong: s.isLive, session: s)
             }
         return pad(real, with: SampleSessions.turn)
@@ -201,7 +201,7 @@ struct SessionsSheet: View {
 
     private var working: [SessionRowItem] {
         workers.filter { !["waiting", "idle", "done", "exited", "lost"].contains($0.status) }.map { s in
-            SessionRowItem(id: s.id, title: s.label, detail: "Working · \(s.folder)", session: s)
+            SessionRowItem(id: s.id, title: s.label, detail: s.sheetDetail(), session: s)
         }
     }
 

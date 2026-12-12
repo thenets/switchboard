@@ -19,6 +19,11 @@ struct Channel: Decodable, Identifiable, Hashable, Sendable {
     let queued: Int
     let running: AgentTask?
     let session: String?
+    /// Luiz's instructions for its worker, and its icon and colour (RRGGBB)
+    /// in the sidebar: kept on the server, the same on every device.
+    var instructions: String? = nil
+    var icon: String? = nil
+    var color: String? = nil
 
     var isArchived: Bool { archived ?? false }
     var isPending: Bool { pending ?? false }
@@ -95,6 +100,16 @@ extension API {
         struct Out: Decodable { let result: String? }
         let out: Out = try await call("POST", "/channels/\(id)/\(op)")
         return out.result
+    }
+
+    /// Sets a channel's instructions, icon or colour; nil keeps a value.
+    func updateChannel(_ id: String, instructions: String? = nil, icon: String? = nil, color: String? = nil) async throws {
+        var body: [String: String] = [:]
+        if let instructions { body["instructions"] = instructions }
+        if let icon { body["icon"] = icon }
+        if let color { body["color"] = color }
+        struct Out: Decodable { let id: String }
+        let _: Out = try await call("POST", "/channels/\(id)", body: body)
     }
 
     func schedules() async throws -> [Schedule] {
