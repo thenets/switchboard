@@ -51,8 +51,15 @@ struct Composer: View {
     @State private var dictated = false
     @State private var hintShown = true
     @State private var wave = WaveSamples()
-    /// The hands-free conversation (the round button).
-    @State private var voiceMode = VoiceMode()
+    /// The hands-free conversation (the round button). The app shell's,
+    /// so it outlives this view (the voice row shows it elsewhere); a
+    /// composer shown without a shell keeps its own.
+    @Environment(VoiceMode.self) private var shellVoice: VoiceMode?
+    @State private var ownVoice = VoiceMode()
+    private var voiceMode: VoiceMode { shellVoice ?? ownVoice }
+    /// The orb and the in-composer voice bar show here (the main chat);
+    /// elsewhere the shell's voice row shows the conversation.
+    @Environment(\.voiceInComposer) private var voiceHere
     @State private var ended: Int?
     @State private var showAdd = false
     /// The main session's id, and the agent behind `sessionID`.
@@ -116,7 +123,8 @@ struct Composer: View {
             if ProcessInfo.processInfo.environment["SB_CALL"] == "1" { await startConversation() }
         }
         .onAppear { voice.onPause = { dictationPaused() } }
-        .onDisappear { voice.stopSpeaking(); voiceMode.stop() }
+        .onDisappear { voice.stopSpeaking(); if shellVoice == nil { voiceMode.stop() } }
+        .onChange(of: voiceMode.endedSeconds) { _, s in if voiceHere, let s { ended = s } }
         .onChange(of: voice.transcript) { _, said in heardWhileDictating(said) }
         .onChange(of: draft) { _, now in if now.isEmpty { dictated = false } }
         // What it heard goes to the chat at once, and so does the answer.
@@ -138,7 +146,7 @@ struct Composer: View {
         #if DEBUG
         if demo?.isConversation == true { return true }
         #endif
-        return voiceMode.active
+        return voiceMode.active && voiceHere
     }
     private var orbMood: OrbMood {
         #if DEBUG
@@ -496,8 +504,8 @@ struct Composer: View {
     }
 
     private func endConversation() {
-        guard let lasted = voiceMode.stop() else { return }
-        ended = max(1, Int(lasted.rounded()))
+        // The "Conversation ended" row follows voiceMode.endedSeconds.
+        voiceMode.stop()
     }
 }
 

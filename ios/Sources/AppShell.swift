@@ -1,76 +1,128 @@
 import SwiftUI
 
-/// The app's frame, after the reference recording: a top bar (menu, logo or
-/// channel, apps and profile), the current tab, and a bottom bar (chat,
-/// tasks, make; sessions apart). The sidebar lies underneath: opening it
-/// slides the whole app to the right, dimmed, with a rounded edge.
-/// Each screen lives in its own file (docs/duet-ui.md lists them).
+// OWNER: agent "nav" (docs/design/navigation.md). The app's frame: the
+// tabs (the system TabView on iOS 26), the chrome over them (Chrome.swift),
+// the sidebar under the app card, the voice conversation that outlives
+// every screen, and how pages and covers are presented.
+
+/// The app's frame, after the reference recording: a top bar over the
+/// current tab, the tab bar at the bottom, and the sidebar underneath:
+/// opening it slides the app card to x 334, scaled 0.955, dimmed and
+/// rounded (navigation.md §3.3, §6.1). The voice conversation lives here,
+/// so it keeps going whatever screen shows, and every screen but the main
+/// chat shows the voice row (README "Voice row on every screen except the
+/// main chat").
 struct AppShell: View {
     let api: API
     let pairing: Pairing
     let onUnpair: () -> Void
 
-    @State private var tab: DuetTab = .chat
+    @State private var tab: DuetTab
     /// nil: Everything (the main channel).
     @State private var channel: Channel?
-    @State private var showSidebar = false
+    /// The channel came from a "#channel ›" tag: the top bar shows ‹.
+    @State private var fromTag = false
+    @State private var showSidebar: Bool
+    /// The finger on the open sidebar's app card (≤ 0: toward closing).
+    @State private var sidebarDrag: CGFloat = 0
     @State private var showSessions = false
-    @State private var showAccess = false
+    /// The access page, and the top-bar button it zooms out of.
+    @State private var access: AccessZoom?
     @State private var keyboardUp = false
-    /// A session's page, full screen over everything (as in the recording).
+    /// A session's page, full screen over everything.
     @State private var page: PageID?
     @State private var path: NavigationPath
     @State private var dragDown: CGFloat = 0
+    /// The hands-free conversation: here, so it outlives the chat.
+    @State private var voice = VoiceMode()
+    @Namespace private var zoom
+    #if DEBUG
+    /// SB_VOICE_ROW=1: the voice row without a conversation (screenshots, UI tests).
+    @State private var demoVoice = ProcessInfo.processInfo.environment["SB_VOICE_ROW"] == "1"
+    #endif
 
     init(api: API, pairing: Pairing, onUnpair: @escaping () -> Void) {
         self.api = api
         self.pairing = pairing
         self.onUnpair = onUnpair
+        let env = ProcessInfo.processInfo.environment
         // SB_OPEN=<id>[,<id>:terminal]: a session's page, then its terminal.
         var p = NavigationPath()
         var first: PageID?
-        for item in (ProcessInfo.processInfo.environment["SB_OPEN"] ?? "").split(separator: ",") {
+        for item in (env["SB_OPEN"] ?? "").split(separator: ",") {
             let parts = item.split(separator: ":")
             let r = Route(id: String(parts[0]), terminal: parts.dropFirst().first == "terminal")
             if !r.terminal && first == nil && p.isEmpty { first = PageID(id: r.id) } else { p.append(r) }
         }
         _path = State(initialValue: p)
         _page = State(initialValue: first)
+        // SB_TAB=tasks|make: start on that tab; SB_SIDEBAR=1: with the sidebar open (screenshots).
+        _tab = State(initialValue: env["SB_TAB"] == "tasks" ? .tasks : env["SB_TAB"] == "make" ? .make : .chat)
+        _showSidebar = State(initialValue: env["SB_SIDEBAR"] == "1")
+        // SB_ACCESS=1: with the access page open.
+        _access = State(initialValue: env["SB_ACCESS"] == "1" ? AccessZoom(source: ChromeZoom.logo) : nil)
     }
+
+    // MARK: voice
+
+    private var voiceActive: Bool {
+        #if DEBUG
+        if demoVoice { return true }
+        #endif
+        return voice.active
+    }
+
+    /// The main chat ("Everything") is on screen: the orb shows there, not the row.
+    private var onMainChat: Bool {
+        tab == .chat && channel == nil && TopBar.hook == nil && path.isEmpty
+    }
+
+    private func voiceRow<V: View>(_ v: V, shown: Bool) -> some View {
+        v.voiceRow(voice, shown: shown, onOpen: backToMainChat, onEnd: endVoice)
+    }
+
+    private func endVoice() {
+        #if DEBUG
+        if demoVoice { withAnimation(Motion.panel.animation) { demoVoice = false }; return }
+        #endif
+        withAnimation(Motion.panel.animation) { _ = voice.stop() }
+    }
+
+    /// The pill in the voice row: back to the main chat, where the orb is.
+    private func backToMainChat() {
+        page = nil
+        access = nil
+        showSessions = false
+        path = NavigationPath()
+        withAnimation(Motion.panel.animation) {
+            showSidebar = false
+            tab = .chat
+            channel = nil
+            fromTag = false
+        }
+    }
+
+    // MARK: body
 
     var body: some View {
         GeometryReader { geo in
-            let push = geo.size.width * 0.7
-            ZStack(alignment: .leading) {
-                if showSidebar {
-                    SidebarView(api: api, selected: $channel) { closeSidebar() }
-                }
-                app
-                    .clipShape(RoundedRectangle(cornerRadius: showSidebar ? 32 : 0, style: .continuous))
-                    .overlay {
-                        if showSidebar {
-                            Color.black.opacity(0.35)
-                                .clipShape(RoundedRectangle(cornerRadius: 32, style: .continuous))
-                                .contentShape(Rectangle())
-                                .onTapGesture { closeSidebar() }
-                                .gesture(DragGesture(minimumDistance: 12).onEnded { v in
-                                    if v.translation.width < -60 { closeSidebar() }
-                                })
-                                .accessibilityHidden(true)
-                        }
-                    }
-                    .offset(x: showSidebar ? push : 0)
-                    .ignoresSafeArea(.container, edges: showSidebar ? .all : [])
-            }
+            sidebarLayout(geo)
         }
-        .background(Color.black.ignoresSafeArea())
+        .background(Theme.bg.ignoresSafeArea())
+        .environment(voice)
         .fullScreenCover(isPresented: $showSessions) {
-            SessionsSheet(api: api) { s in
+            voiceRow(SessionsSheet(api: api) { s in
                 showSessions = false
                 page = PageID(id: s.id)
-            }
+            }, shown: voiceActive)
+            .environment(voice)
+            .environment(\.voiceInComposer, false)
         }
-        .fullScreenCover(isPresented: $showAccess) { AccessSheet() }
+        .fullScreenCover(item: $access) { a in
+            voiceRow(AccessSheet(api: api, pairing: pairing), shown: voiceActive)
+                .environment(voice)
+                .navigationTransition(.zoom(sourceID: a.source, in: zoom))
+        }
         .fullScreenCover(item: $page) { p in
             cover(p)
         }
@@ -84,52 +136,261 @@ struct AppShell: View {
         .tint(Theme.accent)
     }
 
-    private var app: some View {
-        NavigationStack(path: $path) {
-            VStack(spacing: 0) {
-                TopBar(tab: tab, channel: channel, pairing: pairing,
-                       onMenu: { withAnimation(.smooth(duration: 0.35)) { showSidebar = true } },
-                       onLogo: { showAccess = true },
-                       onUnpair: onUnpair)
-                Group {
-                    switch tab {
-                    case .chat: ChatScreen(api: api, channel: channel)
-                    case .tasks: TasksTab(api: api)
-                    case .make: MakeTab()
-                    }
-                }
-                .frame(maxHeight: .infinity)
-                // The keyboard sits right under the input, as in the recording.
-                if !keyboardUp {
-                    TabBar(tab: $tab, onSessions: { showSessions = true })
-                }
-            }
-            .background(Theme.background.ignoresSafeArea())
-            .toolbar(.hidden, for: .navigationBar)
-            .navigationDestination(for: Route.self) { r in
-                if r.terminal {
-                    TerminalView(api: api, sessionID: r.id)
-                } else {
-                    SessionPage(api: api, sessionID: r.id)
-                }
-            }
-        }
-        .environment(\.openRoute) { open($0) }
-        .environment(\.openChannel) { id in Task { await show(channel: id) } }
+    // MARK: sidebar (navigation.md §3.3, §6.1–6.2)
+
+    /// How open the sidebar is, 0…1, following the finger while dragged.
+    private var sidebarProgress: CGFloat {
+        guard showSidebar else { return 0 }
+        return max(0, min(1, 1 + sidebarDrag / Self.cardLeft))
     }
 
-    /// A channel's chat: back to the chat tab, everything pushed closed.
+    /// The open app card's left edge, its scale, and the panel's parallax.
+    static let cardLeft: CGFloat = 334
+    static let cardScale: CGFloat = 0.955
+    static let panelParallax: CGFloat = 75
+
+    private func sidebarLayout(_ geo: GeometryProxy) -> some View {
+        let p = sidebarProgress
+        let inset = geo.safeAreaInsets
+        let screen = CGSize(width: geo.size.width + inset.leading + inset.trailing,
+                            height: geo.size.height + inset.top + inset.bottom)
+        let scale = 1 - (1 - Self.cardScale) * p
+        // Scaled about the screen's centre, not the safe area's.
+        let anchor = UnitPoint(x: 0.5, y: (screen.height / 2 - inset.top) / max(1, geo.size.height))
+        let shift = (Self.cardLeft - screen.width * (1 - Self.cardScale) / 2) * p
+        return ZStack(alignment: .topLeading) {
+            SidebarView(api: api, selected: Binding(get: { channel }, set: { c in
+                channel = c
+                fromTag = false
+            }), open: showSidebar, close: closeSidebar)
+            .offset(x: -Self.panelParallax * (1 - p))
+            .opacity(p > 0 ? 1 : 0)
+            .allowsHitTesting(showSidebar)
+
+            card
+                .overlay {
+                    if p > 0 {
+                        Theme.dimSidebar
+                            .opacity(p)
+                            .ignoresSafeArea()
+                            .contentShape(Rectangle())
+                            .onTapGesture(perform: closeSidebar)
+                            .gesture(DragGesture(minimumDistance: 12)
+                                .onChanged { v in sidebarDrag = min(0, v.translation.width) }
+                                .onEnded { v in
+                                    if v.translation.width < -80 || v.predictedEndTranslation.width < -160 {
+                                        closeSidebar()
+                                    } else {
+                                        withAnimation(Motion.panel.animation) { sidebarDrag = 0 }
+                                    }
+                                })
+                            .accessibilityLabel("Close sidebar")
+                            .accessibilityAddTraits(.isButton)
+                            .accessibilityIdentifier("sidebarDim")
+                    }
+                }
+                .mask {
+                    RoundedRectangle(cornerRadius: Theme.radiusDisplay * p, style: .continuous)
+                        .ignoresSafeArea()
+                }
+                .scaleEffect(scale, anchor: anchor)
+                .offset(x: shift)
+        }
+    }
+
+    private func openSidebar() {
+        sidebarDrag = 0
+        withAnimation(Motion.panel.animation) { showSidebar = true }
+    }
+
+    private func closeSidebar() {
+        withAnimation(Motion.panel.animation) {
+            showSidebar = false
+            sidebarDrag = 0
+        }
+    }
+
+    // MARK: the app card
+
+    private var card: some View {
+        NavigationStack(path: $path) {
+            root
+                .toolbar(.hidden, for: .navigationBar)
+                .navigationDestination(for: Route.self) { r in
+                    // Pushed pages show the voice row above their own top bar.
+                    if r.terminal {
+                        voiceRow(TerminalView(api: api, sessionID: r.id), shown: voiceActive)
+                    } else {
+                        voiceRow(SessionPage(api: api, sessionID: r.id), shown: voiceActive)
+                    }
+                }
+        }
+        .background(Theme.bg.ignoresSafeArea())
+        .environment(\.openRoute) { open($0) }
+        .environment(\.openChannel) { id in Task { await show(channel: id) } }
+        .environment(\.openPageZoomed) { id in page = PageID(id: id, zoom: true) }
+        .environment(\.zoomNamespace, zoom)
+        .environment(\.voiceInComposer, false)
+    }
+
+    /// The voice row shows above this screen's top bar.
+    private var rowShown: Bool { voiceActive && !onMainChat }
+
+    /// What the chrome takes from the top of each tab: the top bar, and the
+    /// voice row while it shows (`voiceRowShift`).
+    private var chromeHeight: CGFloat { TopBar.height + (rowShown ? Theme.voiceRowShift : 0) }
+
+    /// The tabs, with the chrome over them: content scrolls under the top
+    /// bar and is hidden by `scrimTop` (§3.4), never blurred. The system
+    /// TabView doesn't pass a safe-area inset to its tabs, so each tab's
+    /// page gets the chrome's height as safe-area padding (`tabPage`).
+    private var root: some View {
+        tabs
+            .overlay {
+                // From the screen's very top (y 0), under the bar and the row.
+                VStack(spacing: 0) {
+                    ScrimTop(shift: rowShown ? Theme.voiceRowShift : 0)
+                    Spacer(minLength: 0)
+                }
+                .ignoresSafeArea()
+                .allowsHitTesting(false)
+                .animation(Motion.panel.animation, value: rowShown)
+            }
+            .overlay(alignment: .top) {
+                VStack(spacing: 0) {
+                    if rowShown {
+                        VoiceRowSlot(voice: voice, onOpen: backToMainChat, onEnd: endVoice)
+                    }
+                    topBar
+                }
+                .animation(Motion.panel.animation, value: rowShown)
+            }
+    }
+
+    private var topBar: some View {
+                TopBar(tab: tab, channel: channel, fromTag: fromTag, pairing: pairing, zoom: zoom,
+                       onMenu: openSidebar,
+                       onBack: {
+                           withAnimation(Motion.panel.animation) {
+                               channel = nil
+                               fromTag = false
+                           }
+                       },
+                       onAccess: { access = AccessZoom(source: $0) },
+                       onUnpair: onUnpair)
+    }
+
+    @ViewBuilder private var tabs: some View {
+        if #available(iOS 26, *) {
+            systemTabs
+        } else {
+            handTabs
+        }
+    }
+
+    /// iOS 26: the system TabView, its Liquid Glass bar, the Sessions
+    /// circle as the search-role tab, and the bar minimising on scroll down
+    /// on Tasks and Make (navigation.md §6.3, §6.6; the chat never
+    /// minimises: §8, decided).
+    @available(iOS 26, *)
+    private var systemTabs: some View {
+        TabView(selection: Binding(get: { ShellTab(tab) }, set: select)) {
+            Tab(value: ShellTab.chat) {
+                tabPage(.chat) { chatScreen }
+            } label: {
+                Label("Chat", systemImage: tab == .chat ? "message.fill" : "message")
+                    .environment(\.symbolVariants, .none)
+            }
+            Tab(value: ShellTab.tasks) {
+                tabPage(.tasks) { TasksTab(api: api) }
+            } label: {
+                Label { Text("Tasks") } icon: {
+                    Image(uiImage: tab == .tasks ? TabGlyphs.tasksOn : TabGlyphs.tasksOff)
+                }
+            }
+            Tab(value: ShellTab.make) {
+                tabPage(.make) { MakeTab() }
+            } label: {
+                Label("Make", systemImage: "square.and.pencil")
+                    .environment(\.symbolVariants, .none)
+            }
+            Tab("Sessions", systemImage: "laptopcomputer", value: ShellTab.sessions, role: .search) {
+                Theme.bg
+            }
+        }
+        .tabBarMinimizeBehavior(tab == .chat ? .never : .onScrollDown)
+        .tint(Theme.iconPrimary)
+    }
+
+    private func select(_ t: ShellTab) {
+        guard let d = t.page else {
+            // The laptop circle opens the Sessions cover; the tab stays.
+            showSessions = true
+            return
+        }
+        tab = d
+    }
+
+    /// Before iOS 26: the pages slide as one strip (`motion.panel`) above
+    /// the hand-drawn tab bar.
+    private var handTabs: some View {
+        VStack(spacing: 0) {
+            ZStack {
+                switch tab {
+                case .chat: tabPage(.chat) { chatScreen }
+                case .tasks: tabPage(.tasks) { TasksTab(api: api) }
+                case .make: tabPage(.make) { MakeTab() }
+                }
+            }
+            .frame(maxHeight: .infinity)
+            .clipped()
+            if !keyboardUp {
+                TabBar(tab: Binding(get: { tab }, set: { t in withAnimation(Motion.panel.animation) { tab = t } }),
+                       onSessions: { showSessions = true })
+            }
+        }
+    }
+
+    /// One tab's page: its own background (black under the bars on Chat
+    /// only, §3.4), sliding in from the side of the tab it came from.
+    private func tabPage<V: View>(_ t: DuetTab, @ViewBuilder _ content: () -> V) -> some View {
+        content()
+            .modifier(NoTopEdgeEffect())
+            .safeAreaPadding(.top, chromeHeight)
+            .animation(Motion.panel.animation, value: chromeHeight)
+            .background {
+                ZStack(alignment: .bottom) {
+                    Theme.bg.ignoresSafeArea()
+                    // Chat only: black behind the composer and the tab bar (§3.4).
+                    if t == .chat {
+                        Theme.bgBottom.frame(height: 1).ignoresSafeArea(edges: .bottom)
+                    }
+                }
+            }
+            .modifier(PageIn(page: t, current: tab))
+    }
+
+    private var chatScreen: some View {
+        ChatScreen(api: api, channel: channel)
+            // The orb shows in the main chat's composer only.
+            .environment(\.voiceInComposer, channel == nil && TopBar.hook == nil)
+    }
+
+    /// A channel's chat (from a "#channel ›" tag): back to the chat tab,
+    /// everything pushed closed, ‹ in the top bar.
     private func show(channel id: String) async {
         guard let c = try? await api.channels().first(where: { $0.id == id }) else { return }
         page = nil
         path = NavigationPath()
-        withAnimation(.spring(duration: 0.35, bounce: 0.15)) {
+        withAnimation(Motion.panel.animation) {
             tab = .chat
             channel = c
+            fromTag = true
         }
     }
 
-    /// A session's page opens full screen; its terminal is pushed.
+    /// A session's page opens full screen (sliding up: no source to zoom
+    /// from); its terminal is pushed.
     private func open(_ r: Route) {
         if r.terminal {
             page = nil
@@ -139,45 +400,143 @@ struct AppShell: View {
         }
     }
 
-    private func closeSidebar() {
-        withAnimation(.smooth(duration: 0.3)) { showSidebar = false }
+    // MARK: full-screen pages
+
+    /// The session page, full screen: zooms out of the floating card when
+    /// it came from one (`motion.zoom`, interactive swipe-down back into
+    /// it), else slides up (`motion.slideUp`) and is pulled down to close.
+    @ViewBuilder private func cover(_ p: PageID) -> some View {
+        let content = voiceRow(SessionPage(api: api, sessionID: p.id), shown: voiceActive)
+            .environment(\.openRoute) { open($0) }
+            .environment(voice)
+            .environment(\.voiceInComposer, false)
+            .overlay(alignment: .top) { pageGrabber }
+            .presentationBackground(Theme.bg)
+        if p.zoom {
+            content.navigationTransition(.zoom(sourceID: ShellZoom.page(p.id), in: zoom))
+        } else {
+            content
+                .offset(y: dragDown)
+                .simultaneousGesture(
+                    DragGesture(minimumDistance: 20)
+                        .onChanged { v in
+                            if v.startLocation.y < 120 { dragDown = max(0, v.translation.height) }
+                        }
+                        .onEnded { v in
+                            if dragDown > 120 || (v.startLocation.y < 120 && v.predictedEndTranslation.height > 300) {
+                                page = nil
+                            }
+                            withAnimation(Motion.slideUp.animation) { dragDown = 0 }
+                        }
+                )
+        }
     }
 
-    /// The page full screen, with a grabber: pull it down to close.
-    private func cover(_ p: PageID) -> some View {
-        SessionPage(api: api, sessionID: p.id)
-            .environment(\.openRoute) { open($0) }
-            .overlay(alignment: .top) {
-                Capsule().fill(Color.white.opacity(0.35)).frame(width: 36, height: 5)
-                    .padding(.top, 6)
-                    .frame(maxWidth: .infinity, minHeight: 24, alignment: .top)
-                    .contentShape(Rectangle())
-                    .ignoresSafeArea(edges: .top)
-                    .accessibilityHidden(true)
-            }
-            .offset(y: dragDown)
-            .simultaneousGesture(
-                DragGesture(minimumDistance: 20)
-                    .onChanged { v in
-                        if v.startLocation.y < 120 { dragDown = max(0, v.translation.height) }
-                    }
-                    .onEnded { v in
-                        if dragDown > 120 || (v.startLocation.y < 120 && v.predictedEndTranslation.height > 300) {
-                            page = nil
-                        }
-                        withAnimation(.snappy) { dragDown = 0 }
-                    }
-            )
-            .presentationBackground(Theme.background)
+    /// `sizeGrabberPage` at y 66, just below the island (§3.5).
+    private var pageGrabber: some View {
+        Capsule().fill(Theme.textTertiary)
+            .frame(width: Theme.sizeGrabberPage.width, height: Theme.sizeGrabberPage.height)
+            .padding(.top, Theme.grabberPageY)
+            .frame(maxWidth: .infinity, alignment: .top)
+            .ignoresSafeArea(edges: .top)
+            .allowsHitTesting(false)
+            .accessibilityHidden(true)
     }
+}
+
+/// The incoming tab slides in from the side of the tab it replaces
+/// (`motion.panel`, navigation.md §6.3): the system TabView swaps tabs in
+/// place, so the slide is drawn here.
+private struct PageIn: ViewModifier {
+    let page: DuetTab
+    let current: DuetTab
+    @State private var dx: CGFloat = 0
+    @State private var width: CGFloat = 402
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    func body(content: Content) -> some View {
+        content
+            .offset(x: dx)
+            .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width = $0 }
+            .onChange(of: current) { old, new in
+                guard new == page, old != new, !reduceMotion else { return }
+                dx = (Self.order(new) > Self.order(old) ? 1 : -1) * width * 0.5
+                withAnimation(Motion.panel.animation) { dx = 0 }
+            }
+    }
+
+    private static func order(_ t: DuetTab) -> Int {
+        switch t {
+        case .chat: 0
+        case .tasks: 1
+        case .make: 2
+        }
+    }
+}
+
+/// `scrimTop` hides what scrolls under the top bar: the system's scroll
+/// edge effect (a blur and dim under bars, iOS 26) would add a second edge.
+private struct NoTopEdgeEffect: ViewModifier {
+    func body(content: Content) -> some View {
+        if #available(iOS 26, *) {
+            content.scrollEdgeEffectHidden(true, for: .top)
+        } else {
+            content
+        }
+    }
+}
+
+/// The system TabView's tabs: the three pages and the Sessions circle.
+private enum ShellTab: Hashable {
+    case chat, tasks, make, sessions
+
+    init(_ t: DuetTab) {
+        switch t {
+        case .chat: self = .chat
+        case .tasks: self = .tasks
+        case .make: self = .make
+        }
+    }
+
+    var page: DuetTab? {
+        switch self {
+        case .chat: .chat
+        case .tasks: .tasks
+        case .make: .make
+        case .sessions: nil
+        }
+    }
+}
+
+/// The access page, zooming out of the top-bar button that opened it.
+private struct AccessZoom: Identifiable {
+    let source: String
+    var id: String { source }
+}
+
+/// Zoom-transition sources other files mark with `.matchedTransitionSource`.
+enum ShellZoom {
+    /// The floating card or strip a session's page zooms out of.
+    static func page(_ id: String) -> String { "page-\(id)" }
 }
 
 extension EnvironmentValues {
     /// Shows a channel's chat (by id), from wherever it is.
     @Entry var openChannel: @MainActor (String) -> Void = { _ in }
+    /// Opens a session's page zooming out of its source: mark the source
+    /// with `.matchedTransitionSource(id: ShellZoom.page(id), in: zoomNamespace)`.
+    @Entry var openPageZoomed: @MainActor (String) -> Void = { _ in }
+    /// The namespace the shell's zoom transitions use.
+    @Entry var zoomNamespace: Namespace.ID? = nil
+    /// The composer shows the voice conversation itself (the orb and the
+    /// in-composer bar): true only in the main chat; elsewhere the shell's
+    /// voice row shows it.
+    @Entry var voiceInComposer: Bool = true
 }
 
-/// A session page to show full screen.
+/// A session page to show full screen. `zoom`: it grows out of its
+/// floating card (`ShellZoom.page`); otherwise it slides up.
 struct PageID: Identifiable, Hashable {
     let id: String
+    var zoom = false
 }

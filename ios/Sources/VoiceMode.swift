@@ -16,6 +16,11 @@ final class VoiceMode {
     private(set) var problem: String?
     /// When the conversation started (for "Conversation ended · 15s").
     private(set) var startedAt: Date?
+    /// How long the last conversation lasted, in whole seconds (at least 1),
+    /// set when it ends wherever it was ended (the composer's ×, the voice
+    /// row's ×, "end call"); nil while one runs. The main chat's composer
+    /// shows its "Conversation ended" row from this.
+    private(set) var endedSeconds: Int?
     private var audio: CallAudio?
     /// The microphone or recorded questions reach the audio engine (not
     /// with SB_CALL_SAY, which has no audio in).
@@ -26,6 +31,7 @@ final class VoiceMode {
     func start(api: API, mainID: String, language: String) async {
         guard call == nil else { return }
         problem = nil
+        endedSeconds = nil
         let env = ProcessInfo.processInfo.environment
         // Relative paths are in the app's own folder (copied there with
         // `devicectl device copy to --domain-type appDataContainer`).
@@ -80,6 +86,7 @@ final class VoiceMode {
     @discardableResult
     func stop() -> TimeInterval? {
         let lasted = startedAt.map { Date().timeIntervalSince($0) }
+        if let lasted { endedSeconds = max(1, Int(lasted.rounded())) }
         call?.end()
         audio?.stop()
         audio = nil

@@ -1,3 +1,5 @@
+import AVFAudio
+import Speech
 import SwiftUI
 
 // OWNER: agent "sidebar" (docs/duet-ui.md). The channel sidebar, the
@@ -214,11 +216,12 @@ private struct SidebarBranch: Shape {
 struct SidebarView: View {
     let api: API
     @Binding var selected: Channel?
+    /// The shell opened it: the rows fade in, staggered (§6.1).
+    var open = true
     let close: () -> Void
 
     @State private var channels: [Channel] = []
     @State private var shown = false
-    @State private var dragX: CGFloat = 0
     @State private var revision = 0
     @State private var instructionsFor: Channel?
     @State private var customizeFor: Channel?
@@ -235,99 +238,112 @@ struct SidebarView: View {
         #endif
     }
 
+    /// The panel: x 0–334, under the app card (navigation.md §3.3). The
+    /// shell draws the card, its dim and the drag that closes it.
     var body: some View {
-        HStack(spacing: 0) {
-            panel
-                .frame(width: SB.panelWidth)
-                .background(Theme.background.ignoresSafeArea())
-            Color.black.opacity(0.35)
-                .ignoresSafeArea()
-                .contentShape(Rectangle())
-                .onTapGesture(perform: close)
-                .accessibilityLabel("Close sidebar")
-                .accessibilityAddTraits(.isButton)
-                .accessibilityIdentifier("sidebarDim")
-        }
-        .offset(x: dragX)
-        .gesture(
-            DragGesture(minimumDistance: 12)
-                .onChanged { dragX = min(0, $0.translation.width) }
-                .onEnded { v in
-                    if v.translation.width < -80 || v.predictedEndTranslation.width < -160 {
-                        close()
-                    } else {
-                        withAnimation(.snappy) { dragX = 0 }
-                    }
+        panel
+            .frame(width: SB.panelWidth, alignment: .leading)
+            .frame(maxHeight: .infinity, alignment: .top)
+            .background(Theme.bg.ignoresSafeArea())
+            .task { await load() }
+            .onAppear { if open { reveal() } }
+            .onChange(of: open) { _, now in
+                if now {
+                    reveal()
+                    Task { await load() }
+                } else {
+                    // The rows leave with the panel; they fade in again next time.
+                    var t = Transaction()
+                    t.disablesAnimations = true
+                    withTransaction(t) { shown = false }
                 }
-        )
-        .task { await load() }
-        .onAppear { withAnimation(.easeOut(duration: 0.25).delay(0.05)) { shown = true } }
-        .sheet(item: $instructionsFor) { c in
-            SidebarInstructionsSheet(channel: c, api: api) { reload() }
-        }
-        .sheet(item: $customizeFor) { c in
-            SidebarCustomizeSheet(channel: c, api: api) { reload() }
-        }
-        .sheet(isPresented: $creating) {
-            NewChannelSheet(api: api, taken: channels.map(\.name), sample: samples) { c in
-                Task { await opened(c) }
             }
-        }
-        .alert("Delete #\(deleting?.name ?? "")?", isPresented: Binding(get: { deleting != nil }, set: { if !$0 { deleting = nil } }),
-               presenting: deleting) { c in
-            Button("Delete", role: .destructive) { Task { await op(c, "delete") } }
-            Button("Cancel", role: .cancel) {}
-        } message: { _ in
-            Text("The channel and its history go away. This can't be undone.")
-        }
-        .alert("Couldn't do that", isPresented: Binding(get: { failure != nil }, set: { if !$0 { failure = nil } })) {
-            Button("OK", role: .cancel) {}
-        } message: { Text(failure ?? "") }
+            .sheet(item: $instructionsFor) { c in
+                SidebarInstructionsSheet(channel: c, api: api) { reload() }
+            }
+            .sheet(item: $customizeFor) { c in
+                SidebarCustomizeSheet(channel: c, api: api) { reload() }
+            }
+            .sheet(isPresented: $creating) {
+                NewChannelSheet(api: api, taken: channels.map(\.name), sample: samples) { c in
+                    Task { await opened(c) }
+                }
+            }
+            .alert("Delete #\(deleting?.name ?? "")?", isPresented: Binding(get: { deleting != nil }, set: { if !$0 { deleting = nil } }),
+                   presenting: deleting) { c in
+                Button("Delete", role: .destructive) { Task { await op(c, "delete") } }
+                Button("Cancel", role: .cancel) {}
+            } message: { _ in
+                Text("The channel and its history go away. This can't be undone.")
+            }
+            .alert("Couldn't do that", isPresented: Binding(get: { failure != nil }, set: { if !$0 { failure = nil } })) {
+                Button("OK", role: .cancel) {}
+            } message: { Text(failure ?? "") }
+    }
+
+    private func reveal() {
+        withAnimation(Motion.instant) { shown = false }
+        DispatchQueue.main.async { shown = true }
+    }
+
+    /// Each row fades in over `motion.fade`, ≈33 ms after the one above;
+    /// no per-row slide (the panel slides as a whole). Measured: header at
+    /// 33 ms, Everything at 167 ms, then one row per 33 ms (§6.1).
+    private func entrance(_ step: Int) -> Animation {
+        Motion.fade.delay(step == 0 ? 0.033 : 0.167 + 0.033 * Double(step - 1))
     }
 
     private var panel: some View {
         VStack(alignment: .leading, spacing: 0) {
+            // Logo x 26.7–58, y 96–121; "Switchboard" from x 65.
             HStack(spacing: 0) {
-                SidebarLogo(size: 26).frame(width: 44).padding(.leading, 20)
+                SidebarLogo(size: 25, span: 1.25).frame(width: 31.3).padding(.leading, 26.7)
                 Text("Switchboard")
-                    .font(.system(size: 23, weight: .medium))
-                    .foregroundStyle(Theme.text)
+                    .typeStyle(Typography.title)
+                    .foregroundStyle(Theme.textPrimary)
+                    .padding(.leading, 7)
             }
-            .frame(height: 52)
-            .padding(.top, 21)
-            Rectangle().fill(Color.white.opacity(0.12)).frame(height: 1)
-                .padding(.horizontal, 20)
-                .padding(.top, 3)
+            .frame(height: 25)
+            .padding(.top, 34)
+            .opacity(shown ? 1 : 0)
+            .animation(entrance(0), value: shown)
+            // The header rule at y 138, x 20–314.
+            Rectangle().fill(Theme.separatorStrong).frame(height: Theme.separatorStrongWidth)
+                .padding(.leading, 20).padding(.trailing, SB.panelWidth - 314)
+                .padding(.top, 17)
+                .opacity(shown ? 1 : 0)
+                .animation(entrance(0), value: shown)
 
             everythingRow
                 .padding(.top, 13)
                 .padding(.bottom, 2)
+                .opacity(shown ? 1 : 0)
+                .animation(entrance(1), value: shown)
             ForEach(Array(visible.enumerated()), id: \.element.id) { i, c in
                 channelRow(c)
                     .opacity(shown ? 1 : 0)
-                    .offset(x: shown ? 0 : -10)
-                    .animation(.easeOut(duration: 0.22).delay(0.04 * Double(i)), value: shown)
+                    .animation(entrance(2 + i), value: shown)
             }
             newChannelRow
                 .opacity(shown ? 1 : 0)
-                .animation(.easeOut(duration: 0.22).delay(0.04 * Double(visible.count)), value: shown)
+                .animation(entrance(2 + visible.count), value: shown)
             Spacer(minLength: 0)
+            // Offers: a glass button where the tab bar's left end was (x 16–64, y 788–836).
             Button {} label: {
                 SidebarTicket()
-                    .stroke(Theme.text, style: StrokeStyle(lineWidth: 1.6, lineJoin: .round))
+                    .stroke(Theme.iconPrimary, style: StrokeStyle(lineWidth: 1.6, lineJoin: .round))
                     .frame(width: 21, height: 16)
                     .overlay(
                         Path { p in p.move(to: CGPoint(x: 8, y: 4)); p.addLine(to: CGPoint(x: 8, y: 12)) }
-                            .stroke(Theme.text, style: StrokeStyle(lineWidth: 1.6, lineCap: .round, dash: [2, 2.5]))
+                            .stroke(Theme.iconPrimary, style: StrokeStyle(lineWidth: 1.6, lineCap: .round, dash: [2, 2.5]))
                             .frame(width: 21, height: 16)
                     )
-                    .frame(width: 48, height: 48)
-                    .background(Circle().fill(Color(white: 34 / 255)))
-                    .overlay(Circle().stroke(Color.white.opacity(0.08), lineWidth: 1))
+                    .frame(width: Theme.sizeTopBarButton, height: Theme.sizeTopBarButton)
+                    .chromeGlass(Circle())
             }
-            .buttonStyle(.plain)
+            .buttonStyle(GlassPress())
             .accessibilityLabel("Offers")
-            .padding(.leading, 16)
+            .padding(.leading, Theme.marginScreen)
             .padding(.bottom, 4)
         }
         .id(revision)
@@ -335,11 +351,14 @@ struct SidebarView: View {
 
     private var visible: [Channel] { channels.filter { !$0.isArchived } }
 
+    /// The selected row's 52 pt `rowPressed` capsule, `radiusCard`; it
+    /// moves to the tapped row before the panel leaves (§6.2).
     private func highlight(_ on: Bool) -> some View {
         ZStack {
             if on {
-                RoundedRectangle(cornerRadius: 20, style: .continuous)
-                    .fill(SB.highlight)
+                RoundedRectangle(cornerRadius: Theme.radiusCard, style: .continuous)
+                    .fill(LinearGradient(colors: [Theme.rowPressed, Color(hex: 0x2F2F2F)],
+                                         startPoint: .leading, endPoint: .trailing))
                     .matchedGeometryEffect(id: "sidebarSelection", in: ns)
             }
         }
@@ -347,23 +366,25 @@ struct SidebarView: View {
 
     private var everythingRow: some View {
         Button {
-            withAnimation(.snappy(duration: 0.25)) { selected = nil }
+            withAnimation(Motion.panel.animation) { selected = nil }
             close()
         } label: {
             HStack(spacing: 0) {
+                // Icon x 31–53; title x 65.
                 Image(systemName: "square.stack.3d.up")
                     .font(.system(size: 21, weight: .regular))
                     .foregroundStyle(Theme.accent)
-                    .frame(width: 52)
+                    .frame(width: 22)
+                    .padding(.leading, 15)
                 VStack(alignment: .leading, spacing: 1) {
                     Text("Everything")
-                        .font(.system(size: 18.5, weight: .medium))
-                        .foregroundStyle(Theme.text)
+                        .typeStyle(Typography.rowTitleLarge)
+                        .foregroundStyle(Theme.textPrimary)
                     Text("Your main channel")
-                        .font(.system(size: 12))
-                        .foregroundStyle(SB.soft)
+                        .typeStyle(Typography.caption2)
+                        .foregroundStyle(Theme.textSecondary)
                 }
-                .padding(.leading, -4)
+                .padding(.leading, 12)
                 Spacer(minLength: 0)
             }
             .frame(height: 52)
@@ -371,7 +392,8 @@ struct SidebarView: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .padding(.horizontal, 16)
+        .padding(.horizontal, Theme.marginScreen)
+        .padding(.trailing, SB.panelWidth - 317 - Theme.marginScreen)
         .accessibilityIdentifier("sidebar-everything")
     }
 
@@ -379,27 +401,29 @@ struct SidebarView: View {
         let look = SidebarStore.look(c)
         let isOn = selected?.id == c.id
         return Button {
-            withAnimation(.snappy(duration: 0.25)) { selected = c }
+            withAnimation(Motion.panel.animation) { selected = c }
             close()
         } label: {
             HStack(spacing: 0) {
                 SidebarBranch()
-                    .stroke(SB.line, lineWidth: 1.2)
+                    .stroke(Theme.separatorStrong, lineWidth: 1.2)
                     .frame(width: 16, height: 17)
                     .offset(y: -8.5)
                     .padding(.leading, 23)
                 HStack(spacing: 0) {
-                    SidebarGlyph(icon: look.icon, color: Color(sidebarHex: look.color), size: 22)
-                        .frame(width: 40)
+                    // Icon x 64–85; title x 97.7.
+                    SidebarGlyph(icon: look.icon, color: Color(sidebarHex: look.color), size: 21)
+                        .frame(width: 33.7, alignment: .trailing)
                     VStack(alignment: .leading, spacing: 1) {
                         Text(SidebarStore.title(c))
-                            .font(.system(size: 18.5, weight: .medium))
-                            .foregroundStyle(Theme.text)
+                            .typeStyle(Typography.rowTitleLarge)
+                            .foregroundStyle(Theme.textPrimary)
                         Text(SidebarStore.subtitle(c))
-                            .font(.system(size: 12))
-                            .foregroundStyle(SB.soft)
+                            .typeStyle(Typography.caption2)
+                            .foregroundStyle(Theme.textSecondary)
                             .lineLimit(1)
                     }
+                    .padding(.leading, 12)
                     .padding(.trailing, 12)
                     Spacer(minLength: 0)
                 }
@@ -410,15 +434,16 @@ struct SidebarView: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .padding(.horizontal, 16)
-        .contentShape(.contextMenuPreview, RoundedRectangle(cornerRadius: 20, style: .continuous))
-        .tint(Theme.text)
+        .padding(.horizontal, Theme.marginScreen)
+        .padding(.trailing, SB.panelWidth - 317 - Theme.marginScreen)
+        .contentShape(.contextMenuPreview, RoundedRectangle(cornerRadius: Theme.radiusCard, style: .continuous))
+        .tint(Theme.textPrimary)
         .contextMenu {
             Button { instructionsFor = c } label: { Label { Text("Instructions") } icon: { Image(uiImage: SidebarMenuIcons.note) } }
             Button { customizeFor = c } label: { Label { Text("Customize #\(c.name)") } icon: { Image(uiImage: SidebarMenuIcons.symbol("paintpalette")) } }
             Button { Task { await op(c, "archive") } } label: { Label { Text("Archive") } icon: { Image(uiImage: SidebarMenuIcons.symbol("archivebox")) } }
             Divider()
-            Button(role: .destructive) { deleting = c } label: { Label { Text("Delete") } icon: { Image(uiImage: SidebarMenuIcons.symbol("trash", UIColor(SB.destructive))) } }
+            Button(role: .destructive) { deleting = c } label: { Label { Text("Delete") } icon: { Image(uiImage: SidebarMenuIcons.symbol("trash", UIColor(Theme.destructive))) } }
             Divider()
             Button {} label: { Label { Text("Ask Siri") } icon: { Image(uiImage: SidebarMenuIcons.assistant) } }
         }
@@ -750,133 +775,312 @@ private struct SidebarCustomizeSheet: View {
 // MARK: - Access
 
 struct AccessSheet: View {
+    let api: API
+    let pairing: Pairing
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.openURL) private var openURL
+    @Environment(\.scenePhase) private var scenePhase
 
-    private let access: [(String, String?)] = [
-        ("Files and docs", nil), ("Mail", nil), ("Calendar", nil), ("Team chat", nil),
-        ("Payments", "Can't make purchases yet"),
-    ]
-    private let suggested: [(String, String, Color)] = [
-        ("Email", "envelope.fill", Color(sidebarHex: "E5604E")),
-        ("Office documents", "square.grid.2x2.fill", Color(sidebarHex: "E79A3B")),
-        ("Shared calendar", "calendar", Color(sidebarHex: "619BE9")),
-        ("Code hosting", "chevron.left.forwardslash.chevron.right", Color(sidebarHex: "9589E7")),
-        ("Notes", "note.text", Color(sidebarHex: "D5B000")),
-        ("Cloud storage", "externaldrive.fill", Color(sidebarHex: "4AB645")),
-    ]
+    @State private var reach = AccessReach.load()
+    @State private var channels: [Channel] = []
+    @State private var agents: [String] = []
+    /// nil: still asking the server.
+    @State private var online: Bool?
+    @State private var showFolders = false
+    @State private var creating = false
 
+    private var samples: Bool {
+        #if DEBUG
+        ProcessInfo.processInfo.environment["SB_SAMPLE_CHANNELS"] == "1"
+        #else
+        false
+        #endif
+    }
+
+    /// What Switchboard really reaches (navigation.md §3.7, decided): the
+    /// paired server, the channels' folders, the coding agents, and the
+    /// iPhone permissions voice needs. Permissions not granted yet are
+    /// "Suggested", with an Allow pill.
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 0) {
-                ZStack(alignment: .topLeading) {
-                    VStack(spacing: 0) {
-                        Circle().fill(Theme.bar)
-                            .frame(width: 95, height: 95)
-                            .overlay(SidebarLogo(size: 33, span: 1.8))
-                        Text("Switchboard")
-                            .font(.system(size: 21, weight: .medium))
-                            .foregroundStyle(Theme.text)
-                            .padding(.top, 11)
-                    }
-                    .frame(maxWidth: .infinity)
-                    .padding(.top, 14)
-                    Button { dismiss() } label: {
-                        Image(systemName: "chevron.left")
-                            .font(.system(size: 17, weight: .medium))
-                            .foregroundStyle(Theme.text)
-                            .frame(width: 43, height: 43)
-                            .background(Circle().fill(Theme.bar))
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel("Back")
-                    .padding(.leading, 17)
-                    .padding(.top, 9)
-                }
+                header
                 Text("What Switchboard has access to")
-                    .font(.system(size: 17))
-                    .foregroundStyle(Theme.secondary)
-                    .padding(.leading, 32)
+                    .typeStyle(Typography.sectionLabel)
+                    .foregroundStyle(Theme.textSecondary)
+                    .padding(.leading, Theme.marginScreen + Theme.groupPadH)
                     .padding(.top, 28)
                 card {
-                    ForEach(Array(access.enumerated()), id: \.offset) { i, row in
-                        if i > 0 { separator }
-                        HStack(spacing: 0) {
-                            VStack(alignment: .leading, spacing: 3) {
-                                Text(row.0).font(.system(size: 16.5, weight: .medium)).foregroundStyle(Theme.text)
-                                if let sub = row.1 {
-                                    Text(sub).font(.system(size: 14)).foregroundStyle(Theme.secondary)
-                                }
-                            }
-                            Spacer()
-                            Image(systemName: "plus")
-                                .font(.system(size: 17, weight: .light))
-                                .foregroundStyle(Theme.text)
-                                .frame(width: 40, height: 40)
-                                .overlay(Circle().stroke(Theme.secondary.opacity(0.6), style: StrokeStyle(lineWidth: 1, dash: [3, 3])))
-                            Image(systemName: "chevron.right")
-                                .font(.system(size: 14, weight: .medium))
-                                .foregroundStyle(Theme.secondary)
-                                .frame(width: 30)
+                    row("Your server", detail: serverDetail, systemImage: "server.rack")
+                    separator
+                    Button { withAnimation(Motion.list.animation) { showFolders.toggle() } } label: {
+                        row("Folders", detail: foldersDetail, systemImage: "folder",
+                            chevron: showFolders ? "chevron.down" : "chevron.right",
+                            add: { creating = true })
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityIdentifier("access-folders")
+                    if showFolders {
+                        ForEach(folders, id: \.self) { f in
+                            Text(f)
+                                .typeStyle(Typography.subhead)
+                                .foregroundStyle(Theme.textSecondary)
+                                .lineLimit(1)
+                                .truncationMode(.middle)
+                                .padding(.leading, Theme.groupPadH + 24)
+                                .padding(.trailing, Theme.groupPadH)
+                                .frame(maxWidth: .infinity, minHeight: 32, alignment: .leading)
+                                .transition(.opacity)
                         }
-                        .padding(.leading, 15)
-                        .padding(.trailing, 14)
-                        .frame(height: 72)
+                    }
+                    separator
+                    row("Coding agents", detail: agentsDetail, systemImage: "chevron.left.forwardslash.chevron.right")
+                    ForEach(granted, id: \.self) { k in
+                        separator
+                        row(k.title, detail: k.grantedDetail, systemImage: k.systemImage)
                     }
                 }
                 .padding(.top, 12)
-                HStack {
-                    Text("Suggested").font(.system(size: 17)).foregroundStyle(Theme.secondary)
-                    Spacer()
-                    Label("Search plugins", systemImage: "magnifyingglass")
-                        .labelStyle(SidebarTightLabel())
-                        .font(.system(size: 16))
-                        .foregroundStyle(Theme.text.opacity(0.85))
-                }
-                .padding(.horizontal, 32)
-                .padding(.top, 27)
-                card {
-                    ForEach(Array(suggested.enumerated()), id: \.offset) { i, row in
-                        if i > 0 { separator }
-                        HStack(spacing: 0) {
-                            RoundedRectangle(cornerRadius: 11, style: .continuous)
-                                .fill(Color(white: 0.08))
-                                .frame(width: 40, height: 40)
-                                .overlay(Image(systemName: row.1).font(.system(size: 18)).foregroundStyle(row.2))
-                            Text(row.0)
-                                .font(.system(size: 17, weight: .medium))
-                                .foregroundStyle(Theme.text)
-                                .padding(.leading, 12)
-                            Spacer()
-                            Text("Connect")
-                                .font(.system(size: 16, weight: .medium))
-                                .foregroundStyle(Theme.text)
-                                .padding(.horizontal, 15)
-                                .frame(height: 31)
-                                .background(Capsule().fill(Color(white: 0.08)))
-                                .overlay(Capsule().stroke(Color.white.opacity(0.12), lineWidth: 1))
+                if !suggested.isEmpty {
+                    Text("Suggested")
+                        .typeStyle(Typography.sectionLabel)
+                        .foregroundStyle(Theme.textSecondary)
+                        .padding(.leading, Theme.marginScreen + Theme.groupPadH)
+                        .padding(.top, 33)
+                    card {
+                        ForEach(Array(suggested.enumerated()), id: \.element) { i, k in
+                            if i > 0 { separator }
+                            suggestion(k)
                         }
-                        .padding(.horizontal, 15)
-                        .frame(height: 64)
                     }
+                    .padding(.top, 12)
                 }
-                .padding(.top, 8)
-                .padding(.bottom, 30)
+                Color.clear.frame(height: 30)
             }
         }
         .scrollIndicators(.hidden)
-        .background(Theme.background.ignoresSafeArea())
-        .presentationDetents([.large])
-        .presentationBackground(Theme.background)
+        .background(Theme.bg.ignoresSafeArea())
+        .presentationBackground(Theme.bg)
+        .task { await load() }
+        // Back from Settings: what was allowed there shows.
+        .onChange(of: scenePhase) { _, p in if p == .active { reach = AccessReach.load() } }
+        .sheet(isPresented: $creating) {
+            NewChannelSheet(api: api, taken: channels.map(\.name), sample: samples) { _ in
+                Task { await load() }
+            }
+        }
+    }
+
+    // MARK: header
+
+    /// ‹ (`sizeSheetButton` glass at x 17.7, y 71) and the big logo
+    /// (`sizeBigLogo` glass, centre (201, 122)), then the name in `title`.
+    private var header: some View {
+        ZStack(alignment: .topLeading) {
+            VStack(spacing: 0) {
+                SwitchboardLogo(size: 54)
+                    .frame(width: Theme.sizeBigLogo, height: Theme.sizeBigLogo)
+                    .chromeGlass(Circle(), interactive: false)
+                Text("Switchboard")
+                    .typeStyle(Typography.title)
+                    .foregroundStyle(Theme.textPrimary)
+                    .padding(.top, 14)
+            }
+            .frame(maxWidth: .infinity)
+            .padding(.top, 13)
+            Button { dismiss() } label: {
+                Image(systemName: "chevron.left")
+                    .font(.system(size: 17, weight: .medium))
+                    .foregroundStyle(Theme.iconPrimary)
+                    .frame(width: Theme.sizeSheetButton, height: Theme.sizeSheetButton)
+                    .chromeGlass(Circle())
+            }
+            .buttonStyle(GlassPress())
+            .accessibilityLabel("Back")
+            .padding(.leading, 17.7)
+            .padding(.top, 9)
+        }
+    }
+
+    // MARK: rows
+
+    /// A 72.7 pt row: a neutral glyph, the label in `body`, what it reaches
+    /// in `subhead`, the dashed "+" (when something can be added) and the chevron.
+    private func row(_ title: String, detail: String, systemImage: String, chevron: String? = nil,
+                     add: (() -> Void)? = nil) -> some View {
+        HStack(spacing: 0) {
+            Image(systemName: systemImage)
+                .font(.system(size: Theme.glyphRow + 2))
+                .foregroundStyle(Theme.iconSecondary)
+                .frame(width: 24)
+            VStack(alignment: .leading, spacing: 3) {
+                Text(title).typeStyle(Typography.body).foregroundStyle(Theme.textPrimary)
+                Text(detail)
+                    .typeStyle(Typography.subhead)
+                    .foregroundStyle(Theme.textSecondary)
+                    .lineLimit(2)
+            }
+            .padding(.leading, 12)
+            Spacer(minLength: 8)
+            if let add {
+                Button(action: add) {
+                    Image(systemName: "plus")
+                        .font(.system(size: 13, weight: .light))
+                        .foregroundStyle(Theme.textSecondary)
+                        .frame(width: 40, height: 40)
+                        .overlay(Circle().stroke(Theme.dashedRing, style: StrokeStyle(lineWidth: 1, dash: Theme.dashedRingDash)))
+                }
+                .buttonStyle(Pressable())
+                .accessibilityLabel("Add a folder")
+            }
+            if let chevron {
+                Image(systemName: chevron)
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(Theme.iconSecondary)
+                    .frame(width: 21, alignment: .trailing)
+            }
+        }
+        .padding(.horizontal, Theme.groupPadH)
+        .frame(minHeight: 72)
+        .contentShape(Rectangle())
+        .accessibilityElement(children: .combine)
+    }
+
+    /// A permission to grant: a neutral tile, its name, and an outline
+    /// "Allow" pill (Settings when it was refused).
+    private func suggestion(_ k: AccessReach.Kind) -> some View {
+        HStack(spacing: 0) {
+            RoundedRectangle(cornerRadius: Theme.radiusTile + 1, style: .continuous)
+                .fill(Theme.bg)
+                .frame(width: 40, height: 40)
+                .overlay(Image(systemName: k.systemImage).font(.system(size: 18)).foregroundStyle(Theme.iconPrimary))
+            VStack(alignment: .leading, spacing: 2) {
+                Text(k.title).typeStyle(Typography.body).foregroundStyle(Theme.textPrimary)
+                Text(k.why).typeStyle(Typography.subhead).foregroundStyle(Theme.textSecondary)
+            }
+            .padding(.leading, 13)
+            Spacer(minLength: 8)
+            Button {
+                Task { await allow(k) }
+            } label: {
+                Text(reach.denied(k) ? "Settings" : "Allow")
+                    .typeStyle(Typography.bodyStrong)
+                    .foregroundStyle(Theme.textPrimary)
+                    .padding(.horizontal, 18)
+                    .frame(height: 30.3)
+                    .background(Capsule().fill(Theme.cardGrouped))
+                    .overlay(Capsule().strokeBorder(Theme.chipStroke, lineWidth: 1))
+            }
+            .buttonStyle(Pressable())
+            .accessibilityIdentifier("access-allow-\(k.rawValue)")
+        }
+        .padding(.horizontal, 15.3)
+        .frame(height: 64.7)
     }
 
     private var separator: some View {
-        Rectangle().fill(Theme.separator).frame(height: 1).padding(.horizontal, 15)
+        Rectangle().fill(Theme.separator).frame(height: Theme.separatorPixels / 3)
+            .padding(.horizontal, Theme.groupPadH)
     }
 
     private func card<Content: View>(@ViewBuilder _ content: () -> Content) -> some View {
         VStack(spacing: 0, content: content)
-            .background(RoundedRectangle(cornerRadius: 24, style: .continuous).fill(Theme.card))
-            .padding(.horizontal, 17)
+            .background(RoundedRectangle(cornerRadius: Theme.radiusGroup, style: .continuous).fill(Theme.cardGrouped))
+            .padding(.horizontal, Theme.marginScreen)
+    }
+
+    // MARK: what it reaches
+
+    private var serverDetail: String {
+        let host = URL(string: pairing.url)?.host ?? pairing.url
+        switch online {
+        case true?: return "\(host) · Connected"
+        case false?: return "\(host) · Can't reach it right now"
+        case nil: return host
+        }
+    }
+
+    private var folders: [String] {
+        var seen = Set<String>()
+        return channels.filter { !$0.isArchived }.map(\.repo).filter { seen.insert($0).inserted }
+    }
+
+    private var foldersDetail: String {
+        switch folders.count {
+        case 0: "None yet: a new channel adds one"
+        case 1: "1 folder, from your channels"
+        default: "\(folders.count) folders, from your channels"
+        }
+    }
+
+    private var agentsDetail: String {
+        agents.isEmpty ? "None running" : agents.joined(separator: ", ")
+    }
+
+    private var granted: [AccessReach.Kind] { AccessReach.Kind.allCases.filter { reach.granted($0) } }
+    private var suggested: [AccessReach.Kind] { AccessReach.Kind.allCases.filter { !reach.granted($0) } }
+
+    private func load() async {
+        reach = AccessReach.load()
+        if samples {
+            channels = SidebarView.sampleChannels
+            agents = ["opencode"]
+            online = true
+            return
+        }
+        do {
+            let sessions = try await api.sessions()
+            online = true
+            var seen = Set<String>()
+            agents = sessions.filter { $0.agent != "main" && $0.isLive }.map(\.agent).filter { seen.insert($0).inserted }
+        } catch {
+            online = false
+        }
+        if let list = try? await api.channels() { channels = list }
+    }
+
+    private func allow(_ k: AccessReach.Kind) async {
+        if reach.denied(k) {
+            if let url = URL(string: UIApplication.openSettingsURLString) { openURL(url) }
+            return
+        }
+        await AccessReach.request(k)
+        withAnimation(Motion.list.animation) { reach = AccessReach.load() }
+    }
+}
+
+/// The iPhone permissions voice needs, as the access page shows them.
+struct AccessReach: Equatable {
+    enum Kind: String, CaseIterable, Hashable {
+        case microphone, speech
+
+        var title: String { self == .microphone ? "Microphone" : "Speech recognition" }
+        var systemImage: String { self == .microphone ? "mic" : "waveform" }
+        var why: String { self == .microphone ? "For dictation and voice mode" : "Turns what you say into text, on this iPhone" }
+        var grantedDetail: String { self == .microphone ? "Dictation and voice mode" : "On this iPhone" }
+    }
+
+    var microphone: AVAudioApplication.recordPermission
+    var speech: SFSpeechRecognizerAuthorizationStatus
+
+    static func load() -> AccessReach {
+        AccessReach(microphone: AVAudioApplication.shared.recordPermission,
+                    speech: SFSpeechRecognizer.authorizationStatus())
+    }
+
+    func granted(_ k: Kind) -> Bool {
+        k == .microphone ? microphone == .granted : speech == .authorized
+    }
+
+    func denied(_ k: Kind) -> Bool {
+        k == .microphone ? microphone == .denied : (speech == .denied || speech == .restricted)
+    }
+
+    static func request(_ k: Kind) async {
+        switch k {
+        case .microphone: _ = await AVAudioApplication.requestRecordPermission()
+        case .speech: _ = await Voice.speechAuthorized()
+        }
     }
 }
 
