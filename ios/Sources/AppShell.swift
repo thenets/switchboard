@@ -229,7 +229,12 @@ struct AppShell: View {
         .environment(\.openRoute) { open($0) }
         .environment(\.openChannel) { id in Task { await show(channel: id) } }
         .environment(\.openPageZoomed) { id in page = PageID(id: id, zoom: true) }
+        .environment(\.openPageSliding) { id in page = PageID(id: id) }
         .environment(\.zoomNamespace, zoom)
+        // The floating card is the session page's zoom source, and tucks
+        // into its strip while another screen is over the chat.
+        .environment(\.floatZoom, zoom)
+        .environment(\.floatAutoTuck, access != nil || showSessions || page != nil)
         .environment(\.voiceInComposer, false)
     }
 
@@ -268,7 +273,7 @@ struct AppShell: View {
     }
 
     private var topBar: some View {
-                TopBar(tab: tab, channel: channel, fromTag: fromTag, pairing: pairing, zoom: zoom,
+                TopBar(api: api, tab: tab, channel: channel, fromTag: fromTag, pairing: pairing, zoom: zoom,
                        onMenu: openSidebar,
                        onBack: {
                            withAnimation(Motion.panel.animation) {
@@ -389,14 +394,16 @@ struct AppShell: View {
         }
     }
 
-    /// A session's page opens full screen (sliding up: no source to zoom
-    /// from); its terminal is pushed.
+    /// A session's page opens full screen; its terminal is pushed.
     private func open(_ r: Route) {
         if r.terminal {
             page = nil
             path.append(r)
         } else {
-            page = PageID(id: r.id)
+            // From the chat, the floating card is the source (`floatZoom`,
+            // the session's id): the page zooms out of it. Elsewhere, and
+            // from message Details (`openPageSliding`), it slides up.
+            page = PageID(id: r.id, zoom: tab == .chat && path.isEmpty && access == nil && !showSessions)
         }
     }
 
@@ -517,7 +524,7 @@ private struct AccessZoom: Identifiable {
 /// Zoom-transition sources other files mark with `.matchedTransitionSource`.
 enum ShellZoom {
     /// The floating card or strip a session's page zooms out of.
-    static func page(_ id: String) -> String { "page-\(id)" }
+    static func page(_ id: String) -> String { id }
 }
 
 extension EnvironmentValues {
@@ -526,6 +533,9 @@ extension EnvironmentValues {
     /// Opens a session's page zooming out of its source: mark the source
     /// with `.matchedTransitionSource(id: ShellZoom.page(id), in: zoomNamespace)`.
     @Entry var openPageZoomed: @MainActor (String) -> Void = { _ in }
+    /// Opens a session's page sliding up (`motion.slideUp`): nothing on
+    /// screen to zoom from (message Details' "Open session").
+    @Entry var openPageSliding: @MainActor (String) -> Void = { _ in }
     /// The namespace the shell's zoom transitions use.
     @Entry var zoomNamespace: Namespace.ID? = nil
     /// The composer shows the voice conversation itself (the orb and the

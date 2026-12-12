@@ -210,6 +210,7 @@ enum ChromeZoom {
 /// own: `ScrimTop` sits under it. Its frame is 68 tall: the 48 pt buttons
 /// sit at `topBarY` (72) below a 62 pt status bar.
 struct TopBar: View {
+    let api: API
     let tab: DuetTab
     let channel: Channel?
     /// The channel was opened from a "#channel ›" tag: ‹ back, not ≡.
@@ -278,22 +279,14 @@ struct TopBar: View {
 
     @ViewBuilder private var center: some View {
         if let shown = shownChannel {
-            let color = shown.look.map { Color(sidebarHex: $0.color) } ?? Theme.accent
-            HStack(spacing: 9) {
-                SidebarGlyph(icon: shown.look?.icon ?? "check", color: color, size: 17)
-                    .frame(width: 28, height: 28)
-                    .background(color.opacity(Theme.channelTintHeader), in: Circle())
-                Text(shown.name)
-                    .typeStyle(Typography.bodyEmphasis)
-                    .foregroundStyle(Theme.textPrimary)
-                    .lineLimit(1)
-                    .truncationMode(.tail)
+            Group {
+                // The pill's menu: Merge into <folder>, Stop (chat.md §7.5).
+                if let channel {
+                    ChannelPillMenu(api: api, channel: channel) { pill(shown) }
+                } else {
+                    pill(shown)
+                }
             }
-            .padding(.leading, 10).padding(.trailing, 18)
-            .frame(height: Theme.sizeTopBarButton)
-            .chromeGlass(Capsule(), interactive: false)
-            .accessibilityElement(children: .combine)
-            .accessibilityIdentifier("channelHeader")
             // Centred between the two side buttons (x 64 and 290), not on the screen.
             .padding(.leading, Theme.sizeTopBarButton + 8)
             .padding(.trailing, 96 + 8)
@@ -317,6 +310,27 @@ struct TopBar: View {
                 .accessibilityAddTraits(.isHeader)
                 .transition(.opacity)
         }
+    }
+
+    /// The channel's pill: its icon disc in the channel's colour at
+    /// `channelTintHeader`, the name in `bodyEmphasis`.
+    private func pill(_ shown: (name: String, look: SidebarLook?)) -> some View {
+        let color = shown.look.map { Color(sidebarHex: $0.color) } ?? Theme.accent
+        return HStack(spacing: 9) {
+            SidebarGlyph(icon: shown.look?.icon ?? "check", color: color, size: 17)
+                .frame(width: 28, height: 28)
+                .background(color.opacity(Theme.channelTintHeader), in: Circle())
+            Text(shown.name)
+                .typeStyle(Typography.bodyEmphasis)
+                .foregroundStyle(Theme.textPrimary)
+                .lineLimit(1)
+                .truncationMode(.tail)
+        }
+        .padding(.leading, 10).padding(.trailing, 18)
+        .frame(height: Theme.sizeTopBarButton)
+        .chromeGlass(Capsule(), interactive: false)
+        .accessibilityElement(children: .combine)
+        .accessibilityIdentifier("channelHeader")
     }
 
     private var rightPill: some View {
