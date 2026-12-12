@@ -3,9 +3,9 @@ import SwiftUI
 // OWNER: agent "tasks" (docs/duet-ui.md). The Tasks tab and task pages.
 //
 // Real channel tasks and schedules, sorted into the reference recording's
-// sections (TaskBoard.build). A section with nothing real in it shows the
-// recording's sample rows, so the screen always reads like the video.
-// SB_SAMPLE_TASKS=1 shows only samples (for screenshots).
+// sections (TaskBoard.build); a section with nothing in it is hidden.
+// SB_SAMPLE_TASKS=1 shows the recording's sample rows instead (for
+// screenshots), as SB_SAMPLE_SESSIONS and SB_SAMPLE_CHANNELS do.
 
 // MARK: - Model
 
@@ -65,6 +65,8 @@ struct TaskItem: Identifiable, Hashable, Sendable {
     var isSample = false
     /// The real task behind it, if any.
     var task: TabTask? = nil
+    /// When it last moved (ended, else started, else queued): the sort key.
+    var at: Date? = nil
 
     var statusColor: Color {
         switch tone {
@@ -129,29 +131,53 @@ extension API {
         let list: [TabSchedule]? = try await call("GET", "/schedules")
         return list ?? []
     }
+
+    func tabTask(_ id: String) async throws -> TabTask {
+        try await call("GET", "/tasks/\(id)")
+    }
 }
 
 // MARK: - Sorting into sections
 
 enum TaskBoard {
-    /// Real tasks and schedules into sections; a section with nothing real
-    /// gets the recording's samples (all of them when `sampleOnly`).
+    /// Real tasks and schedules into sections, or only the recording's
+    /// samples when `sampleOnly` (SB_SAMPLE_TASKS=1). A section with
+    /// nothing in it is left out.
     static func build(tasks: [TabTask], schedules: [TabSchedule], channelNames: [String: String],
                       now: Date = Date(), sampleOnly: Bool = false) -> [TaskSection: [TaskItem]] {
+        if sampleOnly { return Dictionary(grouping: TaskSamples.rows, by: \.section) }
         var out: [TaskSection: [TaskItem]] = [:]
-        if !sampleOnly {
-            for t in tasks {
-                let item = self.item(for: t, channelNames: channelNames, now: now)
-                out[item.section, default: []].append(item)
-            }
-            for s in schedules {
-                out[.scheduled, default: []].append(item(for: s, channelNames: channelNames, now: now))
-            }
+        for t in tasks {
+            let item = self.item(for: t, channelNames: channelNames, now: now)
+            out[item.section, default: []].append(item)
         }
-        for section in TaskSection.allCases where (out[section] ?? []).isEmpty {
-            out[section] = TaskSamples.rows.filter { $0.section == section }
+        for s in schedules {
+            out[.scheduled, default: []].append(item(for: s, channelNames: channelNames, now: now))
         }
         return out
+    }
+
+    /// Newest first (the server's order) or oldest first, by when each row
+    /// last moved; rows without a time (schedules) keep their place
+    /// after the timed ones.
+    static func sorted(_ list: [TaskItem], newestFirst: Bool) -> [TaskItem] {
+        list.enumerated().sorted { a, b in
+            switch (a.element.at, b.element.at) {
+            case let (x?, y?) where x != y: return newestFirst ? x > y : x < y
+            case (_?, nil): return true
+            case (nil, _?): return false
+            default: return a.offset < b.offset
+            }
+        }.map(\.element)
+    }
+
+    /// What the search field matches: the title and the subtitle (status,
+    /// detail and channel tag), case and accents ignored.
+    static func matches(_ item: TaskItem, _ query: String) -> Bool {
+        let q = query.trimmingCharacters(in: .whitespaces)
+        if q.isEmpty { return true }
+        let hay = [item.title, item.status ?? "", item.detail, item.channelTag ?? ""].joined(separator: " ")
+        return hay.range(of: q, options: [.caseInsensitive, .diacriticInsensitive]) != nil
     }
 
     static func section(forStatus status: String) -> TaskSection {
@@ -172,7 +198,7 @@ enum TaskBoard {
         let when = ServerTime.parse(t.ended) ?? ServerTime.parse(t.started) ?? ServerTime.parse(t.created)
         var item = TaskItem(id: t.id, section: section, title: title,
                             time: when.map { shortAge($0, now: now) } ?? "", mark: .idle,
-                            channelID: t.channel, task: t)
+                            channelID: t.channel, task: t, at: when)
         switch t.status {
         case "waiting", "input", "needs_input":
             item = with(item, mark: .needsYou, status: "Needs input", tone: .accent, detail: said.isEmpty ? (chan ?? "") : said)
@@ -205,7 +231,7 @@ enum TaskBoard {
         var i = i
         i = TaskItem(id: i.id, section: i.section, title: i.title, status: status, tone: tone, detail: detail,
                      time: i.time, mark: mark, thumb: i.thumb, channelTag: i.channelTag, channelID: i.channelID,
-                     isSample: i.isSample, task: i.task)
+                     isSample: i.isSample, task: i.task, at: i.at)
         return i
     }
 
@@ -292,7 +318,11 @@ struct TasksTab: View {
     let api: API
 
     @State private var sections: [TaskSection: [TaskItem]] = TaskBoard.build(
-        tasks: [], schedules: [], channelNames: [:], sampleOnly: true)
+        tasks: [], schedules: [], channelNames: [:], sampleOnly: TaskSamples.forced)
+    @State private var newestFirst = true
+    /// "Dictate a task": the words fill the field.
+    @State private var voice = Voice()
+    @State private var beforeDictation = ""
     @State private var channels: [Channel] = []
     @State private var filter: String? = nil // channel id
     @State private var open: Set<TaskSection> = Set(TaskSection.allCases.filter(\.startsOpen))
@@ -310,7 +340,8 @@ struct TasksTab: View {
                 VStack(alignment: .leading, spacing: 0) {
                     header
                     ForEach(TaskSection.allCases, id: \.self) { s in
-                        section(s)
+                        // Nothing in it (or nothing the search finds): no header.
+                        if !rows(s).isEmpty { section(s) }
                     }
                     Color.clear.frame(height: 110)
                 }
@@ -325,6 +356,11 @@ struct TasksTab: View {
         }
         .task {
             await poll(every: 5) { await load() }
+        }
+        .onAppear { voice.onPause = { Task { await finishDictation() } } }
+        .onDisappear { if voice.state == .listening { Task { _ = await voice.stopListening() } } }
+        .onChange(of: voice.transcript) { _, said in
+            if voice.state == .listening, !said.isEmpty { draft = join(beforeDictation, said) }
         }
         .accessibilityIdentifier("tasksTab")
     }
@@ -368,8 +404,8 @@ struct TasksTab: View {
                 }
                 .accessibilityLabel("Search tasks")
                 Menu {
-                    Button("Newest first") {}
-                    Button("Oldest first") {}
+                    Button("Newest first") { withAnimation(.snappy) { newestFirst = true } }
+                    Button("Oldest first") { withAnimation(.snappy) { newestFirst = false } }
                     Divider()
                     Button { withAnimation(.snappy) { open = Set(TaskSection.allCases) } } label: {
                         Label("Open all sections", systemImage: "chevron.down")
@@ -415,7 +451,7 @@ struct TasksTab: View {
 
     private var channelChoices: [(id: String, name: String)] {
         let live = channels.filter { !$0.isArchived && !$0.isPending }
-        if !live.isEmpty { return live.map { ($0.id, $0.name) } }
+        if !live.isEmpty || !TaskSamples.forced { return live.map { ($0.id, $0.name) } }
         return [("sample-infra", "infra"), ("sample-dednets", "dednets"), ("sample-atreonova", "atreonova")]
     }
 
@@ -427,11 +463,8 @@ struct TasksTab: View {
             let name = channelChoices.first { $0.id == filter }?.name
             list = list.filter { $0.channelID == filter || (name != nil && $0.channelTag == "#" + name!) }
         }
-        let q = query.trimmingCharacters(in: .whitespaces).lowercased()
-        if !q.isEmpty {
-            list = list.filter { ($0.title + " " + $0.detail).lowercased().contains(q) }
-        }
-        return list
+        list = list.filter { TaskBoard.matches($0, query) }
+        return TaskBoard.sorted(list, newestFirst: newestFirst)
     }
 
     @ViewBuilder
@@ -507,7 +540,7 @@ struct TasksTab: View {
                     .onSubmit { Task { await addTask() } }
                     .padding(.leading, 21)
                     .accessibilityIdentifier("addTaskField")
-                Button {} label: {
+                Button { Task { await dictate() } } label: {
                     Image(systemName: "mic")
                         .font(.system(size: 17, weight: .medium))
                         .foregroundStyle(.black)
@@ -536,6 +569,25 @@ struct TasksTab: View {
             draft = ""
             await load()
         } catch {}
+    }
+
+    /// The mic: listens, the words fill the field; a pause (or the mic
+    /// again) stops it, and what was heard stays there to send.
+    private func dictate() async {
+        if voice.state == .listening { return await finishDictation() }
+        guard voice.state == .idle else { return }
+        draftFocus = false
+        beforeDictation = draft
+        await voice.startListening()
+    }
+
+    private func finishDictation() async {
+        let said = await voice.stopListening()
+        if !said.isEmpty { draft = join(beforeDictation, said) }
+    }
+
+    private func join(_ a: String, _ b: String) -> String {
+        a.isEmpty ? b : a.hasSuffix(" ") ? a + b : a + " " + b
     }
 
     private func load() async {
@@ -839,8 +891,16 @@ struct TaskPage: View {
     @State private var showDetail = false
     @State private var reply = ""
     @FocusState private var typing: Bool
+    /// The task as the server has it now (the detail sheet's ⟳).
+    @State private var fresh: TabTask?
 
-    private var story: TaskStory { TaskStory.of(item) }
+    private var current: TaskItem {
+        guard let fresh else { return item }
+        var i = TaskBoard.item(for: fresh, channelNames: [:], now: Date())
+        i.channelTag = item.channelTag
+        return i
+    }
+    private var story: TaskStory { TaskStory.of(current) }
 
     var body: some View {
         ZStack(alignment: .top) {
@@ -868,7 +928,9 @@ struct TaskPage: View {
         .background(Theme.background.ignoresSafeArea())
         .toolbar(.hidden, for: .navigationBar)
         .sheet(isPresented: $showDetail) {
-            TaskDetailSheet(story: story)
+            TaskDetailSheet(story: story, link: TaskLink.of(current, base: api.conn.base),
+                            channelID: item.isSample ? nil : item.channelID,
+                            refresh: item.task == nil ? nil : { await refresh() })
                 .presentationDetents([.fraction(0.79), .large])
                 .presentationDragIndicator(.visible)
                 .presentationBackground(TaskColors.sheet)
@@ -968,6 +1030,11 @@ struct TaskPage: View {
         dismiss()
     }
 
+    private func refresh() async {
+        guard let id = item.task?.id, let t = try? await api.tabTask(id) else { return }
+        withAnimation(.snappy) { fresh = t }
+    }
+
     /// A reply to a real channel task goes to its channel as a new task.
     private func send() async {
         let text = reply.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -1046,9 +1113,37 @@ struct Wave: Shape {
 
 // MARK: - The detail sheet
 
+/// "Copy link": the first web link the task's reply (or request) holds,
+/// else the task's own address on the server. Nothing for a sample.
+enum TaskLink {
+    static func of(_ item: TaskItem, base: String) -> String? {
+        guard let t = item.task else { return nil }
+        for text in [t.reply, t.note, t.text].compactMap({ $0 }) {
+            if let url = firstURL(in: text) { return url }
+        }
+        return base.trimmingCharacters(in: CharacterSet(charactersIn: "/")) + "/tasks/" + t.id
+    }
+
+    static func firstURL(in text: String) -> String? {
+        guard let d = try? NSDataDetector(types: NSTextCheckingResult.CheckingType.link.rawValue) else { return nil }
+        let range = NSRange(text.startIndex..., in: text)
+        return d.matches(in: text, range: range).lazy
+            .compactMap(\.url)
+            .first { $0.scheme == "http" || $0.scheme == "https" }?
+            .absoluteString
+    }
+}
+
 struct TaskDetailSheet: View {
     let story: TaskStory
+    /// What "Copy link" copies (nil: nothing to copy).
+    var link: String? = nil
+    /// The channel "Open the channel" goes to.
+    var channelID: String? = nil
+    /// ⟳: fetch the task again.
+    var refresh: (() async -> Void)? = nil
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.openChannel) private var openChannel
     @State private var turning = false
 
     var body: some View {
@@ -1064,6 +1159,7 @@ struct TaskDetailSheet: View {
                     HStack(spacing: 10) {
                         Button {
                             withAnimation(.easeInOut(duration: 0.6)) { turning.toggle() }
+                            if let refresh { Task { await refresh() } }
                         } label: {
                             Image(systemName: "arrow.clockwise")
                                 .font(.system(size: 17, weight: .medium))
@@ -1072,8 +1168,14 @@ struct TaskDetailSheet: View {
                         }
                         .accessibilityLabel("Refresh")
                         Menu {
-                            Button("Copy link") {}
-                            Button("Open the channel") {}
+                            Button("Copy link") {
+                                if let link { UIPasteboard.general.string = link }
+                            }
+                            Button("Open the channel") {
+                                guard let channelID else { return }
+                                dismiss()
+                                openChannel(channelID)
+                            }
                         } label: {
                             Image(systemName: "ellipsis")
                                 .font(.system(size: 17, weight: .bold))

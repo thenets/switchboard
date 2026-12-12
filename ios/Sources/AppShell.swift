@@ -115,6 +115,18 @@ struct AppShell: View {
             }
         }
         .environment(\.openRoute) { open($0) }
+        .environment(\.openChannel) { id in Task { await show(channel: id) } }
+    }
+
+    /// A channel's chat: back to the chat tab, everything pushed closed.
+    private func show(channel id: String) async {
+        guard let c = try? await api.channels().first(where: { $0.id == id }) else { return }
+        page = nil
+        path = NavigationPath()
+        withAnimation(.spring(duration: 0.35, bounce: 0.15)) {
+            tab = .chat
+            channel = c
+        }
     }
 
     /// A session's page opens full screen; its terminal is pushed.
@@ -158,6 +170,11 @@ struct AppShell: View {
             )
             .presentationBackground(Theme.background)
     }
+}
+
+extension EnvironmentValues {
+    /// Shows a channel's chat (by id), from wherever it is.
+    @Entry var openChannel: @MainActor (String) -> Void = { _ in }
 }
 
 /// A session page to show full screen.

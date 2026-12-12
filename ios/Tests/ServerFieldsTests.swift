@@ -53,7 +53,6 @@ final class ServerFieldsTests: XCTestCase {
                                     schedules: [], channelNames: ["c1": "infra"], now: now)
         XCTAssertEqual(board[.important]?.map(\.id), ["open"])
         XCTAssertEqual(board[.resolved]?.map(\.id), ["w", "r", "d"])
-        XCTAssertTrue(board[.canWait]!.allSatisfy(\.isSample))
 
         let json = #"{"id":"t1","session":"s1","text":"x","status":"running","resolved":true}"#
         let t = try? JSONDecoder().decode(TabTask.self, from: Data(json.utf8))
