@@ -483,6 +483,13 @@ func (s *Server) readOutboxLocked(sess *Session) {
 // Answer sends the Allow or Deny keys for the prompt the session waits on.
 // It is only ever called on a human's request; nothing answers on its own.
 func (s *Server) Answer(ref string, allow bool) (string, error) {
+	return s.AnswerPrompt(ref, allow, "")
+}
+
+// AnswerPrompt answers only if the session waits on the named prompt
+// ("start" for a start the main session asked for); "" answers any. A voice
+// "approve" meant for a start can then never approve a later prompt.
+func (s *Server) AnswerPrompt(ref string, allow bool, expect string) (string, error) {
 	s.mu.Lock()
 	sess, err := s.findLocked(ref)
 	if err != nil {
@@ -492,6 +499,14 @@ func (s *Server) Answer(ref string, allow bool) (string, error) {
 	if sess.Status != SessWaiting {
 		s.mu.Unlock()
 		return "", fmt.Errorf("session %s is %s, nothing is waiting for an answer", sess.ID, sess.Status)
+	}
+	current := sess.Prompt
+	if sess.PendingStart {
+		current = "start"
+	}
+	if expect != "" && expect != current {
+		s.mu.Unlock()
+		return "", fmt.Errorf("session %s waits on %q, not %q", sess.ID, current, expect)
 	}
 	if sess.PendingStart {
 		return "start", s.answerStartLocked(sess, allow) // unlocks

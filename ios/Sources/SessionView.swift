@@ -6,6 +6,9 @@ struct SessionView: View {
     let sessionID: String
 
     @State private var session: AgentSession?
+    /// Worker starts waiting for Luiz. Shown on the main session's screen
+    /// too: that is where he is when the main session asks for one.
+    @State private var pendingStarts: [AgentSession] = []
     @State private var tasks: [AgentTask] = []
     @State private var draft = ""
     @State private var error: String?
@@ -39,6 +42,13 @@ struct SessionView: View {
             if let session, session.status == "waiting" {
                 PromptCard(session: session, busy: answering) { allow in
                     await answer(allow)
+                }
+            }
+            if session?.agent == "main" {
+                ForEach(pendingStarts) { start in
+                    PromptCard(session: start, busy: answering) { allow in
+                        await answer(allow, for: start.id, prompt: "start")
+                    }
                 }
             }
             if let error = error ?? voice.problem {
@@ -121,7 +131,9 @@ struct SessionView: View {
         do {
             async let s = api.sessions()
             async let t = api.tasks(session: sessionID)
-            session = try await s.first { $0.id == sessionID }
+            let all = try await s
+            session = all.first { $0.id == sessionID }
+            pendingStarts = all.filter { $0.id != sessionID && $0.status == "waiting" && $0.prompt == "start" }
             tasks = try await t
             error = nil
             readNewReplies()
@@ -176,11 +188,11 @@ struct SessionView: View {
         }
     }
 
-    private func answer(_ allow: Bool) async {
+    private func answer(_ allow: Bool, for id: String? = nil, prompt: String? = nil) async {
         answering = true
         defer { answering = false }
         do {
-            try await api.answer(session: sessionID, allow: allow)
+            try await api.answer(session: id ?? sessionID, allow: allow, prompt: prompt)
             await load()
         } catch {
             self.error = error.localizedDescription
@@ -272,16 +284,21 @@ private struct PromptCard: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            Label("\((session.prompt ?? "prompt").capitalized) needs your answer",
+            Label(session.prompt == "start" ? "Start \(session.title) (\(session.agent), \(session.folder))?"
+                  : "\((session.prompt ?? "prompt").capitalized) needs your answer",
                   systemImage: "exclamationmark.shield.fill")
                 .font(.headline)
                 .foregroundStyle(.orange)
-            ScrollView {
-                Text(session.prompt_text ?? "")
-                    .font(.system(size: 11, design: .monospaced))
-                    .frame(maxWidth: .infinity, alignment: .leading)
+            if session.prompt == "start" {
+                Text(session.prompt_text ?? "").font(.callout)
+            } else {
+                ScrollView {
+                    Text(session.prompt_text ?? "")
+                        .font(.system(size: 11, design: .monospaced))
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                .frame(maxHeight: 160)
             }
-            .frame(maxHeight: 160)
             HStack {
                 Button(role: .destructive) {
                     Task { await answer(false) }

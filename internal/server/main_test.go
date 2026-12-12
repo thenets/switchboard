@@ -140,3 +140,24 @@ func between(s, a, b string) string {
 	s = s[i+len(a):]
 	return s[:strings.Index(s, b)]
 }
+
+func TestAnsweringChecksWhichPrompt(t *testing.T) {
+	h := newFakeHost()
+	s := newTestServer(t, t.TempDir(), h)
+	req, err := s.StartSession("boxed", t.TempDir(), "w1", mainCaller)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.AnswerPrompt(req.ID, true, "trust"); err == nil {
+		t.Fatal("a start was approved as a trust prompt")
+	}
+	if got, _ := s.Session(req.ID); !got.PendingStart || len(h.started) != 0 {
+		t.Fatalf("refused answer changed the session: %+v", got)
+	}
+	if _, err := s.AnswerPrompt(req.ID, true, "start"); err != nil {
+		t.Fatal(err)
+	}
+	if len(h.started) != 1 {
+		t.Fatalf("approved start did not launch: %v", h.started)
+	}
+}

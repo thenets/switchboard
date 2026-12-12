@@ -11,7 +11,7 @@ struct AgentSession: Decodable, Identifiable, Hashable, Sendable {
     let prompt: String?
     let prompt_text: String?
 
-    var title: String { (name?.isEmpty == false ? name! : id) }
+    var title: String { name?.isEmpty == false ? name! : agent == "main" ? "main" : id }
     var folder: String { URL(fileURLWithPath: dir).lastPathComponent }
     var isLive: Bool { status != "exited" && status != "lost" }
 }
@@ -23,6 +23,16 @@ struct AgentTask: Decodable, Identifiable, Hashable, Sendable {
     let status: String
     let reply: String?
     let note: String?
+}
+
+/// One server event (`GET /events`): speak, task.<status>, session.prompt...
+struct ServerEvent: Decodable, Sendable, Equatable {
+    let seq: Int64
+    let type: String
+    let session: String?
+    let task: String?
+    let status: String?
+    let text: String?
 }
 
 struct APIError: LocalizedError {
@@ -51,8 +61,16 @@ struct API: Sendable {
         let _: AgentTask = try await call("POST", "/sessions/\(session)/messages", body: ["text": text])
     }
 
-    func answer(session: String, allow: Bool) async throws {
-        let _: [String: String] = try await call("POST", "/sessions/\(session)/\(allow ? "approve" : "deny")")
+    /// `prompt` set: answers only if the session still waits on that prompt.
+    func answer(session: String, allow: Bool, prompt: String? = nil) async throws {
+        let query = prompt.map { "?prompt=\($0)" } ?? ""
+        let _: [String: String] = try await call("POST", "/sessions/\(session)/\(allow ? "approve" : "deny")\(query)")
+    }
+
+    /// The server's live events, until the connection drops (then it throws
+    /// or ends; the caller reconnects).
+    func events() -> AsyncThrowingStream<ServerEvent, Error> {
+        conn.stream("/events", token: token)
     }
 
     private func call<T: Decodable>(_ method: String, _ path: String, body: [String: String]? = nil) async throws -> T {
@@ -65,6 +83,9 @@ final class Connection: Sendable {
     let base: String
     let pin: String
     private let session: URLSession
+    /// For the event stream: the server pings every 15 s, so 40 s of nothing
+    /// means the connection is gone.
+    private let streaming: URLSession
 
     init(base: String, pin: String) {
         self.base = base
@@ -72,6 +93,38 @@ final class Connection: Sendable {
         let cfg = URLSessionConfiguration.ephemeral
         cfg.timeoutIntervalForRequest = 8
         session = URLSession(configuration: cfg, delegate: PinCheck(pin: pin), delegateQueue: nil)
+        let long = URLSessionConfiguration.ephemeral
+        long.timeoutIntervalForRequest = 40
+        long.timeoutIntervalForResource = 24 * 3600
+        streaming = URLSession(configuration: long, delegate: PinCheck(pin: pin), delegateQueue: nil)
+    }
+
+    /// Server-sent events: each `data: {json}` line, decoded.
+    func stream(_ path: String, token: String?) -> AsyncThrowingStream<ServerEvent, Error> {
+        AsyncThrowingStream { cont in
+            let task = Task {
+                do {
+                    guard base.hasPrefix("https://"), let url = URL(string: base + path) else {
+                        throw APIError(message: "Bad server address: \(base)")
+                    }
+                    var req = URLRequest(url: url)
+                    if let token { req.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization") }
+                    let (bytes, resp) = try await streaming.bytes(for: req)
+                    if let http = resp as? HTTPURLResponse, http.statusCode >= 300 {
+                        throw APIError(message: "Server answered \(http.statusCode)", unauthorized: http.statusCode == 401)
+                    }
+                    for try await line in bytes.lines where line.hasPrefix("data: ") {
+                        if let e = try? JSONDecoder().decode(ServerEvent.self, from: Data(line.dropFirst(6).utf8)) {
+                            cont.yield(e)
+                        }
+                    }
+                    cont.finish()
+                } catch {
+                    cont.finish(throwing: error)
+                }
+            }
+            cont.onTermination = { _ in task.cancel() }
+        }
     }
 
     func call<T: Decodable>(_ method: String, _ path: String, token: String?, body: [String: String]? = nil) async throws -> T {

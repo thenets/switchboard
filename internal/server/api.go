@@ -89,7 +89,7 @@ func (s *Server) Handler() http.Handler {
 	})
 	answer := func(allow bool) http.HandlerFunc {
 		return func(w http.ResponseWriter, r *http.Request) {
-			p, err := s.Answer(r.PathValue("id"), allow)
+			p, err := s.AnswerPrompt(r.PathValue("id"), allow, r.URL.Query().Get("prompt"))
 			reply(w, map[string]string{"prompt": p}, err)
 		}
 	}
@@ -216,10 +216,16 @@ func (s *Server) serveEvents(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-cache")
 	fmt.Fprint(w, ": connected\n\n")
 	fl.Flush()
+	// A comment now and then, so a quiet stream isn't taken for a dead one.
+	ping := time.NewTicker(15 * time.Second)
+	defer ping.Stop()
 	for {
 		select {
 		case <-r.Context().Done():
 			return
+		case <-ping.C:
+			fmt.Fprint(w, ": ping\n\n")
+			fl.Flush()
 		case e := <-ch:
 			if session != "" && e.Session != session {
 				continue
