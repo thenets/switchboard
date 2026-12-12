@@ -408,3 +408,56 @@ func TestAPIVoiceFlag(t *testing.T) {
 		t.Fatalf("PUT /settings: %d %+v", w.Code, st)
 	}
 }
+
+// A conversation turn Luiz began by talking over the spoken reply
+// (barge-in) is marked, through the API, and pasted with a line saying the
+// replies to his earlier messages weren't read aloud. Other turns aren't.
+func TestInterruptedTurn(t *testing.T) {
+	s, h, sess := cleanupServer(t, &fakeCleaner{answer: "NONE"})
+	store, err := auth.Open(filepath.Join(t.TempDir(), "auth.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.cfg.Auth = store
+	ownerTok, _, _ := store.Issue("iPhone", auth.Owner)
+	api := s.Handler()
+	post := func(body map[string]any) Task {
+		t.Helper()
+		var b bytes.Buffer
+		_ = json.NewEncoder(&b).Encode(body)
+		r := httptest.NewRequest("POST", "/sessions/"+sess.ID+"/messages", &b)
+		r.Header.Set("Authorization", "Bearer "+ownerTok)
+		w := httptest.NewRecorder()
+		api.ServeHTTP(w, r)
+		if w.Code != 200 {
+			t.Fatalf("POST: %d %s", w.Code, w.Body)
+		}
+		var out Task
+		_ = json.NewDecoder(w.Body).Decode(&out)
+		return out
+	}
+
+	plain := post(map[string]any{"text": "run the tests", "voice": true, "conversation": true})
+	if plain.Interrupted {
+		t.Fatalf("an ordinary turn marked: %+v", plain)
+	}
+	s.Tick()
+	if got := lastPaste(h); got != "[voice] run the tests" {
+		t.Fatalf("pasted %q", got)
+	}
+	if _, err := s.Speak(sess.ID, "Running."); err != nil {
+		t.Fatal(err)
+	}
+
+	cut := post(map[string]any{"text": "wait, stop", "voice": true, "conversation": true, "interrupted": true})
+	if !cut.Interrupted || cut.Text != "wait, stop" {
+		t.Fatalf("interrupted turn: %+v", cut)
+	}
+	if got, _ := s.Task(cut.ID); !got.Interrupted {
+		t.Fatalf("stored: %+v", got)
+	}
+	s.Tick()
+	if got := lastPaste(h); got != "[voice] wait, stop\n"+interruptedLine {
+		t.Fatalf("pasted %q", got)
+	}
+}

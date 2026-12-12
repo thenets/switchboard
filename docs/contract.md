@@ -43,6 +43,14 @@ through the voice cleanup: Haiku's word-level fixes, at most 1.2 s, raw text
 on any failure. When it changed the text, the paste gains the transcript on
 a second line, `[as heard: <raw>]` (docs/voice-cleanup.md).
 
+A voice-conversation turn Luiz began by talking over the spoken reply (the
+app's barge-in) is sent with `"interrupted": true` as well (owner, with
+`voice` and `conversation`; ignored otherwise). The task keeps
+`interrupted: true`, and the paste gains a line `[interrupted: Luiz talked
+over the spoken reply; your replies to his earlier messages were not read
+aloud]`, so the main session can fold anything important from those
+replies into its one answer (docs/voice-call.md, "Barge-in").
+
 ## Replies
 
 The agent replies by running `<abs path>/switchboard speak "<short line>"`.

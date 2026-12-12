@@ -189,6 +189,9 @@ func (s *Server) Handler() http.Handler {
 			// Conversation: a turn of a voice conversation (voice mode),
 			// where a spoken goodbye ends it (goodbye.go). Needs voice.
 			Conversation bool
+			// Interrupted: that turn began by talking over the spoken
+			// reply (SendInterrupting). Needs conversation.
+			Interrupted bool
 		}
 		if !decode(w, r, &in) {
 			return
@@ -198,6 +201,9 @@ func (s *Server) Handler() http.Handler {
 			send = s.SendSpoken
 			if in.Conversation {
 				send = s.SendConversation
+				if in.Interrupted {
+					send = s.SendInterrupting
+				}
 			}
 		}
 		if callerOf(r).Role == auth.Main {

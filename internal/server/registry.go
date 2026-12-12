@@ -137,6 +137,10 @@ type Task struct {
 	// heard, kept only when the voice cleanup changed it into Text.
 	Voice bool   `json:"voice,omitempty"`
 	Raw   string `json:"raw,omitempty"`
+	// Interrupted: a voice-conversation turn Luiz began by talking over
+	// the spoken reply (barge-in); replies to his earlier messages were
+	// not read aloud. Pasted as a line under the message.
+	Interrupted bool `json:"interrupted,omitempty"`
 	// Final is a structured session's exact last answer for the task (its
 	// turn's last assistant text), whatever was spoken.
 	Final string `json:"final,omitempty"`
