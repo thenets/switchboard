@@ -71,11 +71,20 @@ final class AudioLevel: @unchecked Sendable {
 /// `prerollSeconds` of audio: when he talks over a reply, the request that
 /// opens next gets those first, so the words said before the detector
 /// fired are recognised too.
+///
+/// While barge-in's probe listens (a loud stretch over a reply: is it
+/// words?), the probe's request gets the pre-roll and then every buffer,
+/// and the pre-roll stops being trimmed, so if the probe cuts the reply,
+/// the turn's request gets everything the probe heard.
 final class Gate: @unchecked Sendable {
     private let lock = NSLock()
     private var request: SFSpeechAudioBufferRecognitionRequest?
+    private var probe: SFSpeechAudioBufferRecognitionRequest?
     let level = AudioLevel()
     static let prerollSeconds = 0.7
+    /// The most kept while a probe listens or hands over (its window and
+    /// the pre-roll, with room to spare).
+    static let probeSeconds = 3.0
     private var keepsPreroll = false
     private var preroll: [AVAudioPCMBuffer] = []
     private var prerollNext = false
@@ -100,19 +109,37 @@ final class Gate: @unchecked Sendable {
         lock.lock(); prerollNext = keepsPreroll; lock.unlock()
     }
 
+    /// Barge-in's probe: gets the pre-roll now, then the live buffers.
+    func openProbe(_ r: SFSpeechAudioBufferRecognitionRequest) {
+        lock.lock(); defer { lock.unlock() }
+        probe = r
+        preroll.forEach(r.append)
+    }
+
+    /// The probe is done; `handOver`: it cut the reply, so the next request
+    /// starts with everything it heard.
+    func closeProbe(handOver: Bool) {
+        lock.lock(); defer { lock.unlock() }
+        probe = nil
+        if handOver { prerollNext = keepsPreroll }
+    }
+
     func append(_ buffer: AVAudioPCMBuffer) {
         level.measure(buffer)
         lock.lock()
         let r = request
+        let p = r == nil ? probe : nil
         if r == nil, keepsPreroll, let copy = Self.copy(buffer) {
             preroll.append(copy)
+            let limit = p != nil || prerollNext ? Self.probeSeconds : Self.prerollSeconds
             var kept = preroll.reduce(0.0) { $0 + Self.seconds($1) }
-            while preroll.count > 1, kept - Self.seconds(preroll[0]) >= Self.prerollSeconds {
+            while preroll.count > 1, kept - Self.seconds(preroll[0]) >= limit {
                 kept -= Self.seconds(preroll.removeFirst())
             }
         }
         lock.unlock()
         r?.append(buffer)
+        p?.append(buffer)
     }
 
     /// How much audio the pre-roll holds (tests).
@@ -497,20 +524,11 @@ final class MicEar: Ear {
         listening = true
         defer { listening = false; stopped = false }
 
-        let locale = language.isEmpty ? Locale.current : Locale(identifier: language)
-        guard let rec = SFSpeechRecognizer(locale: locale) ?? SFSpeechRecognizer(locale: Locale(identifier: "en-US")),
-              rec.isAvailable else {
+        guard let (rec, req) = Self.recognizer(language) else {
             try? await Task.sleep(for: .seconds(1))
             return .silence
         }
-        onDevice = rec.supportsOnDeviceRecognition
-        #if targetEnvironment(simulator)
-        onDevice = false // claimed, but its on-device recognizer fails to start
-        #endif
-        let req = SFSpeechAudioBufferRecognitionRequest()
-        req.shouldReportPartialResults = true
-        req.requiresOnDeviceRecognition = onDevice // audio stays on the phone
-        req.addsPunctuation = true
+        onDevice = req.requiresOnDeviceRecognition
 
         let box = Heard.Box()
         let task = Self.recognize(rec, req, into: box)
@@ -544,6 +562,24 @@ final class MicEar: Ear {
             // A recognizer that gives up at once is not let to spin: 1 s at least.
             if transcript.isEmpty && (done && elapsed >= 1 || elapsed >= window) { return .silence }
         }
+    }
+
+    /// The call's recognizer for `language` (or US English) and a request
+    /// for it: on-device when it can be, partial results, punctuation. Also
+    /// barge-in's probe (BargeIn.swift).
+    static func recognizer(_ language: String) -> (SFSpeechRecognizer, SFSpeechAudioBufferRecognitionRequest)? {
+        let locale = language.isEmpty ? Locale.current : Locale(identifier: language)
+        guard let rec = SFSpeechRecognizer(locale: locale) ?? SFSpeechRecognizer(locale: Locale(identifier: "en-US")),
+              rec.isAvailable else { return nil }
+        var onDevice = rec.supportsOnDeviceRecognition
+        #if targetEnvironment(simulator)
+        onDevice = false // claimed, but its on-device recognizer fails to start
+        #endif
+        let req = SFSpeechAudioBufferRecognitionRequest()
+        req.shouldReportPartialResults = true
+        req.requiresOnDeviceRecognition = onDevice // audio stays on the phone
+        req.addsPunctuation = true
+        return (rec, req)
     }
 
     /// Results arrive on Speech's own thread; they are kept in the box.

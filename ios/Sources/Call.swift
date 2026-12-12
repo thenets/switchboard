@@ -355,7 +355,7 @@ final class CallController {
 
     // MARK: words
 
-    static func normalized(_ text: String) -> String {
+    nonisolated static func normalized(_ text: String) -> String {
         text.lowercased()
             .folding(options: .diacriticInsensitive, locale: nil)
             .components(separatedBy: CharacterSet.letters.union(.whitespaces).inverted).joined()

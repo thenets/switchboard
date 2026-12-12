@@ -35,6 +35,52 @@ final class ParkedMouth: Mouth {
     func cue(_ cue: Cue) async { cues.append(cue) }
 }
 
+/// A probe whose words the test sets.
+@MainActor
+final class FakeProbe: BargeInProbe {
+    var heard: [ProbeWord] = []
+    private(set) var starts = 0
+    private(set) var stops: [Bool] = []
+    var listening: Bool { starts > stops.count }
+
+    func start() { starts += 1; heard = [] }
+    func stop(handOver: Bool) { stops.append(handOver) }
+    func hears(_ text: String) { heard = BargeInWords.words(text) }
+}
+
+final class BargeInWordsTests: XCTestCase {
+    func cut(_ text: String, reply: String = "The build passed and the tests are green.") -> Bool {
+        BargeInWords.cut(BargeInWords.words(text), reply: reply)
+    }
+
+    func testRealWordsCut() {
+        XCTAssertTrue(cut("wait, stop"))
+        XCTAssertTrue(cut("Wait"), "one word of four letters")
+        XCTAssertTrue(cut("no no"), "two short words")
+        XCTAssertTrue(cut("espera aí"))
+    }
+
+    func testNothingOrFillerNeverCuts() {
+        XCTAssertFalse(cut(""))
+        XCTAssertFalse(cut("no"), "one short word")
+        XCTAssertFalse(cut("uh um"))
+        XCTAssertFalse(cut("Hmmm, uhh. Mhm"))
+        XCTAssertFalse(cut("Ahn é"))
+    }
+
+    func testTheReplysOwnWordsNeverCut() {
+        XCTAssertFalse(cut("the tests are green"), "its own voice, back through the mic")
+        XCTAssertFalse(cut("Build passed."))
+        XCTAssertTrue(cut("the tests wait"), "his word among the echo")
+    }
+
+    func testLowConfidenceWordsDontCount() {
+        let unsure = [ProbeWord(text: "Wait", confidence: 0.1), ProbeWord(text: "stop", confidence: 0.2)]
+        XCTAssertFalse(BargeInWords.cut(unsure, reply: ""))
+        XCTAssertTrue(BargeInWords.cut([ProbeWord(text: "Wait", confidence: 0.8)], reply: ""))
+    }
+}
+
 final class BargeInDetectorTests: XCTestCase {
     let t0 = Date(timeIntervalSince1970: 1000)
 
@@ -115,6 +161,7 @@ final class BargeInTests: XCTestCase {
     var line: FakeLine!
     var call: CallController!
     var watcher: BargeIn!
+    var probe: FakeProbe!
     var mic = 0.0
     var enabled = true
     var ready = true
@@ -126,9 +173,11 @@ final class BargeInTests: XCTestCase {
         mouth = ParkedMouth()
         line = FakeLine()
         call = CallController(ear: ear, mouth: mouth, line: line)
+        probe = FakeProbe()
         watcher = BargeIn(call: call, level: { [unowned self] in mic },
                           enabled: { [unowned self] in enabled },
                           ready: { [unowned self] in ready },
+                          probe: { [unowned self] in probe },
                           onBargeIn: { [unowned self] in preroll += 1 })
     }
 
@@ -167,12 +216,37 @@ final class BargeInTests: XCTestCase {
         await until("speaking") { [self] in mouth.talking && call.phase == .speaking }
     }
 
+    /// Loud until the probe starts (it hears nothing yet); at once if one
+    /// is already listening.
+    func probing() {
+        for _ in 0..<80 where !probe.listening {
+            XCTAssertNil(talk(0.8, for: 0.025), "loudness alone never cuts")
+        }
+        XCTAssertTrue(probe.listening, "loudness starts the probe")
+    }
+
+    /// He says `words` while loud: returns how long until the cut, or nil.
+    @discardableResult
+    func says(_ words: String, for seconds: Double = 0.5) -> Double? {
+        probing()
+        probe.hears(words)
+        return talk(0.8, for: seconds)
+    }
+
     func testTalkingOverTheReplyCutsItAndListens() async throws {
         await speaking()
         let tones = mouth.cues.filter { $0 == .yourTurn }.count
         XCTAssertNil(talk(0.1, for: 0.5), "the room")
+        XCTAssertNil(talk(0.8, for: 0.2))
+        XCTAssertEqual(probe.starts, 0)
+        XCTAssertNil(talk(0.8, for: 0.025), "200 ms of loud: the probe starts")
+        XCTAssertEqual(probe.starts, 1)
+        XCTAssertEqual(call.phase, .speaking, "the reply plays on while it listens")
+        XCTAssertEqual(mouth.stops, 0)
+        probe.hears("Wait, use")
         let after = try XCTUnwrap(talk(0.8, for: 1))
-        XCTAssertEqual(after, 0.225, accuracy: 0.001, "200 ms after the first loud reading")
+        XCTAssertEqual(after, 0.025, accuracy: 0.001, "the first reading with words")
+        XCTAssertEqual(probe.stops, [true], "its audio goes to his turn")
 
         XCTAssertEqual(call.phase, .listening, "straight from speaking to listening")
         XCTAssertEqual(mouth.stops, 1)
@@ -186,9 +260,83 @@ final class BargeInTests: XCTestCase {
         XCTAssertEqual(mouth.said, ["First."])
     }
 
+    func testEnergyWithoutWordsNeverCuts() async {
+        await speaking()
+        // The TV: loud for 5 s, the probe hears nothing it can make words of.
+        XCTAssertNil(talk(0.9, for: 5))
+        XCTAssertEqual(call.phase, .speaking)
+        XCTAssertEqual(mouth.stops, 0)
+        XCTAssertEqual(preroll, 0)
+        XCTAssertGreaterThanOrEqual(probe.starts, 3, "one probe after another, each timing out")
+        XCTAssertTrue(probe.stops.allSatisfy { !$0 }, "none handed over")
+    }
+
+    func testFillerNeverCuts() async {
+        await speaking()
+        XCTAssertNil(says("uh, hmm um"))
+        XCTAssertNil(says("Mmm"))
+        XCTAssertEqual(call.phase, .speaking)
+        XCTAssertEqual(mouth.stops, 0)
+    }
+
+    func testTheReplysOwnEchoNeverCuts() async {
+        call.start()
+        await until("listening") { [self] in ear.parkedNow }
+        line.push(.reply(task: "r1", text: "The deploy finished without errors."))
+        await until("speaking") { [self] in mouth.talking && call.phase == .speaking }
+        XCTAssertNil(says("deploy finished without errors"))
+        XCTAssertEqual(mouth.stops, 0)
+        XCTAssertNotNil(says("deploy finished, wait, stop"), "his words over the echo")
+    }
+
+    func testTwoRealWordsCut() async {
+        await speaking()
+        XCTAssertNotNil(says("wait stop"))
+        XCTAssertEqual(mouth.stops, 1)
+        XCTAssertEqual(call.phase, .listening)
+    }
+
+    func testTheProbeTimesOutAndReArms() async throws {
+        await speaking()
+        probing()
+        // 1.5 s from the probe's start with nothing: it gives up quietly.
+        XCTAssertNil(talk(0.8, for: 1.475))
+        XCTAssertEqual(probe.stops, [], "still listening at 1.475 s")
+        XCTAssertNil(talk(0.8, for: 0.025))
+        XCTAssertEqual(probe.stops, [false])
+        XCTAssertEqual(call.phase, .speaking)
+        // Re-armed, no settle: 200 ms more of loud starts the next one.
+        XCTAssertNil(talk(0.8, for: 0.225))
+        XCTAssertEqual(probe.starts, 2)
+        probe.hears("hold on")
+        XCTAssertNotNil(talk(0.8, for: 0.1))
+    }
+
+    func testTheProbeEndsWhenTheLevelDrops() async {
+        await speaking()
+        probing()
+        XCTAssertNil(talk(0.1, for: 0.85), "a cough's tail, then quiet")
+        XCTAssertEqual(probe.stops, [false])
+        probe.hears("too late") // a late result of a stopped probe
+        XCTAssertNil(talk(0.1, for: 0.5))
+        XCTAssertEqual(mouth.stops, 0)
+    }
+
+    func testTheCutTurnKeepsTheWords() async {
+        await speaking()
+        XCTAssertNotNil(says("wait use"))
+        XCTAssertEqual(probe.stops, [true], "the probe's audio is handed to the turn")
+        XCTAssertEqual(preroll, 1)
+        await until("listening") { [self] in ear.parkedNow }
+        // His turn's recognizer starts with the probe's audio, so the words
+        // the probe heard begin the transcript (GatePrerollTests).
+        ear.say("wait use the other branch")
+        await until("sent") { [self] in line.sent == ["wait use the other branch"] }
+    }
+
     func testTheConversationContinuesAfterABargeIn() async throws {
         await speaking()
-        XCTAssertNotNil(talk(0.9, for: 1))
+        XCTAssertNotNil(says("stop there"))
         await until("listening") { [self] in ear.parkedNow }
         let tones = mouth.cues.filter { $0 == .yourTurn }.count
         ear.say("Stop there")
@@ -204,6 +352,7 @@ final class BargeInTests: XCTestCase {
     func testNoiseUnderTheThresholdLetsTheReplyFinish() async {
         await speaking()
         XCTAssertNil(talk(0.4, for: 3))
+        XCTAssertEqual(probe.starts, 0, "too quiet to ask the recognizer")
         XCTAssertEqual(call.phase, .speaking)
         XCTAssertEqual(mouth.stops, 0)
         mouth.finish()
@@ -215,6 +364,7 @@ final class BargeInTests: XCTestCase {
         talk(0.1, for: 0.5)
         XCTAssertNil(talk(0.9, for: 0.15), "a cough")
         XCTAssertNil(talk(0.1, for: 1))
+        XCTAssertEqual(probe.starts, 0)
         XCTAssertEqual(call.phase, .speaking)
         XCTAssertEqual(mouth.stops, 0)
     }
@@ -227,26 +377,31 @@ final class BargeInTests: XCTestCase {
         XCTAssertEqual(preroll, 0)
         // Turned back on (the call already has echo cancellation): it works.
         enabled = true
-        XCTAssertNotNil(talk(0.9, for: 1))
+        XCTAssertNotNil(says("wait stop"))
     }
 
     func testMutedNothingCuts() async {
         await speaking()
+        probing()
+        probe.hears("wait stop")
         call.muted = true
         XCTAssertNil(talk(0.9, for: 2))
         XCTAssertEqual(mouth.stops, 0)
+        XCTAssertEqual(probe.stops.first, false, "muted ends the probe")
     }
 
     func testNotThroughTheEchoCancellerNothingCuts() async {
         ready = false // the synthesizer speaks the reply itself
         await speaking()
+        probe.hears("wait stop")
         XCTAssertNil(talk(0.9, for: 2))
+        XCTAssertEqual(probe.starts, 0)
         XCTAssertEqual(call.phase, .speaking)
     }
 
     func testAReplyArrivingWhileHeTalksWaitsForHisTurn() async {
         await speaking()
-        XCTAssertNotNil(talk(0.9, for: 1))
+        XCTAssertNotNil(says("go on"))
         await until("listening") { [self] in ear.parkedNow }
         // Nothing recognised yet, and a reply comes: it must not take the turn.
         line.push(.reply(task: "r3", text: "A worker finished."))
@@ -260,8 +415,10 @@ final class BargeInTests: XCTestCase {
     func testOnlyWhileSpeaking() async {
         call.start()
         await until("listening") { [self] in ear.parkedNow }
+        probe.hears("wait stop")
         XCTAssertNil(talk(0.9, for: 2), "his ordinary turn is not a barge-in")
         XCTAssertEqual(preroll, 0)
+        XCTAssertEqual(probe.starts, 0)
         call.bargeIn()
         XCTAssertEqual(call.phase, .listening)
         XCTAssertEqual(mouth.stops, 0)
@@ -303,6 +460,32 @@ final class GatePrerollTests: XCTestCase {
         gate.open(nil)
         gate.append(buffer(seconds: 0.05))
         XCTAssertEqual(gate.prerollHeld, 0.05, accuracy: 0.001)
+    }
+
+    func testAProbeKeepsWhatItHeardForTheTurn() {
+        let gate = Gate()
+        gate.keepPreroll(true)
+        for _ in 0..<40 { gate.append(buffer(seconds: 0.05)) }
+        gate.openProbe(SFSpeechAudioBufferRecognitionRequest())
+        for _ in 0..<30 { gate.append(buffer(seconds: 0.05)) } // 1.5 s of probe
+        XCTAssertEqual(gate.prerollHeld, Gate.prerollSeconds + 1.5, accuracy: 0.051, "not trimmed while it listens")
+
+        gate.closeProbe(handOver: true) // it cut the reply
+        gate.append(buffer(seconds: 0.05)) // before the turn's request opens
+        XCTAssertEqual(gate.prerollHeld, Gate.prerollSeconds + 1.55, accuracy: 0.051, "kept for the turn")
+        gate.open(SFSpeechAudioBufferRecognitionRequest())
+        XCTAssertEqual(gate.prerollHeld, 0, "handed to the turn's request")
+    }
+
+    func testAProbeThatHeardNothingGoesBackToThePreroll() {
+        let gate = Gate()
+        gate.keepPreroll(true)
+        gate.openProbe(SFSpeechAudioBufferRecognitionRequest())
+        for _ in 0..<40 { gate.append(buffer(seconds: 0.05)) }
+        XCTAssertEqual(gate.prerollHeld, 2.0, accuracy: 0.051)
+        gate.closeProbe(handOver: false)
+        gate.append(buffer(seconds: 0.05))
+        XCTAssertEqual(gate.prerollHeld, Gate.prerollSeconds, accuracy: 0.051)
     }
 
     func testCopiesTheSamples() throws {

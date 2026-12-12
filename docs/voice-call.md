@@ -58,6 +58,18 @@ Luiz, on a call: "I cannot interrupt in the middle of the phrase … I want
 to be able to, during the response, say something and then just continue
 the conversation." So while a reply is read, his voice cuts it.
 
+**Decision: only recognised words cut a reply, never loudness alone.**
+Luiz, later: "it's getting some type of noise from the microphone, and it
+is stopping the answer midway through … If no word is clearly identified,
+any noise should not cancel the answer." The first version cut on the
+microphone's level alone, so a TV, a cough held long enough or leftover
+echo cut the reply. Now the level only starts a short speech-recognition
+probe; the reply plays on, at its normal volume, while the probe listens,
+and it is cut only if the probe hears real words that aren't the reply's
+own (Detection, below). The price is reaction time: the cut comes when
+the recognizer's first words arrive, typically half a second to a second
+after he starts, instead of 200 ms.
+
 How it was before. Replies are spoken on the phone (`AVSpeechSynthesizer`
 renders them, the call's engine plays them; the server sends text, not
 audio). The microphone's tap was always on and always measured, but the
@@ -79,9 +91,11 @@ If the engine refuses voice processing, the call runs without barge-in,
 as before. A reply the synthesizer has to speak itself (it rendered
 nothing) isn't cancelled, so it can't be interrupted by voice.
 
-**Detection.** A detector watches the microphone's level (`AudioLevel`,
+**Detection.** Two stages: a level trigger, then a recognition probe.
+
+The trigger. A detector watches the microphone's level (`AudioLevel`,
 -55 dB → 0 … -15 dB → 1, per buffer, unsmoothed) every 25 ms while the
-phone speaks, and fires when:
+phone speaks, and starts a probe when:
 
 - the level is at or above **0.5** (≈ -35 dB RMS after echo cancellation:
   speech at arm's length; the cancelled echo and a quiet room sit well
@@ -92,7 +106,31 @@ phone speaks, and fires when:
 - and at least **300 ms** after the phone started this reply (the echo
   canceller adapts to the new sound in its first moments).
 
-Muted, asking for an approval, or between replies it doesn't listen.
+The probe. A recognition request with the call's own setup (`MicEar`'s
+recognizer and language, on-device when it can be, partial results). The
+gate feeds it the pre-roll (the last **0.7 s**, so the start of his words
+is in) and then the live microphone. The reply is not ducked: noise that
+turns out not to be words changes nothing he hears. The probe cuts the
+reply as soon as its partial result clearly holds words:
+
+- at least **2 words**, or **one word of 4 letters or more**,
+- not counting filler ("uh", "um", "hmm", "mhm", "ahn", "é" …, with
+  repeated letters collapsed, so "hmmm" is "hm"),
+- not counting words of the reply being spoken (`lastReply`): those are
+  the phone's own voice leaking past the echo canceller. The whole
+  reply's words are used, since the phone doesn't know which word it is
+  at. So "wait, stop" over a reply that says "stop" still cuts (on
+  "wait"), and so does "no, no",
+- not counting a word whose confidence is given and under **0.3** (Speech
+  gives confidence only in final results, so in practice rarely).
+
+If nothing qualifies within **1.5 s** of the probe's start, or the level
+stays under the threshold for **0.8 s**, the probe is cancelled quietly
+and the trigger listens again straight away (no new settle). A probe that
+can't get a recognizer hears nothing, so nothing is cut.
+
+Muted, asking for an approval, or between replies it doesn't listen (a
+probe running then is cancelled).
 
 **What a barge-in does.**
 
@@ -101,18 +139,23 @@ Muted, asking for an approval, or between replies it doesn't listen.
 2. The phase goes straight from speaking to listening: no "your turn"
    tone (he is already talking) and no 250 ms echo wait.
 3. A new recognition request opens at once, and the gate first hands it
-   the last **0.7 s** of microphone audio it kept (the pre-roll), so the
-   words he said before the detector fired (≥ 200 ms of them) are
-   recognised too. The pre-roll is kept only while no request is open and
-   barge-in is on.
+   everything the probe heard: the pre-roll from before the trigger and
+   all the probe's live audio (while a probe listens, and until the turn's
+   request opens, the gate keeps up to **3 s** instead of trimming to
+   0.7 s). So his turn's transcript starts with the words that cut the
+   reply ("wait, …"). The pre-roll is kept only while no request is open
+   and barge-in is on.
 4. Until that turn ends, a reply that arrives doesn't take the turn back
    (normally a reply takes a microphone that has heard nothing yet; here
    the first words may not be recognised yet). It is queued and read after
    his turn is sent.
 5. His turn ends and is sent like any other; the conversation goes on.
 
-A false trigger (a loud cough over 200 ms) costs the rest of that reply;
-the call then simply listens.
+A false trigger now costs nothing: a loud noise only starts a probe, and
+a probe that hears no words is dropped. What can still cut by mistake is
+the recognizer turning noise or a mangled echo into a real-looking word
+of four letters (a TV saying full sentences, for one); then the call
+simply listens, as for any turn.
 
 **The server.** Nothing is sent about the cut. The reply is spoken on the
 phone, so stopping playback stops the whole of it; the server's
@@ -140,10 +183,12 @@ conversation (echo cancellation is set up when the call's audio starts,
 and without it the phone would interrupt itself). Off also gives back the
 old audio path (no voice processing) from the next conversation.
 
-**Code.** `BargeIn.swift`: `BargeInDetector` (the thresholds, a pure
-value fed levels and times), `BargeIn` (watches the call's phase, feeds
-the detector, fires `CallController.bargeIn()`), and the setting.
-`CallAudio`: voice processing and the pre-roll in the gate.
+**Code.** `BargeIn.swift`: `BargeInDetector` (the level trigger, a pure
+value fed levels and times), `BargeInWords` (the word rule, pure),
+`BargeInProbe`/`MicProbe` (the probe), `BargeIn` (watches the call's
+phase, runs the trigger and the probe, fires `CallController.bargeIn()`),
+and the setting. `CallAudio`: voice processing, the pre-roll and the
+probe's slot in the gate, `MicEar.recognizer` (shared with the probe).
 `CallController.bargeIn()`: the cut and the turn. `VoiceMode` only
 creates and stops the watcher.
 
@@ -232,8 +277,9 @@ What the app does:
 - `BargeIn.swift`: talking over a reply (see Barge-in).
 - `ios/Tests/CallTests.swift`: the controller with fakes (`make ios-test`),
   goodbye included (`GoodbyeCallTests`).
-- `ios/Tests/BargeInTests.swift`: the detector and the barge-in turn, with
-  made-up levels and a fake clock.
+- `ios/Tests/BargeInTests.swift`: the detector, the word rule and the
+  barge-in turn, with made-up levels, a fake probe's words and a fake
+  clock.
 
 ## Testing
 
@@ -241,10 +287,12 @@ What the app does:
   microphone; a reply waiting while Luiz talks; no double reading; a turn
   with no reply; a busy main session keeping the mic closed; approving by
   voice; only exact words approving; "end call"; silence until the idle
-  limit; a failed send. Barge-in: speech over the threshold for 200 ms
-  cuts the reply and the queue and opens the microphone with no tone;
-  shorter bursts, quiet levels, the first 300 ms of a reply, a muted call
-  and the setting off don't; a reply arriving mid-barge-in waits.
+  limit; a failed send. Barge-in: loudness alone, filler and the reply's
+  own words never cut; two real words do, and cut the queue and open the
+  microphone with no tone, handing the probe's audio to the turn; a probe
+  times out or ends on quiet and re-arms; shorter bursts, quiet levels,
+  the first 300 ms of a reply, a muted call and the setting off don't
+  start one; a reply arriving mid-barge-in waits.
 - Echo cancellation can only be checked on the iPhone:
   `docs/manual-checklist/composer.md`, "Barge-in".
 - `SB_OPEN=<main> SB_CALL=1 SB_CALL_SAY="first|second|End call."`: a real

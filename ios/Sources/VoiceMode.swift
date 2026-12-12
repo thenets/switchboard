@@ -68,7 +68,7 @@ final class VoiceMode {
         }
         self.audio = audio
         self.call = call
-        bargeIn = BargeIn.watch(call, audio: audio)
+        bargeIn = BargeIn.watch(call, audio: audio, language: language)
         measuresInput = audio.usesMicrophone || !files.isEmpty
         startedAt = Date()
         UIApplication.shared.isIdleTimerDisabled = true

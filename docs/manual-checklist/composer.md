@@ -60,9 +60,11 @@ what the video didn't show).
 Only the iPhone can show this: the Simulator has no echo canceller or
 working recognition. Spec: `docs/voice-call.md`, "Barge-in". Run each with
 the phone's speaker first, then with AirPods. If one goes wrong, the Xcode
-console (or Console.app, filter `switchboard`) shows `call: barge-in`
-when it fires and `no echo cancellation, so no barge-in` when the audio
-refused it.
+console (or Console.app, filter `switchboard`) shows `call: barge-in
+("…")` with the words when it cuts, `call: not a barge-in ("…")` when a
+probe heard only filler or echo, and `no echo cancellation, so no
+barge-in` when the audio refused it. Only recognised words cut a reply,
+never noise.
 
 - [ ] **The setting.** In a conversation, long-press the mic disc: a menu
       with "Interrupt by talking", on. A plain tap still mutes.
@@ -72,19 +74,25 @@ refused it.
       follows it.
 - [ ] **It doesn't cut itself.** Let a long reply play to the end on the
       speaker at full volume, phone on the table, without talking: it is
-      never cut, and the "your turn" tone plays after it.
-- [ ] **Talk over it.** A few words into a long reply, say a sentence at a
-      normal voice ("wait, use the other branch"). Within about a quarter
-      second the reply stops; no tone plays; the orb goes from the bright
+      never cut, and the "your turn" tone plays after it. Again with the
+      phone propped facing a wall a hand away (the strongest echo): the
+      phone's own voice never cuts it.
+- [ ] **Talk over it.** A few words into a long reply, say "wait, stop"
+      at a normal voice. The reply keeps playing at its normal volume for
+      a moment, then stops (within about a second); no tone plays. Again
+      with a sentence ("wait, use the other branch"): the orb goes from the bright
       wave to the dim pills that follow your voice, fading to dim over
       ≈1.5 s; your words appear in the field, **including the first
       ones** ("wait"), and are sent when you pause.
 - [ ] **The conversation goes on.** The main session answers the new turn
       and the answer is read as usual; the rest of the cut reply is not
       read.
-- [ ] **Quiet noise doesn't cut it.** During a reply: a single cough, a
-      tap on the table, a short "mm": the reply carries on. (A long loud
-      noise may cut it; that is the trade-off the setting is for.)
+- [ ] **Noise never cuts it.** During one long reply, each of these, and
+      the reply plays to the end: rub or tap the phone and the table near
+      the microphone for a few seconds; cough (once, then several times);
+      "mm", "uh", "hmm"; the TV (or a video on another device) talking at
+      normal volume a couple of metres away. Nothing about the reply
+      changes, not even its volume.
 - [ ] **Muted.** Mute, then talk over a reply: it carries on.
 - [ ] **Off.** Long-press the mic disc and turn "Interrupt by talking"
       off: talking over the next reply doesn't cut it. End the
