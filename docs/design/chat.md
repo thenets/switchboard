@@ -826,6 +826,83 @@ polish (<1 pt, a small tint, estimated values).
     the design slides it ≈ 40 pt down and fades it over ≈ 120 ms
     (`.transition(.offset(y: 40).combined(with: .opacity))`), §6.6.
 
+### 7.5 Decided for Switchboard (not in either video)
+
+Decided by the chat agent in Phase B, on Luiz's "implement the way you think
+it's better". Each is built from existing tokens.
+
+1. **Stop and run time on the working card** (requirements C4). The video's
+   working card has no Stop, but a session that works on its own needs one,
+   and the old channel page had "Stop" with an elapsed timer.
+   - The working card's two-line chip reads "<> <title>" over
+     "Working · 4:12": the run time is a live timer (`motion.instant`, digits
+     `monospacedDigit`) from the session's `active_at`, which the server sets
+     when the session's status changes to busy. Same `caption2` /
+     `textSecondary` as "Working".
+   - A **■ stop disc** sits at the chip's trailing end: 22 pt (the chip's
+     height, so the chip keeps its shape), fill #464342 (the ‹ › discs'
+     fill), a white `stop.fill` glyph at 8 pt, a 36 pt hit area. It is the
+     composer's ■ (session-native.md §3.11) brought to the card.
+   - Tapping ■ asks first (a system confirmation dialog: "Stop <title>?",
+     destructive "Stop", Cancel), because the card is small and a stray tap
+     would kill work. A channel's worker stops with the channel's Stop
+     (`POST /channels/{id}/stop`: the session is killed, the running task
+     fails "stopped by Luiz", the queue goes on). One of the main session's
+     own workers is interrupted (`POST /sessions/{id}/interrupt`: its turn
+     ends, the session stays). The card then turns idle on the next poll.
+   - The enlarged modal (§3.14) of a working card shows "Working · 4:12"
+     under the title instead of "Answer", and a **Stop** capsule next to
+     Close (the same 76 × 36 capsule, #434343, `subhead` medium, the label in
+     `destructive`).
+   - The orange needs-you card has no ■: it waits on Luiz, nothing runs.
+2. **Merge from the channel pill** (requirements C11). The channel's pill in
+   the top bar opens a system `Menu` (glass, the system's own motion). Its
+   item is "Merge into <folder>" (`arrow.triangle.merge`); "Stop" joins it
+   while the channel is busy. Merge asks first (confirmation dialog: "Merge
+   #<name> into <folder>?" with the server's rule underneath: "Its branch is
+   merged into the folder's current branch. Nothing is pushed.") and then
+   shows the server's answer (`POST /channels/{id}/merge`'s `result`, or its
+   error) in an alert. A channel that works in its folder directly has no
+   branch to merge: the item is not shown (`branch` empty). The component is
+   `ChannelPillMenu` in `ChatScreen.swift`; the top bar wraps its pill in it.
+3. **Permission-card summaries** (functional plan #12). A waiting session's
+   card shows a short summary, not the raw screen: the agent's lines just
+   above the prompt, at most **200 characters**, as prose in the card
+   (`body`). Taken from `prompt_text` (the screen's last lines): the lines
+   above the prompt's rule (`────`), without the agent's glyphs (⏺ ⎿ │ ┃),
+   without his own input lines (❯ …), without the answer list ("1. Yes") and
+   key hints ("esc to cancel"). The newest lines are kept; an older cut-off
+   line starts with "…". When nothing is left, the question line itself
+   ("Do you want to proceed?") is the summary. Used on the main chat's ask
+   rows, a channel's needs card when the task has no reply yet, and the
+   floating card's preview of a waiting session.
+4. **Session links.** A link is a session link when its URL is
+   `switchboard://session/<id>` or its text is a live session's title. It
+   gets the ◯ icon (§3.3) and opens that session. Its trailing dot is
+   `accentDot` while the session waits on Luiz and `running` while it works;
+   no dot otherwise (open question 8: the dot does not pulse, the card does).
+5. **The card's vertical place after a drag.** The card rests under each
+   screen's header (152 main chat, 122 channel); a drag keeps its vertical
+   distance from that anchor, so the card still glides with push and pop
+   (`motion.float`). A drag still snaps it to the nearer side or tucks it.
+6. **Bubble colour of the main chat** is `bubbleUserMain` (#4C1F12, as
+   measured); a channel's is `bubbleUser(for:)` its colour (sidebar look,
+   Customize sheet).
+7. **The card preview's transcript.** Until the native item stream exists,
+   the preview is the session's tasks as prose at `micro`: each task's text
+   in a small right-aligned `bubbleUser` bubble and its reply as text, then a
+   waiting session's summary (item 3), anchored to the bottom. With no task
+   text yet it falls back to the terminal's last lines.
+8. **The strip when nobody waits.** The strip counts the sessions that need
+   Luiz and pulses orange (§3.13). When the deck holds only working
+   sessions, the tucked face is the dark card's (`bg`, `chipStroke` rim, no
+   pulse) and its number counts the sessions in the deck.
+9. **Tap opens the session page**, not the terminal: the card is a
+   `matchedTransitionSource` when the app shell provides the `floatZoom`
+   namespace, so the page can zoom out of it (`motion.zoom`). The terminal
+   stays reachable from the session page and from the modal's … menu
+   ("Open session").
+
 ---
 
 ## 8. Open questions
