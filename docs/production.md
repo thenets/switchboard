@@ -11,6 +11,9 @@ Pending:
      stop. Built (below).
    - State durability and schema. Built ("Step 1: State durability and
      schema", below).
+   - 2b. `switchboard backup` and `switchboard restore`, and the
+     pre-update snapshot for the updater. Built ("Step 2: backup and
+     restore", below).
 2. **Releases** through dist.thenets.org: signed tarballs, with Build =
    `git rev-list --count HEAD` (`internal/version.Build`). Not built.
 3. **A self-updater**: runs the new binary's selftest, swaps a `current`
@@ -246,3 +249,146 @@ snapshot and better.
 
 The server makes the state directory mode 0700 at start when it is looser,
 and says so on stderr. State files are written 0600.
+
+## Step 2: backup and restore
+
+`switchboard backup` and `switchboard restore` (`internal/backup`,
+`cmd/switchboard/backup.go`). The `.prev` copies of step 1 survive a bad
+write; a backup survives a lost disk, a bad update or a mistake.
+
+### What a backup holds
+
+| In the archive | From | Default |
+|---|---|---|
+| `state/registry.json`, `state/auth.json`, `state/machines.json` | the state directory | yes |
+| `state/tls-key.pem` (the key every client pins) | the state directory | yes |
+| `state/machines/known_hosts` (every regular file in `machines/`; the `cm/` sockets are not files) | the state directory | yes |
+| `config/agents/...` (agent key files) | `~/.config/switchboard/agents` | yes |
+| `config/client.json`, `config/anthropic-api-key`, the rest of the config folder | `~/.config/switchboard` | only with `--include-secrets` |
+| `clones/<channel>/...` (each channel's clone, `.git` and uncommitted work included, a plain tar) | `~/projects/.switchboard-channels` | only with `--include-clones` |
+| `manifest.json`, the last entry | | always |
+
+Never in a backup: `events.jsonl`, `sessions/` (terminal logs, item
+journals, outboxes), `diag/`, the `.prev`, `.corrupt-*` and `.schema-*`
+copies, and `backups/`. Losing them loses history, not the server.
+
+`auth.json` (the server secret and the device token hashes) and
+`tls-key.pem` are in every backup: without them every device must pair
+again. So every archive is a secret: it is written mode 0600 into a 0700
+folder. Without `--include-secrets` the output names each config file
+it left out and why (by name only: secrets are never read or printed,
+only streamed into the archive when asked for). Without
+`--include-clones` it names the clones folder, how many clones and their
+size. On this Mac the clones are 2 folders, about 380 MiB; their pushed
+`sb/*` branches also live in the source repos, so they are optional.
+
+The manifest holds the format (1), the binary's version, build and
+commit, the creation time, each state file's schema and the schemas the
+binary reads, `include_secrets`, `include_clones`, the left-out list, and
+every file's path, type, size, mode and sha256.
+
+### Consistency, with the server running
+
+Every state file is replaced by a rename (`fsutil.WriteStateFile`), so a
+read sees one whole version of a file, never a torn one. `backup` reads
+the three JSON files and `tls-key.pem`, reads them again, and retries
+(up to 10 times, 50 ms apart) while any changed in between, so the set is
+one the server had on disk at one moment (`"consistent": true` in the
+manifest). It takes no lock and sends the server nothing, so it never
+blocks it. A JSON file that does not parse is archived from its `.prev`,
+read only, with a note: recovering it is the server's job.
+
+The registry on disk is the server's last save, which follows every
+change.
+
+### Retention
+
+By default the archive is
+`~/.local/share/switchboard/backups/switchboard-backup-<UTC time>.tar.gz`
+(`$XDG_DATA_HOME` moves it), and that folder keeps the newest 10
+(`--keep N`). Retention only ever removes files named
+`switchboard-backup-*.tar.gz` there. `--out FILE` writes elsewhere, with
+no retention; an existing file is never overwritten.
+
+### Restore
+
+`switchboard restore FILE [--dry-run] [--force]`:
+
+1. Refuses while the server runs: anything answering on
+   `https://127.0.0.1:7317/health`, or listening there at all (`--addr`
+   for another port). Stop it first: as a service, `launchctl bootout
+   gui/$(id -u)/org.thenets.switchboard`; otherwise Ctrl-C or `kill
+   -TERM` its `switchboard serve`. `--dry-run` is allowed while it runs,
+   with a warning.
+2. Unpacks into a staging folder and checks every file against the
+   manifest: the same set, sizes and sha256s. A truncated, edited,
+   incomplete or padded archive, or one with an unsafe path, is refused
+   as corrupt, and nothing on disk changes.
+3. Reads each state file's schema from the file itself: newer than this
+   binary's is refused unless `--force` (and then `serve` needs
+   `--force-schema`, as for any newer file).
+4. Plans: each file is `create`, `replace` or `same`; a file of a kind
+   the backup keeps that the backup does not hold (a new agent file, a
+   newer `machines/` file; the config folder's other files only when the
+   backup has secrets) is `remove`; a channel clone that exists is `skip`
+   (never touched: move it away to restore the backup's). `--dry-run`
+   prints this and stops.
+5. Moves every replaced or removed file to
+   `<state>/restore-backup-<UTC time>/` (mode 0700), with a replaced state
+   file's `.prev`, which belongs to the old state and must never be
+   recovered over the restored one.
+6. Writes the backup's files: the JSON state files with
+   `fsutil.WriteStateFile`, the rest with `fsutil.WriteFileAtomic` (0600;
+   agent files keep their mode); clones are renamed into place.
+
+Logs, events and sessions' folders are left as they are.
+
+### For the self-updater (step 7)
+
+`backup.Snapshot(stateDir, version)` copies `registry.json`, `auth.json`,
+`machines.json` and their `.prev` to `<state>/backups/pre-<version>/`
+(0700, files 0600), with `snapshot.json` (version, time, each file's
+schema; a file absent there was absent). `version` is the build being
+replaced; a second snapshot for it replaces the first.
+`backup.RestoreSnapshot(stateDir, snapDir)`, with the server stopped,
+puts each file and its `.prev` back, and moves a file the newer build
+created as `<name>.rolledback-<time>`. When to use it is in "For the
+self-updater" under step 1: only when the schema moved.
+
+### Tests
+
+`internal/backup/backup_test.go`, on scratch folders only:
+`TestRoundTrip` (secrets and clones: backup, change, delete and add
+files, restore, the trees are equal; the replaced files and the old
+`.prev` are aside; modes kept; a second run changes nothing),
+`TestDefaultContents` (secrets, logs, events, diag, journals, clones,
+sockets and `.prev` left out and named, no secret value printed),
+`TestIncludeSecrets`, `TestCorruptRefused` (7 cases: truncated, not gzip,
+a changed file, a missing file, no manifest, an extra file, a path
+escape; the state is untouched), `TestNewerSchemaRefusedUnlessForced`,
+`TestRefusesWhileServerRuns` (a fake TLS health endpoint; a dry run
+warns), `TestServerAnswersPlainListener`, `TestDryRunChangesNothing`,
+`TestRetention` (12 backups keep the newest 10, a foreign file stays,
+`--out` prunes nothing and never overwrites), `TestModes` (archive 0600,
+folder 0700, restored state 0600, aside 0700, no staging left),
+`TestCorruptStateFileUsesPrev`, `TestSnapshotAndRestore`.
+
+### The first backup on this Mac
+
+The server can stay up for all of it:
+
+```sh
+cd ~/projects/switchboard
+make build
+bin/switchboard backup
+ls -l ~/.local/share/switchboard/backups/
+bin/switchboard restore "$(ls -t ~/.local/share/switchboard/backups/switchboard-backup-*.tar.gz | head -1)" --dry-run
+```
+
+`backup` with no flags keeps the state and the agents. Add
+`--include-secrets` for a copy that also restores the CLI's `client.json`
+and the API key (keep that file somewhere safe, it is a credential), and
+`--include-clones` for the channels' unmerged work. The restore dry run
+reads the archive back, checks every sum and lists what a restore would
+change (here: nothing); with the server running it says so, and the real
+restore waits for the server to stop.

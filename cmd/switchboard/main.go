@@ -153,6 +153,16 @@ Remote machines (docs/machines.md):
   machines rm NAME [--stop-sessions --uninstall [--delete-logs]]
   start AGENT --machine NAME --dir DIR     a session there (DIR is on the machine)
 
+Backups (docs/production.md "Step 2: backup and restore"):
+  backup [--out FILE] [--include-clones] [--include-secrets]
+                                           a tar.gz of the state that cannot be
+                                           rebuilt (default: a new file in
+                                           ~/.local/share/switchboard/backups,
+                                           which keeps the last 10)
+  restore FILE [--dry-run] [--force]       put a backup back, with the server
+                                           stopped; the replaced files go to
+                                           <state>/restore-backup-<time>/
+
 Agent side:
   speak TEXT...                            reply to the current message
                                            (uses $SWITCHBOARD_SESSION)
@@ -239,6 +249,10 @@ func main() {
 		err = cmdSchedule(args)
 	case "machines", "machine":
 		err = cmdMachines(args)
+	case "backup":
+		err = cmdBackup(args)
+	case "restore":
+		err = cmdRestore(args)
 	case "version", "--version":
 		err = cmdVersion(args)
 	case "health":
