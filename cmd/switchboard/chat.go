@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"os"
 	"os/signal"
+	"strconv"
 	"strings"
 	"time"
 
@@ -33,8 +34,15 @@ func cmdSettings(args []string) error {
 		case len(args) == 2 && args[0] == "voice-cleanup" && (args[1] == "on" || args[1] == "off"):
 			on := args[1] == "on"
 			in.VoiceCleanup = &on
+		case len(args) == 2 && retentionSetting(&in, args[0]) != nil:
+			n, err := strconv.Atoi(args[1])
+			if err != nil {
+				return fmt.Errorf("%s takes a number", args[0])
+			}
+			*retentionSetting(&in, args[0]) = &n
 		default:
-			return errors.New("usage: switchboard settings [main-starts-workers ask|free | session-policy auto|continue|new | voice-cleanup on|off]")
+			return errors.New("usage: switchboard settings [main-starts-workers ask|free | session-policy auto|continue|new | voice-cleanup on|off |\n" +
+				"  retention-days N (0 keeps everything) | terminal-log-mb N | events-mb N | tasks-archive-mb N]")
 		}
 		if err := c.Do("PUT", "/settings", in, &st); err != nil {
 			return err
@@ -52,6 +60,30 @@ func cmdSettings(args []string) error {
 			cleanup = "off: what you say goes as heard"
 		}
 		fmt.Printf("voice-cleanup %s\n", cleanup)
+	}
+	if st.RetentionDays != nil && st.TerminalLogMB != nil && st.EventsMB != nil && st.TasksArchiveMB != nil {
+		keep := fmt.Sprintf("ended sessions are removed %d days after they end, their tasks archived", *st.RetentionDays)
+		if *st.RetentionDays == 0 {
+			keep = "ended sessions are kept for good"
+		}
+		fmt.Printf("retention-days %d: %s\n", *st.RetentionDays, keep)
+		fmt.Printf("terminal-log-mb %d, events-mb %d, tasks-archive-mb %d: the logs' rotation caps\n",
+			*st.TerminalLogMB, *st.EventsMB, *st.TasksArchiveMB)
+	}
+	return nil
+}
+
+// retentionSetting is the field a retention setting's name sets, or nil.
+func retentionSetting(in *server.Settings, name string) **int {
+	switch name {
+	case "retention-days":
+		return &in.RetentionDays
+	case "terminal-log-mb":
+		return &in.TerminalLogMB
+	case "events-mb":
+		return &in.EventsMB
+	case "tasks-archive-mb":
+		return &in.TasksArchiveMB
 	}
 	return nil
 }

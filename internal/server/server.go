@@ -164,6 +164,8 @@ type Server struct {
 	diag *diag.Store
 	// life: version, health and the graceful stop (lifecycle.go).
 	life lifecycle
+	// nextPrune: when the watcher loop prunes next (retention.go), under mu.
+	nextPrune time.Time
 }
 
 // New loads the registry and reconciles it with the terminals that are
@@ -244,6 +246,7 @@ func New(cfg Config) (*Server, error) {
 		}
 	}
 	s.truncateMachineLogsLocked()
+	s.repipeLocked()
 	for _, ch := range reg.Channels { // the status as it stands is no news
 		st, sum := s.channelStatusLocked(ch)
 		s.chanStatus[ch.ID] = st + "\x00" + sum
@@ -274,6 +277,13 @@ type Settings struct {
 	// StructuredSessions: new sessions of agents with a [structured] key
 	// file table run structured (structured.go). On unless set false.
 	StructuredSessions *bool `json:"structured_sessions,omitempty"`
+	// Retention (retention.go, docs/production.md step 3): ended sessions
+	// are removed RetentionDays after they ended (0 keeps them); the caps
+	// are in MB. Always set in what Settings returns.
+	RetentionDays  *int `json:"retention_days,omitempty"`
+	TerminalLogMB  *int `json:"terminal_log_mb,omitempty"`
+	EventsMB       *int `json:"events_mb,omitempty"`
+	TasksArchiveMB *int `json:"tasks_archive_mb,omitempty"`
 }
 
 // Settings returns the current settings.
@@ -295,6 +305,7 @@ func (s *Server) settingsLocked() Settings {
 	st.VoiceCleanup = &on
 	structured := st.StructuredSessions == nil || *st.StructuredSessions
 	st.StructuredSessions = &structured
+	st.fillRetention()
 	return st
 }
 
@@ -324,12 +335,15 @@ func (s *Server) SetSettings(in Settings) (Settings, error) {
 		on := *in.StructuredSessions
 		st.StructuredSessions = &on
 	}
+	if err := st.setRetention(in); err != nil {
+		return Settings{}, err
+	}
 	s.reg.Settings = st
 	cleanup := "on"
 	if !*st.VoiceCleanup {
 		cleanup = "off"
 	}
-	s.emit(Event{Type: "settings", Text: "main_starts_workers=" + st.MainStartsWorkers + " session_policy=" + st.SessionPolicy + " voice_cleanup=" + cleanup})
+	s.emit(Event{Type: "settings", Text: "main_starts_workers=" + st.MainStartsWorkers + " session_policy=" + st.SessionPolicy + " voice_cleanup=" + cleanup + st.retentionText()})
 	s.saveLocked()
 	return st, nil
 }
@@ -549,7 +563,7 @@ func (s *Server) launch(sess *Session, def *agent.Def) error {
 		argv = s.cfg.Sandbox.Command(spec)
 		env = map[string]string{}
 	}
-	if err := s.cfg.Host.Start(sess.Terminal, cwd, env, argv, sess.Log); err != nil {
+	if err := s.startTerminal(sess, cwd, env, argv); err != nil {
 		if sess.MainDevice != "" && s.cfg.Auth != nil {
 			_ = s.cfg.Auth.Revoke(sess.MainDevice)
 		}
@@ -1067,6 +1081,7 @@ type dispatch struct {
 // finishes or delivers tasks.
 func (s *Server) Tick() {
 	s.expireSizes()
+	s.maybePrune(time.Now())
 	s.mu.Lock()
 	now := time.Now()
 	before := s.reg.Seq
@@ -1382,10 +1397,7 @@ func (s *Server) emit(e Event) {
 	}
 	s.reg.Seq++
 	e.Seq, e.Time = s.reg.Seq, time.Now()
-	if f, err := os.OpenFile(s.cfg.eventsPath(), os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600); err == nil {
-		_ = json.NewEncoder(f).Encode(e)
-		_ = f.Close()
-	}
+	s.writeEventLocked(e) // events.jsonl, rotated at its cap (retention.go)
 	for ch := range s.subs {
 		select {
 		case ch <- e:

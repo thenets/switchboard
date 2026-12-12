@@ -292,6 +292,40 @@ func (s *Server) Handler() http.Handler {
 		}
 		reply(w, ts, err)
 	})
+	// Tasks the retention pruning moved out of the registry (retention.go):
+	// newest first, a page at a time (?before=<RFC 3339>&limit=N).
+	handle("GET /tasks/archive", read, func(w http.ResponseWriter, r *http.Request) {
+		q := r.URL.Query()
+		aq := ArchiveQuery{Session: q.Get("session"), Channel: q.Get("channel")}
+		if q.Has("channel") && aq.Channel == "" {
+			aq.Channel = "all"
+		}
+		if callerOf(r).Role != auth.Owner {
+			if q.Has("channel") {
+				fail(w, http.StatusForbidden, errForbidden)
+				return
+			}
+			aq.NoChan = true
+		}
+		if v := q.Get("before"); v != "" {
+			t, err := time.Parse(time.RFC3339Nano, v)
+			if err != nil {
+				fail(w, http.StatusBadRequest, fmt.Errorf("before: %v", err))
+				return
+			}
+			aq.Before = t
+		}
+		if v := q.Get("limit"); v != "" {
+			n, err := strconv.Atoi(v)
+			if err != nil || n < 1 {
+				fail(w, http.StatusBadRequest, errors.New("limit must be a positive number"))
+				return
+			}
+			aq.Limit = n
+		}
+		ts, err := s.ArchivedTasks(aq)
+		reply(w, ts, err)
+	})
 	handle("GET /tasks/{id}", read, func(w http.ResponseWriter, r *http.Request) {
 		t, err := s.Task(r.PathValue("id"))
 		if err == nil && t.Channel != "" && callerOf(r).Role != auth.Owner {
@@ -742,6 +776,33 @@ func (s *Server) serveEvents(w http.ResponseWriter, r *http.Request) {
 		fl.Flush()
 		return last
 	}
+	// ?after=<seq>: the stored events after it first (from the rotated
+	// files too), then live ones, none twice (retention.go).
+	var last int64
+	if q := r.URL.Query(); q.Has("after") {
+		after, err := strconv.ParseInt(q.Get("after"), 10, 64)
+		if err != nil || after < 0 {
+			fmt.Fprint(w, ": bad after\n\n")
+			fl.Flush()
+			return
+		}
+		first := true
+		var gap bool
+		last, gap = s.replayEvents(after, func(e Event) bool {
+			if first && after > 0 && e.Seq > after+1 {
+				fmt.Fprint(w, ": gap\n\n") // the ones between were rotated away
+			}
+			first = false
+			if e.Type != EventRestarting { // a past restart, not this one
+				send(e)
+			}
+			return r.Context().Err() == nil
+		})
+		if gap && first {
+			fmt.Fprint(w, ": gap\n\n")
+			fl.Flush()
+		}
+	}
 	for {
 		select {
 		case <-r.Context().Done():
@@ -750,6 +811,9 @@ func (s *Server) serveEvents(w http.ResponseWriter, r *http.Request) {
 			fmt.Fprint(w, ": ping\n\n")
 			fl.Flush()
 		case e := <-ch:
+			if e.Seq <= last && e.Type != EventRestarting {
+				continue // replayed already
+			}
 			if send(e) {
 				return
 			}

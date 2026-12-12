@@ -55,6 +55,8 @@ Server:
                                            and protocol numbers
   health [--json]                          ask the server how it is (GET /health);
                                            exit 0 if well, 1 if not
+  prune --dry-run [--state DIR] [--days N] what the server's hourly pruning would
+                                           remove (it reads the state, never writes)
 
 Clients:
   pair [--name NAME] [--role owner|main] [--url URL]
@@ -257,6 +259,10 @@ func main() {
 		err = cmdVersion(args)
 	case "health":
 		err = cmdHealth(args)
+	case "prune":
+		err = cmdPrune(args)
+	case "pipe-log": // hidden: tmux pipes each terminal into it (retention.go)
+		err = cmdPipeLog(args)
 	case "help", "-h", "--help":
 		fmt.Print(usage)
 	default:

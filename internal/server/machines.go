@@ -152,6 +152,10 @@ func (s *Server) MachineRecords(machine, terminal string, recs []node.Record) ui
 		}
 		switch r.Kind {
 		case node.KindOut:
+			if s.rotateMachineLogLocked(sess, len(r.Data)) && logf != nil {
+				_ = logf.Close() // that file is terminal.log.1 now
+				logf = nil
+			}
 			if logf == nil {
 				if err := ensureDir(sess.Log); err == nil {
 					logf, _ = os.OpenFile(sess.Log, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)

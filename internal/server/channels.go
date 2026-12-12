@@ -838,6 +838,7 @@ func (s *Server) launchChannel(sess *Session) {
 	}
 	sess.Container, sess.Outbox, sess.MainDevice = work.Container, work.Outbox, work.MainDevice
 	sess.Mode, sess.ModeNote, sess.Harness = work.Mode, work.ModeNote, work.Harness
+	sess.LogPipe = work.LogPipe
 	s.started(sess)
 }
 

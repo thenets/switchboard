@@ -44,11 +44,14 @@ type Session struct {
 	Title    string `json:"title,omitempty"`
 	TitledAt int    `json:"titled_at,omitempty"`
 	// TitleSet: Luiz named it by hand; the model never renames it then.
-	TitleSet  bool   `json:"title_set,omitempty"`
-	Agent     string `json:"agent"`
-	Dir       string `json:"dir"`
-	Terminal  string `json:"terminal"` // host terminal name
-	Log       string `json:"log"`      // full terminal output
+	TitleSet bool   `json:"title_set,omitempty"`
+	Agent    string `json:"agent"`
+	Dir      string `json:"dir"`
+	Terminal string `json:"terminal"` // host terminal name
+	Log      string `json:"log"`      // full terminal output
+	// LogPipe is what writes Log for a local session: "pipe-log" (capped,
+	// rotated: retention.go) or "" (the old `cat >>`, replaced at start).
+	LogPipe   string `json:"log_pipe,omitempty"`
 	Status    string `json:"status"`
 	Prompt    string `json:"prompt,omitempty"`      // name of the prompt waiting on Luiz
 	PromptTxt string `json:"prompt_text,omitempty"` // what it says on screen

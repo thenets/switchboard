@@ -46,6 +46,13 @@ func (t Tmux) run(args ...string) (string, error) {
 // Start creates a detached terminal running argv in dir, and logs everything
 // it prints to logPath.
 func (t Tmux) Start(name, dir string, env map[string]string, argv []string, logPath string) error {
+	return t.StartPiped(name, dir, env, argv, []string{"cat", ">>", logPath})
+}
+
+// StartPiped is Start with the terminal's output piped into pipe (a
+// command and its arguments, each shell-quoted except a bare ">>"), e.g.
+// the size-capped `switchboard pipe-log` (docs/production.md, step 3).
+func (t Tmux) StartPiped(name, dir string, env map[string]string, argv []string, pipe []string) error {
 	args := []string{
 		"set-option", "-g", "remain-on-exit", "on", ";",
 		"set-option", "-g", "history-limit", "50000", ";",
@@ -59,8 +66,28 @@ func (t Tmux) Start(name, dir string, env map[string]string, argv []string, logP
 	if _, err := t.run(args...); err != nil {
 		return err
 	}
-	_, err := t.run("pipe-pane", "-o", "-t", name, "cat >> "+shellQuote(logPath))
+	_, err := t.run("pipe-pane", "-o", "-t", name, pipeCommand(pipe))
 	return err
+}
+
+// Repipe replaces a terminal's output pipe with pipe: tmux closes the old
+// one and opens the new one in the same command, so no output is lost
+// between them.
+func (t Tmux) Repipe(name string, pipe []string) error {
+	_, err := t.run("pipe-pane", "-t", name, pipeCommand(pipe))
+	return err
+}
+
+func pipeCommand(pipe []string) string {
+	q := make([]string, len(pipe))
+	for i, a := range pipe {
+		if a == ">>" {
+			q[i] = a
+		} else {
+			q[i] = shellQuote(a)
+		}
+	}
+	return strings.Join(q, " ")
 }
 
 // Status reports whether the terminal exists and whether its program exited.
