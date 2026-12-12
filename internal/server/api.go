@@ -157,6 +157,9 @@ func (s *Server) Handler() http.Handler {
 		var in struct {
 			Text  string
 			Voice bool // dictated: cleaned first (owner only: only the phone dictates)
+			// Conversation: a turn of a voice conversation (voice mode),
+			// where a spoken goodbye ends it (goodbye.go). Needs voice.
+			Conversation bool
 		}
 		if !decode(w, r, &in) {
 			return
@@ -164,6 +167,9 @@ func (s *Server) Handler() http.Handler {
 		send := s.Send
 		if in.Voice && callerOf(r).Role == auth.Owner {
 			send = s.SendSpoken
+			if in.Conversation {
+				send = s.SendConversation
+			}
 		}
 		t, err := send(r.PathValue("id"), in.Text)
 		reply(w, t, err)
@@ -497,6 +503,19 @@ func (s *Server) Handler() http.Handler {
 		}
 		st, err := s.SetSettings(in)
 		reply(w, st, err)
+	})
+	// The owner's profile (profile.go): the main session reads it to
+	// address him; only he changes it.
+	handle("GET /profile", read, func(w http.ResponseWriter, r *http.Request) {
+		reply(w, s.Profile(), nil)
+	})
+	handle("POST /profile", owner, func(w http.ResponseWriter, r *http.Request) {
+		var in ProfileUpdate
+		if !decode(w, r, &in) {
+			return
+		}
+		p, err := s.SetProfile(in)
+		reply(w, p, err)
 	})
 	handle("GET /whoami", read, func(w http.ResponseWriter, r *http.Request) {
 		c := callerOf(r)

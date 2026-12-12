@@ -84,6 +84,11 @@ Main session:
                                            which session a channel task gets
   settings voice-cleanup on|off            fix misheard words in spoken messages
                                            with Haiku before they reach an agent
+  profile [--name N] [--call-me N] [--pronunciation P] [--language L]
+                                           show or change your profile: your name,
+                                           what spoken lines call you, how it
+                                           sounds, their language (default English);
+                                           an empty value clears a field
 
 Work:
   send SESSION TEXT... [--no-wait] [--timeout DUR]
@@ -175,6 +180,8 @@ func main() {
 		err = cmdDevices()
 	case "revoke":
 		err = cmdRevoke(args)
+	case "profile":
+		err = cmdProfile(args)
 	case "settings":
 		err = cmdSettings(args)
 	case "chat":
@@ -326,6 +333,7 @@ func serve(args []string) error {
 		MainKeyFile: filepath.Join(configDir(), "anthropic-api-key"),
 		Titler:      server.HaikuTitler{KeyFile: filepath.Join(configDir(), "anthropic-api-key")},
 		Cleaner:     server.HaikuCleaner{KeyFile: filepath.Join(configDir(), "anthropic-api-key")},
+		Farewell:    server.HaikuFarewell{KeyFile: filepath.Join(configDir(), "anthropic-api-key")},
 		AgentEnv: func(session string) map[string]string {
 			// A host agent's `switchboard speak` may speak for its own
 			// session and nothing else.

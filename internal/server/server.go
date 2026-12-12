@@ -110,6 +110,11 @@ type Config struct {
 	// budget (CleanupTimeout by default).
 	Cleaner        Cleaner
 	CleanupTimeout time.Duration
+	// Farewell words the line said when Luiz says goodbye in a voice
+	// conversation (goodbye.go); nil: a template does. GoodbyeTimeout is
+	// its hard budget (GoodbyeTimeout by default).
+	Farewell       Farewell
+	GoodbyeTimeout time.Duration
 	// Machines are the remote machines sessions may run on (machines.go,
 	// docs/machines.md); nil: this server only.
 	Machines MachineHub
@@ -554,15 +559,32 @@ func (s *Server) Send(ref, text string) (Task, error) { return s.send(ref, text,
 
 // SendSpoken is Send for words Luiz said: the cleanup fixes misheard words
 // first (cleanup.go), outside the lock, and the task keeps what was heard.
-func (s *Server) SendSpoken(ref, text string) (Task, error) {
+func (s *Server) SendSpoken(ref, text string) (Task, error) { return s.sendSpoken(ref, text, false) }
+
+// SendConversation is SendSpoken for a turn of a voice conversation (the
+// app's voice mode): there, a short goodbye to the main session ends it
+// (goodbye.go).
+func (s *Server) SendConversation(ref, text string) (Task, error) {
+	return s.sendSpoken(ref, text, true)
+}
+
+func (s *Server) sendSpoken(ref, text string, conversation bool) (Task, error) {
 	text = strings.TrimSpace(text)
 	if text == "" {
 		return Task{}, errors.New("empty message")
 	}
 	// A short spoken "allow" to the main session answers what waits for
 	// Luiz instead (stop.go): decided from his words, before any model.
+	// It comes first: when its rule matches, it wins.
 	if t, consumed := s.voiceApproval(ref, text); consumed {
 		return t, nil
+	}
+	// A short goodbye in a conversation ends it, with a line about what
+	// is still going on (goodbye.go). Also from his words alone.
+	if conversation {
+		if t, consumed := s.voiceGoodbye(ref, text); consumed {
+			return t, nil
+		}
 	}
 	s.mu.Lock()
 	var in *CleanupInput

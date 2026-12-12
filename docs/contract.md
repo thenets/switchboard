@@ -66,8 +66,16 @@ Every change is an event: appended to `<state>/events.jsonl` and streamed on
 `GET /events` (SSE). Types today: `session.started`, `session.status`,
 `session.prompt`, `session.answered`, `session.interrupted`,
 `session.reattached`, `session.stop_requested`, `session.stop_answered`,
-`voice.approved`, `task.queued`, `task.status`, `speak`, `task.done`,
-`task.failed`, `task.lost`.
+`voice.approved`, `voice.end`, `profile`, `task.queued`, `task.status`,
+`speak`, `task.done`, `task.failed`, `task.lost`.
+
+- `voice.end` (session: the main session, task: the goodbye's task, status
+  `goodbye`): Luiz said goodbye in a voice conversation and the server
+  answered it ("Voice goodbye" below). Text: `Luiz said goodbye by voice
+  ("ok bye") and the voice conversation ended. He heard: "<line>"`. The app
+  ends the conversation; the main session takes it as a note, not a turn.
+- `profile` (no session): Luiz changed his profile; text is the profile in
+  one line ("Name: Luiz. Call him Luiz. Spoken lines are in English.").
 
 ## Closing sessions (the main session asks, Luiz confirms)
 
@@ -130,6 +138,120 @@ When nothing is pending, or the words don't match, the message goes to the
 main session as usual. The trade-off: a bare "yes" meant for the main
 session's own question approves the pending confirmations instead, while
 any are pending; the main session's prompt tells it that.
+
+## Profile
+
+The owner's profile (`internal/server/profile.go`), kept in
+`registry.json`:
+
+| Field | Meaning | Default |
+|---|---|---|
+| `name` | His name | "" (not set) |
+| `call_me` | What spoken lines call him | the name |
+| `pronunciation` | Optional hint for how the name sounds ("LOO-eez"); never written into a line, given to the main session | "" |
+| `language` | The language of spoken lines, as a name ("English", "Portuguese") | English |
+
+| Call | Role | What it does |
+|---|---|---|
+| `GET /profile` | owner, main | The profile, defaults filled in (`call_me` is the name when not set). A worker's token gets 403. |
+| `POST /profile` `{name?, call_me?, pronunciation?, language?}` | owner | Changes the fields given: a field left out keeps its value, `""` clears it back to its default. Spaces are collapsed; names and `call_me` are at most 60 characters, the pronunciation 100, the language 40, all printable. Emits `profile`. The main role gets 403. |
+
+The CLI: `switchboard profile [--name N] [--call-me N] [--pronunciation P]
+[--language L] [--json]` (no flag: show it). The main session reads it at
+the start of each of its conversations and when a `profile` event comes, and
+its system prompt then says what to call him and, when it isn't English,
+which language to speak (`containers/main/main.mjs`, tool `get_profile`).
+
+## Voice goodbye
+
+When Luiz says a short **goodbye** in a voice conversation, the server ends
+the conversation with a closing line about what is still going on; the main
+session's model never sees the goodbye. Like voice approval, it is decided
+from his words as heard (`IsVoiceGoodbye` and `voiceGoodbye` in
+`internal/server/goodbye.go`):
+
+1. It applies only to a message to the **main session** sent with
+   `"voice": true` **and** `"conversation": true` by an **owner** token
+   (`POST /sessions/{id}/messages`). The app's voice mode sets
+   `conversation`; dictation in the composer and typed text don't, so a
+   typed or dictated "bye" goes to the main session as usual. The main
+   role's flags are ignored.
+2. **Voice approval comes first**: when its rule matches and something is
+   pending, the message is an approval. (The two word lists never overlap,
+   and a test checks that.)
+3. The words: lower-cased, accents and apostrophes dropped ("até" is
+   *ate*, "that's" is *thats*), split on everything that isn't a letter or
+   digit, **at most 10 words**. Read from the left, the longest phrase
+   wins at each word; every word must be part of a goodbye, an extra, filler
+   or a name, and at least one goodbye must be there:
+   - goodbyes: *bye, bye bye, byebye, goodbye, good bye, bye now, see you,
+     see ya, cya, see you later / soon / tomorrow / around, talk later, talk
+     soon, talk tomorrow, talk to you later / soon / tomorrow, speak soon,
+     speak later, catch you later, later then, good night, goodnight, night
+     night, have a good night, have a good one, take care, that's all,
+     that's it for now / today / tonight, that's enough for today, I'm done
+     for now / today, signing off, over and out*; Portuguese *tchau, tchau
+     tchau, até mais, até logo, até amanhã, até depois, até a próxima, boa
+     noite, falou, fui, adeus, por hoje é só, por hoje é isso, é isso por
+     hoje, só isso por hoje*;
+   - extras: *for now, for today, for tonight, now, then, again, everyone,
+     everybody, por hoje, por enquanto, então*;
+   - filler: *ok, okay, um, uh, oh, ah, hm, hmm, well, so, alright, all
+     right, right, yeah, hey, thanks, thank you, thanks a lot, thank you so
+     much, cheers, great, cool, perfect, nice, valeu, obrigado/a, muito
+     obrigado/a, beleza, bom, tá, certo, pronto*;
+   - names: his `name` and `call_me` (each word), and *Switchboard*.
+
+   So "bye", "ok bye Luiz", "bye Switchboard", "that's all for now",
+   "thanks, see you", "valeu, tchau" and "até mais" match; "say bye to the
+   vita worker", "close the session and say goodbye to it", "bye vita",
+   "that's it" (bare), "that's all the tests", "thanks" and "ok" do not.
+4. The message is **consumed**: it is never pasted to the main session. It
+   is kept as a finished task of the main session (`voice: true`, the words
+   as heard, the line as its reply), and the server emits, in this order,
+   `speak` (the line), `task.done`, and `voice.end`. Nothing is stopped:
+   workers, channels and schedules go on.
+5. If the target isn't the live main session or the words don't match, the
+   message goes on as usual (cleanup, then the main session).
+
+### The goodbye line
+
+Built from the state at that moment (`goodbyeStateLocked`), never from the
+conversation:
+
+- **still working**: live workers and channel sessions that are busy or
+  have a running task, each with its task's first 8 words (or its title);
+- **waiting for Luiz**: the main session's close requests, the worker starts
+  and channels it asked for (`pending_start`, pending channels), and
+  workers whose screen asks him something (`waiting`);
+- **due soon**: tasks queued anywhere but the main session, and schedules
+  not paused that run within the hour (soonest first);
+- **out of reach**: remote machines in the state reconnecting, error, key
+  refused or host key changed (not the ones never trusted yet).
+
+The main session itself is never mentioned. The rules for the line:
+
+1. One or two short spoken sentences, at most **220 characters**. The first
+   is a goodbye with `call_me` ("Okay, bye Luiz."); the rest go, in this
+   order, into the second: what is still working, what waits for him, what
+   is due soon, the machines out of reach.
+2. With nothing in the state: a warm goodbye only ("All quiet. Bye Luiz,
+   talk soon.").
+3. Only what the state shows: no other sessions, numbers or advice. In the
+   profile's language.
+4. **Haiku** (`claude-haiku-5-5`, low effort, thinking off, 120 max
+   tokens) words it, with at most **1.5 s**. Its line is used only when it
+   is non-empty, ≤ 220 characters, at most two sentences, has no markup,
+   names no session, channel or machine the state doesn't mention, and, for
+   a quiet state, has none of *still, working, running, waiting, queued,
+   pending, busy, unreachable, offline, scheduled* (or their Portuguese).
+   Otherwise, and on a timeout, an error or no key, the **template** says
+   it: "Okay, bye Luiz. Vita is still working and a close is waiting for
+   you." (one or two workers by name, three or more counted; waiting items
+   by kind, "a close, a start and a question"; the soonest schedule, or the
+   queued count; the machines), dropping its last parts to fit 220
+   characters. The template speaks English, or Portuguese when the
+   language starts with "pt" or "Portug".
 
 ## Restarts
 
