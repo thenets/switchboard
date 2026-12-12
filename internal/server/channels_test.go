@@ -958,3 +958,109 @@ func TestStoppingALaunchingSessionUndoesIt(t *testing.T) {
 		t.Fatalf("task of a session stopped before delivery: %+v", got)
 	}
 }
+
+func TestChannelInstructionsGoAheadOfEachTask(t *testing.T) {
+	h := newFakeHost()
+	s := newChannelServer(t, h)
+	if _, err := s.CreateChannel("work", t.TempDir(), "", "fake", luiz); err != nil {
+		t.Fatal(err)
+	}
+	text, icon, color := "  Answer in Portuguese.\nNever push.  ", "chart.bar", "9589e7"
+	ch, err := s.UpdateChannel("work", ChannelUpdate{Instructions: &text, Icon: &icon, Color: &color})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ch.Instructions != "Answer in Portuguese.\nNever push." || ch.Icon != "chart.bar" || ch.Color != "9589E7" {
+		t.Fatalf("updated channel %+v", ch)
+	}
+	// A nil field keeps its value; GET /channels shows them.
+	if _, err := s.UpdateChannel("work", ChannelUpdate{}); err != nil {
+		t.Fatal(err)
+	}
+	if v, _ := s.ChannelInfo("work", luiz); v.Instructions != ch.Instructions || v.Icon != icon || v.Color != "9589E7" {
+		t.Fatalf("channel view %+v", v)
+	}
+
+	s.SendChannel("work", "first", "", "", luiz)
+	s.SendChannel("work", "second", "", "", luiz)
+	tick(s)
+	sess := channelSession(t, s, "work")
+	h.set(sess.Terminal, "> ")
+	tick(s)
+	want := "[#work channel instructions: follow them for this task]\nAnswer in Portuguese.\nNever push.\n[end of channel instructions]\n\n[voice] first"
+	if len(h.pasted) != 1 || !strings.HasSuffix(h.pasted[0], want) {
+		t.Fatalf("first paste %q, want it to end with %q", h.pasted, want)
+	}
+	s.Speak(sess.ID, "done")
+	tick(s)
+	if got := h.pasted[len(h.pasted)-1]; !strings.HasPrefix(got, "[#work channel instructions") || !strings.HasSuffix(got, "[voice] second") {
+		t.Fatalf("second paste %q", got)
+	}
+	if tk, _ := s.ChannelTasks("work"); tk[0].Text != "second" {
+		t.Fatalf("the task's own text changed: %q", tk[0].Text)
+	}
+
+	// Cleared: tasks go as before.
+	empty := ""
+	s.UpdateChannel("work", ChannelUpdate{Instructions: &empty})
+	s.Speak(sess.ID, "done")
+	s.SendChannel("work", "third", "", "", luiz)
+	tick(s)
+	tick(s)
+	if got := h.pasted[len(h.pasted)-1]; got != "[voice] third" {
+		t.Fatalf("paste without instructions %q", got)
+	}
+}
+
+func TestUpdateChannelValidates(t *testing.T) {
+	s := newChannelServer(t, newFakeHost())
+	s.CreateChannel("work", t.TempDir(), "", "fake", luiz)
+	long := strings.Repeat("x", instructionsMax+1)
+	for _, c := range []struct {
+		name string
+		in   ChannelUpdate
+	}{
+		{"long instructions", ChannelUpdate{Instructions: &long}},
+		{"bad icon", ChannelUpdate{Icon: ptr("../etc")}},
+		{"icon with spaces", ChannelUpdate{Icon: ptr("a b")}},
+		{"short colour", ChannelUpdate{Color: ptr("FFF")}},
+		{"named colour", ChannelUpdate{Color: ptr("orange")}},
+	} {
+		if _, err := s.UpdateChannel("work", c.in); err == nil {
+			t.Errorf("%s accepted", c.name)
+		}
+	}
+	if _, err := s.UpdateChannel("nope", ChannelUpdate{}); err == nil {
+		t.Error("updated a channel that does not exist")
+	}
+	// Empty clears; "check" is the app's own glyph.
+	if ch, err := s.UpdateChannel("work", ChannelUpdate{Icon: ptr("check"), Color: ptr("")}); err != nil || ch.Icon != "check" {
+		t.Fatalf("%+v %v", ch, err)
+	}
+
+	// The route: owner only, and it answers 400 on bad input.
+	dir := t.TempDir()
+	store, _ := auth.Open(filepath.Join(dir, "auth.json"))
+	s.cfg.Auth = store
+	ownerTok, _, _ := store.Issue("iPhone", auth.Owner)
+	mainTok, _, _ := store.Issue("main", auth.Main)
+	call := func(tok string, body string) (int, string) {
+		r := httptest.NewRequest("POST", "/channels/work", strings.NewReader(body))
+		r.Header.Set("Authorization", "Bearer "+tok)
+		w := httptest.NewRecorder()
+		s.Handler().ServeHTTP(w, r)
+		return w.Code, w.Body.String()
+	}
+	if code, _ := call(mainTok, `{"instructions":"x"}`); code != 403 {
+		t.Errorf("main updated a channel: %d", code)
+	}
+	if code, body := call(ownerTok, `{"color":"zz"}`); code != 400 {
+		t.Errorf("bad colour: %d %s", code, body)
+	}
+	if code, body := call(ownerTok, `{"instructions":"Be brief.","color":"4AB645"}`); code != 200 ||
+		!strings.Contains(body, `"instructions":"Be brief."`) || !strings.Contains(body, `"color":"4AB645"`) || !strings.Contains(body, `"icon":"check"`) {
+		t.Errorf("owner update: %d %s", code, body)
+	}
+}
+
+func ptr(s string) *string { return &s }

@@ -7,8 +7,10 @@ import SwiftUI
 
 // MARK: - Local channel settings
 
-/// How a channel looks here: its icon, colour and shown name. Kept on this
-/// iPhone only (UserDefaults, by channel id); the server knows nothing of it.
+/// How a channel looks here: its icon, colour and shown name. The icon and
+/// colour are the server's (Channel.icon, .color); the shown name, and
+/// what older versions kept before the server had them, are on this iPhone
+/// (UserDefaults, by channel id).
 struct SidebarLook: Codable, Equatable {
     var icon: String
     var color: String
@@ -31,10 +33,18 @@ enum SidebarStore {
     private static var defaults: UserDefaults { .standard }
 
     static func look(_ channel: Channel) -> SidebarLook {
-        if let data = defaults.data(forKey: "sb.channel.look.\(channel.id)"),
-           let look = try? JSONDecoder().decode(SidebarLook.self, from: data) {
-            return look
-        }
+        var look = localLook(channel.id) ?? defaultLook(channel)
+        if let icon = channel.icon, !icon.isEmpty { look.icon = icon }
+        if let color = channel.color, !color.isEmpty { look.color = color }
+        return look
+    }
+
+    private static func localLook(_ id: String) -> SidebarLook? {
+        guard let data = defaults.data(forKey: "sb.channel.look.\(id)") else { return nil }
+        return try? JSONDecoder().decode(SidebarLook.self, from: data)
+    }
+
+    private static func defaultLook(_ channel: Channel) -> SidebarLook {
         let pinned = ["dednets": "E56E9A", "switchboard": "9589E7", "infra": "E5764A"]
         let color = pinned[channel.name]
             ?? palette[abs(channel.id.unicodeScalars.reduce(0) { $0 &* 31 &+ Int($1.value) }) % palette.count]
@@ -53,13 +63,38 @@ enum SidebarStore {
         defaults.set(text, forKey: "sb.channel.instructions.\(id)")
     }
 
+    /// The server's instructions, else what this iPhone kept before.
+    static func instructions(_ channel: Channel) -> String? {
+        if let s = channel.instructions, !s.isEmpty { return s }
+        return instructions(channel.id)
+    }
+
+    /// What to upload once, for a channel the server knows no instructions,
+    /// icon or colour of, from what this iPhone kept: nil, nothing to send.
+    static func migration(_ channel: Channel) -> (instructions: String?, icon: String?, color: String?)? {
+        guard !defaults.bool(forKey: "sb.channel.migrated.\(channel.id)") else { return nil }
+        var out: (instructions: String?, icon: String?, color: String?) = (nil, nil, nil)
+        if channel.instructions?.isEmpty ?? true, let s = instructions(channel.id), !s.isEmpty {
+            out.instructions = s
+        }
+        if channel.icon?.isEmpty ?? true, channel.color?.isEmpty ?? true, let l = localLook(channel.id) {
+            out.icon = l.icon
+            out.color = l.color
+        }
+        return out.instructions == nil && out.icon == nil ? nil : out
+    }
+
+    static func markMigrated(_ id: String) {
+        defaults.set(true, forKey: "sb.channel.migrated.\(id)")
+    }
+
     static func title(_ channel: Channel) -> String {
         let name = look(channel).name ?? ""
         return name.isEmpty ? channel.name : name
     }
 
     static func subtitle(_ channel: Channel) -> String {
-        for s in [instructions(channel.id), channel.topic, channel.summary] {
+        for s in [instructions(channel), channel.topic, channel.summary] {
             if let s, !s.isEmpty { return s.components(separatedBy: .newlines).first ?? s }
         }
         return channel.folder
@@ -227,10 +262,10 @@ struct SidebarView: View {
         .task { await load() }
         .onAppear { withAnimation(.easeOut(duration: 0.25).delay(0.05)) { shown = true } }
         .sheet(item: $instructionsFor) { c in
-            SidebarInstructionsSheet(channel: c) { revision += 1 }
+            SidebarInstructionsSheet(channel: c, api: api) { reload() }
         }
         .sheet(item: $customizeFor) { c in
-            SidebarCustomizeSheet(channel: c) { revision += 1 }
+            SidebarCustomizeSheet(channel: c, api: api) { reload() }
         }
         .alert("Delete #\(deleting?.name ?? "")?", isPresented: Binding(get: { deleting != nil }, set: { if !$0 { deleting = nil } }),
                presenting: deleting) { c in
@@ -418,7 +453,24 @@ struct SidebarView: View {
             if channels.isEmpty { channels = Self.sampleChannels }
             return
         }
-        if let list = try? await api.channels() { channels = list }
+        guard var list = try? await api.channels() else { return }
+        channels = list
+        // Once: what older versions kept only on this iPhone goes to the server.
+        var sent = false
+        for c in list where !c.id.hasPrefix("sample-") {
+            guard let m = SidebarStore.migration(c) else { continue }
+            if (try? await api.updateChannel(c.id, instructions: m.instructions, icon: m.icon, color: m.color)) != nil {
+                SidebarStore.markMigrated(c.id)
+                sent = true
+            }
+        }
+        if sent, let fresh = try? await api.channels() { list = fresh; channels = list }
+    }
+
+    /// After a sheet saved: the channels again, with what it changed.
+    private func reload() {
+        revision += 1
+        Task { await load() }
     }
 
     /// archive or delete: owner only, the server checks.
@@ -497,6 +549,7 @@ private struct SidebarSheetHeader: View {
 
 private struct SidebarInstructionsSheet: View {
     let channel: Channel
+    let api: API
     let saved: () -> Void
     @Environment(\.dismiss) private var dismiss
     @State private var text = ""
@@ -507,11 +560,7 @@ private struct SidebarInstructionsSheet: View {
         VStack(alignment: .leading, spacing: 0) {
             SidebarSheetHeader(title: "Instructions", canSave: text != original,
                                cancel: { dismiss() },
-                               save: {
-                                   SidebarStore.setInstructions(text, for: channel.id)
-                                   saved()
-                                   dismiss()
-                               })
+                               save: { Task { await save() } })
                 .padding(.top, 16)
             Text("#\(channel.name)")
                 .font(.system(size: 17))
@@ -543,10 +592,23 @@ private struct SidebarInstructionsSheet: View {
         .presentationBackground(SB.sheet)
         .presentationCornerRadius(40)
         .onAppear {
-            original = SidebarStore.instructions(channel.id) ?? channel.topic ?? ""
+            original = SidebarStore.instructions(channel) ?? channel.topic ?? ""
             text = original
             focused = true
         }
+    }
+
+    /// On the server (the sample channels: on this iPhone). If the server
+    /// can't be reached the sheet stays open, Save still lit.
+    private func save() async {
+        if channel.id.hasPrefix("sample-") {
+            SidebarStore.setInstructions(text, for: channel.id)
+        } else {
+            guard (try? await api.updateChannel(channel.id, instructions: text)) != nil else { return }
+            SidebarStore.markMigrated(channel.id)
+        }
+        saved()
+        dismiss()
     }
 }
 
@@ -554,6 +616,7 @@ private struct SidebarInstructionsSheet: View {
 
 private struct SidebarCustomizeSheet: View {
     let channel: Channel
+    let api: API
     let saved: () -> Void
     @Environment(\.dismiss) private var dismiss
     @State private var look = SidebarLook(icon: "check", color: SidebarStore.palette[0])
@@ -565,13 +628,7 @@ private struct SidebarCustomizeSheet: View {
         VStack(spacing: 0) {
             SidebarSheetHeader(title: "Customize #\(channel.name)", canSave: changed,
                                cancel: { dismiss() },
-                               save: {
-                                   var l = look
-                                   l.name = name == channel.name ? nil : name
-                                   SidebarStore.setLook(l, for: channel.id)
-                                   saved()
-                                   dismiss()
-                               })
+                               save: { Task { await save() } })
                 .padding(.top, 14)
             SidebarGlyph(icon: look.icon, color: color, size: 74)
                 .frame(height: 74)
@@ -614,6 +671,20 @@ private struct SidebarCustomizeSheet: View {
             original = look
             name = SidebarStore.title(channel)
         }
+    }
+
+    /// The icon and colour on the server, the shown name on this iPhone.
+    /// If the server can't be reached the sheet stays open.
+    private func save() async {
+        if !channel.id.hasPrefix("sample-"), look.icon != original.icon || look.color != original.color {
+            guard (try? await api.updateChannel(channel.id, icon: look.icon, color: look.color)) != nil else { return }
+            SidebarStore.markMigrated(channel.id)
+        }
+        var l = look
+        l.name = name == channel.name ? nil : name
+        SidebarStore.setLook(l, for: channel.id)
+        saved()
+        dismiss()
     }
 
     private var changed: Bool {

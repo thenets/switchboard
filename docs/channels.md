@@ -303,12 +303,14 @@ written atomically as today.
 |---|---|---|
 | `GET /channels`, `GET /channels/{id}` | read | `[{id, name, topic, repo, dir, branch, agent, pending, archived, status, summary, queued, running?, session?}]` (`running`, `session`: owner only) |
 | `POST /channels` | drive | `{name, folder, topic, agent}`; from main under "ask", the channel is pending |
+| `POST /channels/{id}` | owner | `{instructions?, icon?, color?}`: a missing field keeps its value, `""` clears it. Instructions (up to 4000 characters) go ahead of every task the dispatcher types to the channel's worker, between `[#name channel instructions: …]` and `[end of channel instructions]`; `icon` is an SF Symbol name (or `check`), `color` six hex digits. |
 | `POST /channels/{id}/approve`, `/deny` | owner | answer a pending channel |
 | `POST /channels/{id}/archive`, `/unarchive`, `DELETE /channels/{id}` | owner | |
 | `POST /channels/{id}/merge` | owner | fetch `sb/<name>` into the repo and merge it |
 | `POST /channels/{id}/tasks` | drive | `{text, mode: auto\|continue\|fresh, why}`. Origin is `luiz` for the owner, `main` for the main session. |
 | `POST /channels/{id}/stop` | owner | |
 | `GET /tasks?channel=<id>\|all` | owner | the channel's tasks, newest first |
+| `POST /tasks/{id}/resolve` | owner | sets the task's `resolved` flag (the app's Resolved section); the task itself goes on |
 | `GET /schedules` | read | |
 | `POST /schedules` | drive | `{channel, text, every \| on, max_retries?, limit_min?}` |
 | `POST /schedules/{id}/pause` | drive | |

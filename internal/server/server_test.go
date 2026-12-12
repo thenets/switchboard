@@ -1,8 +1,10 @@
 package server
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -361,5 +363,91 @@ func TestNoWorkerStartsWhenTheVMIsOutOfMemory(t *testing.T) {
 	}
 	if len(s.Sessions()) != 0 {
 		t.Errorf("a session was created anyway: %+v", s.Sessions())
+	}
+}
+
+func TestResolveTask(t *testing.T) {
+	h := newFakeHost()
+	dir := t.TempDir()
+	s := newTestServer(t, dir, h)
+	sess, _ := s.StartSession("fake", t.TempDir(), "demo", luiz)
+	task, _ := s.Send("demo", "look at this")
+	h.set(sess.Terminal, "> ")
+	s.Tick()
+
+	store, _ := auth.Open(filepath.Join(dir, "auth.json"))
+	s.cfg.Auth = store
+	ownerTok, _, _ := store.Issue("iPhone", auth.Owner)
+	mainTok, _, _ := store.Issue("main", auth.Main)
+	call := func(tok, path string) (int, string) {
+		r := httptest.NewRequest("POST", path, nil)
+		r.Header.Set("Authorization", "Bearer "+tok)
+		w := httptest.NewRecorder()
+		s.Handler().ServeHTTP(w, r)
+		return w.Code, w.Body.String()
+	}
+	if code, _ := call(mainTok, "/tasks/"+task.ID+"/resolve"); code != 403 {
+		t.Errorf("main resolved a task: %d", code)
+	}
+	if code, _ := call(ownerTok, "/tasks/t000000/resolve"); code != 404 {
+		t.Errorf("unknown task: %d", code)
+	}
+	code, body := call(ownerTok, "/tasks/"+task.ID+"/resolve")
+	if code != 200 || !strings.Contains(body, `"resolved":true`) {
+		t.Fatalf("resolve: %d %s", code, body)
+	}
+	// Only the flag: the task still runs, and the flag survives a restart.
+	if tk, _ := s.Task(task.ID); !tk.Resolved || tk.Status != TaskRunning {
+		t.Fatalf("task %+v", tk)
+	}
+	s2, err := New(s.cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if tk, _ := s2.Task(task.ID); !tk.Resolved {
+		t.Fatal("resolved lost on restart")
+	}
+}
+
+func TestSessionActiveAt(t *testing.T) {
+	h := newFakeHost()
+	s := newTestServer(t, t.TempDir(), h)
+	sess, _ := s.StartSession("fake", t.TempDir(), "demo", luiz)
+	if sess.ActiveAt.IsZero() {
+		t.Fatal("a new session has no active_at")
+	}
+	at := func() time.Time { got, _ := s.Session("demo"); return got.ActiveAt }
+	step := func(what string, f func()) {
+		t.Helper()
+		before := at()
+		time.Sleep(2 * time.Millisecond)
+		f()
+		if !at().After(before) {
+			t.Errorf("%s did not move active_at", what)
+		}
+	}
+	h.set(sess.Terminal, "> ")
+	step("going idle", s.Tick)
+	task, _ := s.Send("demo", "go")
+	step("starting a task", s.Tick)
+	h.set(sess.Terminal, "Allow?")
+	step("waiting on Luiz", s.Tick)
+	step("the task ending", func() { s.Speak(sess.ID, "done") })
+	if tk, _ := s.Task(task.ID); tk.Status != TaskDone {
+		t.Fatalf("task %+v", tk)
+	}
+	step("stopping", func() { s.Stop("demo") })
+
+	// JSON carries it; an old registry gets it from updated.
+	data, _ := json.Marshal(Session{})
+	if !strings.Contains(string(data), `"active_at"`) {
+		t.Fatalf("no active_at in %s", data)
+	}
+	dir := t.TempDir()
+	old := `{"sessions":[{"id":"s1","agent":"fake","status":"exited","updated":"2026-01-02T03:04:05Z"}]}`
+	os.WriteFile(filepath.Join(dir, "registry.json"), []byte(old), 0o600)
+	r, err := loadRegistry(filepath.Join(dir, "registry.json"))
+	if err != nil || !r.Sessions[0].ActiveAt.Equal(r.Sessions[0].Updated) {
+		t.Fatalf("old registry: %+v %v", r.Sessions, err)
 	}
 }

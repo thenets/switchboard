@@ -67,6 +67,9 @@ type Session struct {
 	Launching bool      `json:"launching,omitempty"`
 	Created   time.Time `json:"created"`
 	Updated   time.Time `json:"updated"`
+	// ActiveAt is its last activity: started, set to work, waiting on
+	// Luiz, a task ended, stopped. The app shows "Stopped 12 min ago".
+	ActiveAt time.Time `json:"active_at"`
 }
 
 func (s *Session) live() bool { return s.Status != SessExited && s.Status != SessLost }
@@ -96,6 +99,8 @@ type Task struct {
 	LimitMin  int        `json:"limit_min,omitempty"` // wall-clock limit once running
 	// StartTries counts starts refused for lack of room (backoff).
 	StartTries int `json:"start_tries,omitempty"`
+	// Resolved: Luiz marked it resolved (the Tasks tab's Resolved section).
+	Resolved bool `json:"resolved,omitempty"`
 
 	sawBusy    bool      // the session was seen working on it
 	resubmits  int       // times its submit key was pressed again
@@ -142,7 +147,15 @@ func loadRegistry(path string) (*registry, error) {
 	if err != nil {
 		return nil, err
 	}
-	return r, json.Unmarshal(data, r)
+	if err := json.Unmarshal(data, r); err != nil {
+		return nil, err
+	}
+	for _, sess := range r.Sessions {
+		if sess.ActiveAt.IsZero() { // from before active_at existed
+			sess.ActiveAt = sess.Updated
+		}
+	}
+	return r, nil
 }
 
 func (r *registry) save(path string) error {

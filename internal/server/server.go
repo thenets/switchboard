@@ -306,7 +306,7 @@ func (s *Server) StartSession(agentName, dir, name string, caller auth.Caller) (
 		ID: id, Name: name, Agent: agentName, Dir: dir,
 		Terminal: "sb-" + id,
 		Log:      filepath.Join(s.cfg.StateDir, "sessions", id, "terminal.log"),
-		Status:   SessStarting, Created: time.Now(), Updated: time.Now(),
+		Status:   SessStarting, Created: time.Now(), Updated: time.Now(), ActiveAt: time.Now(),
 	}
 	if def.IsMain() {
 		sess.Dir = filepath.Dir(sess.Log)
@@ -770,6 +770,24 @@ func (s *Server) Task(id string) (Task, error) {
 	return Task{}, fmt.Errorf("no task %q", id)
 }
 
+// ResolveTask marks a task resolved (Luiz is done with it). It changes
+// nothing else: a task still running goes on.
+func (s *Server) ResolveTask(id string) (Task, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, t := range s.reg.Tasks {
+		if t.ID == id {
+			if !t.Resolved {
+				t.Resolved = true
+				s.emit(Event{Type: "task.resolved", Session: t.Session, Task: t.ID, Status: t.Status})
+				s.saveLocked()
+			}
+			return *t, nil
+		}
+	}
+	return Task{}, fmt.Errorf("no task %q", id)
+}
+
 // Subscribe returns a channel of new events. Call cancel when done.
 func (s *Server) Subscribe() (<-chan Event, func()) {
 	ch := make(chan Event, 64)
@@ -917,7 +935,7 @@ func (s *Server) observeLocked(sess *Session, screen string) *dispatch {
 		// Unrecognised screen: keep what we knew, unless we knew nothing.
 	}
 	if status != sess.Status || (r.Prompt != nil && r.Prompt.Name != sess.Prompt) {
-		sess.Status, sess.Updated = status, time.Now()
+		sess.Status, sess.Updated, sess.ActiveAt = status, time.Now(), time.Now()
 		sess.Prompt, sess.PromptTxt = "", ""
 		if r.Prompt != nil {
 			sess.Prompt, sess.PromptTxt = r.Prompt.Name, agent.Tail(screen, 15)
@@ -968,7 +986,8 @@ func (s *Server) observeLocked(sess *Session, screen string) *dispatch {
 		if t.Session == sess.ID && t.Status == TaskQueued {
 			now := time.Now()
 			t.Status, t.Started, t.lastSubmit = TaskRunning, &now, now
-			text := "[voice] " + t.Text
+			sess.ActiveAt = now
+			text := s.channelInstructionsLocked(t) + "[voice] " + t.Text
 			if !sess.Primed && def.WantsStandingInstruction() {
 				exe := s.cfg.Exe
 				if sess.Container != "" {
@@ -1023,6 +1042,7 @@ func (s *Server) finishLocked(t *Task, status, reply, note string) {
 	s.emit(Event{Type: "task." + status, Session: t.Session, Task: t.ID, Status: status, Text: text})
 	s.taskEndedLocked(t)
 	if sess, err := s.findLocked(t.Session); err == nil {
+		sess.ActiveAt = now
 		s.maybeTitleLocked(sess)
 	}
 }
@@ -1035,7 +1055,7 @@ func (s *Server) endSession(sess *Session, status, code, taskStatus, why string)
 		_ = s.cfg.Auth.Revoke(sess.MainDevice) // the token dies with its session
 		sess.MainDevice = ""
 	}
-	sess.Status, sess.ExitCode, sess.Updated = status, code, time.Now()
+	sess.Status, sess.ExitCode, sess.Updated, sess.ActiveAt = status, code, time.Now(), time.Now()
 	sess.Prompt, sess.PromptTxt = "", ""
 	s.emit(Event{Type: "session.status", Session: sess.ID, Status: status, Text: why})
 	for _, t := range s.reg.Tasks {

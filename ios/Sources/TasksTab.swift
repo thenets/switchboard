@@ -98,6 +98,8 @@ struct TabTask: Decodable, Hashable, Sendable {
     var created: String? = nil
     var started: String? = nil
     var ended: String? = nil
+    /// Luiz marked it resolved (the task page's checkmark).
+    var resolved: Bool? = nil
 }
 
 /// A schedule with its next run (the server's Schedule).
@@ -116,6 +118,11 @@ extension API {
     func tabTasks() async throws -> [TabTask] {
         let list: [TabTask]? = try await call("GET", "/tasks?channel=all")
         return list ?? []
+    }
+
+    /// Marks a task resolved: it moves to the Resolved section.
+    func resolveTask(_ id: String) async throws {
+        let _: TabTask = try await call("POST", "/tasks/\(id)/resolve")
     }
 
     func tabSchedules() async throws -> [TabSchedule] {
@@ -157,7 +164,7 @@ enum TaskBoard {
     }
 
     static func item(for t: TabTask, channelNames: [String: String], now: Date) -> TaskItem {
-        let section = section(forStatus: t.status)
+        let section = t.resolved == true ? .resolved : section(forStatus: t.status)
         let lines = t.text.split(separator: "\n", omittingEmptySubsequences: true)
         let title = lines.first.map(String.init) ?? t.text
         let said = (t.reply ?? t.note ?? "").split(separator: "\n").first.map(String.init) ?? ""
@@ -899,7 +906,7 @@ struct TaskPage: View {
             }
             .buttonStyle(.plain)
             .accessibilityIdentifier("taskPill")
-            circleButton("checkmark", label: "Mark resolved") { dismiss() }
+            circleButton("checkmark", label: "Mark resolved") { Task { await resolve() } }
         }
         .padding(.horizontal, 16)
         .padding(.top, 14)
@@ -953,6 +960,12 @@ struct TaskPage: View {
         .background(
             LinearGradient(colors: [Theme.background.opacity(0), Theme.background], startPoint: .top, endPoint: .center)
                 .ignoresSafeArea())
+    }
+
+    /// Marks the real task resolved on the server, then closes the page.
+    private func resolve() async {
+        if !item.isSample, let t = item.task { try? await api.resolveTask(t.id) }
+        dismiss()
     }
 
     /// A reply to a real channel task goes to its channel as a new task.
