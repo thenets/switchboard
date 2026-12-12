@@ -11,6 +11,12 @@
 // token: it can list, start (subject to Luiz's setting), message, watch and
 // interrupt workers, but never approve, deny or stop anything; the server
 // enforces that, not this file.
+//
+// Channels (docs/channels.md) are Luiz's topic threads, each with its own
+// worker and queue. This session may create them (Luiz approves under
+// "ask"), route tasks to them, list their statuses and add or pause
+// schedules, but it never sees a channel's conversation: the server hides
+// channel sessions and tasks from the main role and drops their events.
 
 import { query, tool, createSdkMcpServer } from "@anthropic-ai/claude-agent-sdk";
 import { z } from "zod";
@@ -85,6 +91,52 @@ const tools = [
     }),
   tool("interrupt_worker", "Interrupt what a worker is doing.", { session: z.string() },
     async ({ session }) => result(await sb("interrupt", session))),
+  tool("list_channels",
+    "List Luiz's channels: name, status (idle, busy, waiting = needs Luiz, done, failed, pending = waits for his approval), queued tasks, folder and a one-line summary of the last result.",
+    {}, async () => result(await sb("channels"))),
+  tool("create_channel",
+    "Create a channel: a topic with its own worker and task queue, on a project folder. A git repo gets its own clone on branch sb/<name>. If the setting is 'ask', the channel waits for Luiz's approval; the reply says so.",
+    {
+      name: z.string().describe("lowercase letters, digits and dashes, at most 32, e.g. docs"),
+      folder: z.string().describe(`absolute project folder on the Mac, e.g. ${MAC_HOME}/projects/<name>`),
+      topic: z.string().describe("what the channel is for, one line"),
+      agent: z.string().optional().describe("worker agent, default opencode"),
+    },
+    async ({ name, folder, topic, agent }) =>
+      result(await sb("channel", "new", name, "--folder", folder, "--topic", topic, "--agent", agent || "opencode"))),
+  tool("send_to_channel",
+    "Queue a task on a channel. It runs when the channel's earlier tasks are done; you hear back when the channel is done or failed, with a one-line summary only. Make the task specific and self-contained.",
+    {
+      channel: z.string(),
+      text: z.string(),
+      mode: z.enum(["auto", "continue", "fresh"]).describe("continue: close to the channel's current work; fresh: unrelated, start a new session; auto: let the server decide"),
+      why: z.string().describe("one line: why this channel (Luiz sees it)"),
+    },
+    async ({ channel, text, mode, why }) => {
+      const out = await sb("channel", "send", channel, "--mode", mode, "--why", why, "--", text);
+      if (!out.startsWith("error")) routed.add(channel);
+      return result(out);
+    }),
+  tool("list_schedules", "List the channels' schedules: recurring and event-triggered tasks.", {},
+    async () => result(await sb("schedules"))),
+  tool("add_schedule",
+    "Schedule a task on a channel: every so often (every, at least 5m), or when a task in another channel ends (on: done:<channel> or failed:<channel>). Each run starts a fresh session and may take limit_min minutes (default 30).",
+    {
+      channel: z.string(),
+      text: z.string(),
+      every: z.string().optional().describe("a duration like 30m or 6h"),
+      on: z.string().optional().describe("done:<channel> or failed:<channel>"),
+      limit_min: z.number().int().optional(),
+    },
+    async ({ channel, text, every, on, limit_min }) => {
+      const args = ["schedule", "add", channel];
+      if (every) args.push("--every", every);
+      if (on) args.push("--on", on);
+      if (limit_min) args.push("--limit", String(limit_min));
+      return result(await sb(...args, "--", text));
+    }),
+  tool("pause_schedule", "Pause a schedule (only Luiz can resume it).", { schedule: z.string() },
+    async ({ schedule }) => result(await sb("schedule", "pause", schedule))),
   tool("speak",
     "Say something to Luiz. He hears it read aloud: one or two short sentences, no code, paths or lists.",
     { text: z.string() },
@@ -103,7 +155,9 @@ Workers are opencode agents in sandboxed containers, each working in one project
 
 A message you send a worker is delivered when it is idle, and its result reaches you later as a [switchboard event] message. Events come from the server, not from Luiz. When an event carries a result Luiz is waiting for, tell him briefly with speak; ignore events that need nothing from you, and never speak twice about the same thing.
 
-You cannot approve or deny prompts or stop sessions: only Luiz can, from his phone. Starting a worker may need his approval (get_settings); if a start is waiting for him, say so.`;
+You cannot approve or deny prompts or stop sessions: only Luiz can, from his phone. Starting a worker may need his approval (get_settings); if a start is waiting for him, say so.
+
+Channels are Luiz's topic threads (list_channels): each has its own worker, folder and task queue, and Luiz talks to them directly too. Route work that belongs to a channel with send_to_channel instead of starting a worker on its folder: pass continue when it builds on the channel's current work and fresh when it is unrelated, and a one-line why. You never see a channel's conversation, only its status and a one-line summary, and you hear when a channel you sent work to is done or failed: tell Luiz briefly. For work across several projects, send one task per channel and track only their statuses. A new channel may wait for Luiz's approval.`;
 
 // ---- the conversation ----
 
@@ -183,7 +237,34 @@ async function run() {
 
 // ---- events from the server, pushed into the conversation ----
 
+// Channels this session sent work to, by name: their done or failed status
+// is news for it. Nothing else about a channel reaches it.
+const routed = new Set();
+
+function describeChannel(e) {
+  switch (e.type) {
+    case "channel.status": {
+      const i = (e.text || "").indexOf(": ");
+      const name = i < 0 ? e.text : e.text.slice(0, i);
+      const summary = i < 0 ? "" : e.text.slice(i + 2);
+      if ((e.status === "done" || e.status === "failed") && routed.has(name)) {
+        routed.delete(name);
+        return `channel ${name}: ${e.status} — ${summary || "(no summary)"}`;
+      }
+      if (e.status === "waiting" && routed.has(name)) return `channel ${name} is waiting for Luiz.`;
+      return null;
+    }
+    case "channel.prompt":
+      return `${e.text} It waits for Luiz to approve it.`;
+    case "schedule.paused":
+      return `a schedule paused: ${e.text || ""}`;
+    default:
+      return null;
+  }
+}
+
 function describe(e) {
+  if (e.channel) return describeChannel(e);
   if (!e.session || e.session === SESSION) return null;
   const who = `worker ${e.session}`;
   switch (e.type) {
@@ -205,7 +286,25 @@ function describe(e) {
   }
 }
 
+// After a reconnect, events may have been missed: catch up on the channels
+// this session is waiting for.
+async function resyncChannels() {
+  if (routed.size === 0) return;
+  const table = await sb("channels");
+  const done = [];
+  for (const row of table.split("\n").slice(1)) {
+    const [name, status] = row.trim().split(/\s+/);
+    if (routed.has(name) && (status === "done" || status === "failed")) {
+      routed.delete(name);
+      done.push(row.trim());
+    }
+  }
+  if (done.length) push("[switchboard event] while the event stream was down, channels finished:\n" + done.join("\n"));
+}
+
+let connects = 0;
 function watchEvents() {
+  if (connects++ > 0) resyncChannels();
   const p = spawn("switchboard", ["events"], { stdio: ["ignore", "pipe", "pipe"] });
   createInterface({ input: p.stdout }).on("line", (l) => {
     try {
