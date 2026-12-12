@@ -29,10 +29,13 @@ struct AppShell: View {
     /// The access page, and the top-bar button it zooms out of.
     @State private var access: AccessZoom?
     @State private var keyboardUp = false
-    /// A session's page, full screen over everything.
+    /// A session's page, zooming out of its floating card (or strip).
     @State private var page: PageID?
+    /// A session's page with no source to zoom from: it slides up.
+    @State private var slidePage: PageID?
+    /// The session tapped in Sessions: its page opens once the cover is gone.
+    @State private var afterSessions: String?
     @State private var path: NavigationPath
-    @State private var dragDown: CGFloat = 0
     /// The hands-free conversation: here, so it outlives the chat.
     @State private var voice = VoiceMode()
     @Namespace private var zoom
@@ -55,7 +58,7 @@ struct AppShell: View {
             if !r.terminal && first == nil && p.isEmpty { first = PageID(id: r.id) } else { p.append(r) }
         }
         _path = State(initialValue: p)
-        _page = State(initialValue: first)
+        _slidePage = State(initialValue: first)
         // SB_TAB=tasks|make: start on that tab; SB_SIDEBAR=1: with the sidebar open (screenshots).
         _tab = State(initialValue: env["SB_TAB"] == "tasks" ? .tasks : env["SB_TAB"] == "make" ? .make : .chat)
         _showSidebar = State(initialValue: env["SB_SIDEBAR"] == "1")
@@ -91,6 +94,7 @@ struct AppShell: View {
     /// The pill in the voice row: back to the main chat, where the orb is.
     private func backToMainChat() {
         page = nil
+        slidePage = nil
         access = nil
         showSessions = false
         path = NavigationPath()
@@ -110,10 +114,17 @@ struct AppShell: View {
         }
         .background(Theme.bg.ignoresSafeArea())
         .environment(voice)
-        .fullScreenCover(isPresented: $showSessions) {
+        // Sessions slides up on `motion.cover` over `scrimCover`; the tapped
+        // session's page opens once the cover has slid away.
+        .sessionsCover(isPresented: $showSessions, onDismissed: {
+            if let id = afterSessions {
+                afterSessions = nil
+                slidePage = PageID(id: id)
+            }
+        }) {
             voiceRow(SessionsSheet(api: api) { s in
+                afterSessions = s.id
                 showSessions = false
-                page = PageID(id: s.id)
             }, shown: voiceActive)
             .environment(voice)
             .environment(\.voiceInComposer, false)
@@ -123,8 +134,12 @@ struct AppShell: View {
                 .environment(voice)
                 .navigationTransition(.zoom(sourceID: a.source, in: zoom))
         }
+        // The session page: zooming out of its card, or sliding up (`motion.slideUp`).
         .fullScreenCover(item: $page) { p in
-            cover(p)
+            zoomCover(p)
+        }
+        .sessionPageSlideUp(item: $slidePage) { p in
+            sessionPage(p)
         }
         .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillShowNotification)) { _ in
             keyboardUp = true
@@ -229,12 +244,12 @@ struct AppShell: View {
         .environment(\.openRoute) { open($0) }
         .environment(\.openChannel) { id in Task { await show(channel: id) } }
         .environment(\.openPageZoomed) { id in page = PageID(id: id, zoom: true) }
-        .environment(\.openPageSliding) { id in page = PageID(id: id) }
+        .environment(\.openPageSliding) { id in slidePage = PageID(id: id) }
         .environment(\.zoomNamespace, zoom)
         // The floating card is the session page's zoom source, and tucks
         // into its strip while another screen is over the chat.
         .environment(\.floatZoom, zoom)
-        .environment(\.floatAutoTuck, access != nil || showSessions || page != nil)
+        .environment(\.floatAutoTuck, access != nil || showSessions || page != nil || slidePage != nil)
         .environment(\.voiceInComposer, false)
     }
 
@@ -386,6 +401,7 @@ struct AppShell: View {
     private func show(channel id: String) async {
         guard let c = try? await api.channels().first(where: { $0.id == id }) else { return }
         page = nil
+        slidePage = nil
         path = NavigationPath()
         withAnimation(Motion.panel.animation) {
             tab = .chat
@@ -398,45 +414,37 @@ struct AppShell: View {
     private func open(_ r: Route) {
         if r.terminal {
             page = nil
+            slidePage = nil
             path.append(r)
         } else {
             // From the chat, the floating card is the source (`floatZoom`,
             // the session's id): the page zooms out of it. Elsewhere, and
             // from message Details (`openPageSliding`), it slides up.
-            page = PageID(id: r.id, zoom: tab == .chat && path.isEmpty && access == nil && !showSessions)
+            if tab == .chat && path.isEmpty && access == nil && !showSessions {
+                page = PageID(id: r.id, zoom: true)
+            } else {
+                slidePage = PageID(id: r.id)
+            }
         }
     }
 
     // MARK: full-screen pages
 
-    /// The session page, full screen: zooms out of the floating card when
-    /// it came from one (`motion.zoom`, interactive swipe-down back into
-    /// it), else slides up (`motion.slideUp`) and is pulled down to close.
-    @ViewBuilder private func cover(_ p: PageID) -> some View {
-        let content = voiceRow(SessionPage(api: api, sessionID: p.id), shown: voiceActive)
+    /// The session page's content, with the voice row above its own top bar.
+    private func sessionPage(_ p: PageID) -> some View {
+        voiceRow(SessionPage(api: api, sessionID: p.id), shown: voiceActive)
             .environment(\.openRoute) { open($0) }
             .environment(voice)
             .environment(\.voiceInComposer, false)
+    }
+
+    /// The session page zooming out of its floating card or strip
+    /// (`motion.zoom`); the system's interactive swipe-down flies it back.
+    private func zoomCover(_ p: PageID) -> some View {
+        sessionPage(p)
             .overlay(alignment: .top) { pageGrabber }
             .presentationBackground(Theme.bg)
-        if p.zoom {
-            content.navigationTransition(.zoom(sourceID: ShellZoom.page(p.id), in: zoom))
-        } else {
-            content
-                .offset(y: dragDown)
-                .simultaneousGesture(
-                    DragGesture(minimumDistance: 20)
-                        .onChanged { v in
-                            if v.startLocation.y < 120 { dragDown = max(0, v.translation.height) }
-                        }
-                        .onEnded { v in
-                            if dragDown > 120 || (v.startLocation.y < 120 && v.predictedEndTranslation.height > 300) {
-                                page = nil
-                            }
-                            withAnimation(Motion.slideUp.animation) { dragDown = 0 }
-                        }
-                )
-        }
+            .navigationTransition(.zoom(sourceID: ShellZoom.page(p.id), in: zoom))
     }
 
     /// `sizeGrabberPage` at y 66, just below the island (§3.5).
