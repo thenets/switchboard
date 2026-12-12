@@ -121,8 +121,8 @@ enum FloatSide: String {
 /// The card's geometry: where a released card settles, whether it tucks
 /// into a side, and the order of the stack. Pure, for tests.
 enum FloatLayout {
-    /// How much of a tucked card stays on screen.
-    static let strip: CGFloat = 18
+    /// How much of a tucked card stays on screen (29 pt in the reference).
+    static let strip: CGFloat = 29
     static let margin: CGFloat = 8
     /// A card released with more than this much of its width past a side
     /// tucks into it.
@@ -131,22 +131,22 @@ enum FloatLayout {
     /// Where a card released at `predicted` (its center at the end of the
     /// fling, unclamped) comes to rest: tucked into a side, or against the
     /// nearer side's edge.
-    static func settle(predicted p: CGPoint, size: CGSize, area: CGSize) -> (center: CGPoint, side: FloatSide) {
+    static func settle(predicted p: CGPoint, size: CGSize, area: CGSize, margin m: CGFloat = margin) -> (center: CGPoint, side: FloatSide) {
         let half = size.width / 2
         let pastLeading = max(0, half - p.x) / size.width
         let pastTrailing = max(0, p.x + half - area.width) / size.width
-        let y = clamp(p, size: size, area: area).y
+        let y = clamp(p, size: size, area: area, margin: m).y
         if pastLeading > tuckPast { return (CGPoint(x: tuckedX(.leading, size: size, area: area), y: y), .leading) }
         if pastTrailing > tuckPast { return (CGPoint(x: tuckedX(.trailing, size: size, area: area), y: y), .trailing) }
         // Otherwise it snaps to the nearer side, never left mid-screen.
         let x = p.x < area.width / 2 ? -CGFloat.infinity : CGFloat.infinity
-        return (clamp(CGPoint(x: x, y: p.y), size: size, area: area), .none)
+        return (clamp(CGPoint(x: x, y: p.y), size: size, area: area, margin: m), .none)
     }
 
     /// Keeps the whole card inside the area.
-    static func clamp(_ p: CGPoint, size: CGSize, area: CGSize) -> CGPoint {
+    static func clamp(_ p: CGPoint, size: CGSize, area: CGSize, margin m: CGFloat = margin) -> CGPoint {
         func fit(_ v: CGFloat, _ len: CGFloat, _ room: CGFloat) -> CGFloat {
-            let lo = len / 2 + margin, hi = room - len / 2 - margin
+            let lo = len / 2 + m, hi = room - len / 2 - m
             return hi < lo ? room / 2 : min(max(v, lo), hi)
         }
         return CGPoint(x: fit(p.x, size.width, area.width), y: fit(p.y, size.height, area.height))
@@ -162,19 +162,19 @@ enum FloatLayout {
     }
 
     /// The center for a stored position (fractions of the free room, 0…1).
-    static func center(fx: Double, fy: Double, side: FloatSide, size: CGSize, area: CGSize) -> CGPoint {
+    static func center(fx: Double, fy: Double, side: FloatSide, size: CGSize, area: CGSize, margin m: CGFloat = margin) -> CGPoint {
         let fx = fx.isFinite ? min(max(fx, 0), 1) : 1, fy = fy.isFinite ? min(max(fy, 0), 1) : 0
-        let x = margin + size.width / 2 + CGFloat(fx) * max(0, area.width - size.width - 2 * margin)
-        let y = margin + size.height / 2 + CGFloat(fy) * max(0, area.height - size.height - 2 * margin)
-        let p = clamp(CGPoint(x: x, y: y), size: size, area: area)
+        let x = m + size.width / 2 + CGFloat(fx) * max(0, area.width - size.width - 2 * m)
+        let y = m + size.height / 2 + CGFloat(fy) * max(0, area.height - size.height - 2 * m)
+        let p = clamp(CGPoint(x: x, y: y), size: size, area: area, margin: m)
         return side == .none ? p : CGPoint(x: tuckedX(side, size: size, area: area), y: p.y)
     }
 
     /// The stored fractions for a center (inverse of `center`).
-    static func fractions(_ p: CGPoint, size: CGSize, area: CGSize) -> (fx: Double, fy: Double) {
-        let roomX = area.width - size.width - 2 * margin, roomY = area.height - size.height - 2 * margin
-        let fx = roomX > 0 ? (p.x - size.width / 2 - margin) / roomX : 1
-        let fy = roomY > 0 ? (p.y - size.height / 2 - margin) / roomY : 0
+    static func fractions(_ p: CGPoint, size: CGSize, area: CGSize, margin m: CGFloat = margin) -> (fx: Double, fy: Double) {
+        let roomX = area.width - size.width - 2 * m, roomY = area.height - size.height - 2 * m
+        let fx = roomX > 0 ? (p.x - size.width / 2 - m) / roomX : 1
+        let fy = roomY > 0 ? (p.y - size.height / 2 - m) / roomY : 0
         return (Double(min(max(fx, 0), 1)), Double(min(max(fy, 0), 1)))
     }
 
@@ -193,16 +193,51 @@ extension EnvironmentValues {
     @Entry var openRoute: @MainActor (Route) -> Void = { _ in }
 }
 
-/// Workers floating over the main session's screen, like the iPhone's
-/// "Claude needs you" stack: drag the card anywhere, flip with ‹ › (the
-/// cards shuffle), tap to open the worker's terminal, push it into a side
-/// to tuck it away.
+/// The "needs you" card's colours and words, measured from the reference.
+enum NeedsYou {
+    /// The card: #AF4F34.
+    static let orange = Color(red: 175 / 255, green: 79 / 255, blue: 52 / 255)
+    /// A worker that doesn't need him: the deep accent.
+    static let calm = Theme.accentDeep
+    /// The strip a tucked card leaves: #91422B.
+    static let strip = Color(red: 145 / 255, green: 66 / 255, blue: 43 / 255)
+    static let chip = Color(red: 57 / 255, green: 57 / 255, blue: 55 / 255)
+    static let screen = Color(red: 14 / 255, green: 14 / 255, blue: 12 / 255)
+
+    static func title(_ w: AgentSession) -> String {
+        switch w.status {
+        case "waiting": "Needs you"
+        case "busy", "running", "starting": "Working"
+        case "idle", "done": "Your turn"
+        default: w.status.capitalized
+        }
+    }
+
+    static func action(_ w: AgentSession) -> String {
+        switch w.status {
+        case "waiting": "Answer"
+        case "busy", "running", "starting": "Watch \(w.agent)"
+        default: "Reply to \(w.agent)"
+        }
+    }
+
+    static func tint(_ w: AgentSession) -> Color { w.status == "waiting" ? orange : calm }
+}
+
+/// Workers floating over the chat, like the iPhone's "needs you" stack:
+/// an orange card at the top right showing the worker's screen. Drag it
+/// anywhere (it snaps to a side), flip with ‹ › (the cards shuffle), tap
+/// to open the worker's terminal, hold to enlarge it, × or a push past a
+/// side tucks it into a strip with ‹ and a count.
 struct FloatingSessions: View {
     let api: API
     let workers: [AgentSession]
     @Environment(\.openRoute) private var open
 
-    static let cardSize = CGSize(width: 200, height: 150)
+    /// 143 × 215 pt in the reference.
+    static let cardSize = CGSize(width: 143, height: 215)
+    /// From the screen's sides (16 pt in the reference).
+    static let edge: CGFloat = 16
 
     @AppStorage("floatX") private var fx = 1.0
     @AppStorage("floatY") private var fy = 0.0
@@ -217,6 +252,10 @@ struct FloatingSessions: View {
     @State private var departing: (id: String, by: Int)?
     @State private var refreshLater = false
     @State private var firstPick = ProcessInfo.processInfo.environment["SB_FLOAT"].flatMap(Int.init)
+    /// The worker shown enlarged in the middle (hold the card).
+    @State private var enlarged: AgentSession?
+    /// A hold just enlarged it: the tap that ends it doesn't open.
+    @State private var held = false
 
     var body: some View {
         GeometryReader { geo in
@@ -225,16 +264,27 @@ struct FloatingSessions: View {
                 Color.clear.allowsHitTesting(false)
                 if !workers.isEmpty && area.width > 0 && area.height > 0 {
                     let size = Self.cardSize
-                    let rest = FloatLayout.center(fx: fx, fy: fy, side: side, size: size, area: area)
+                    let rest = FloatLayout.center(fx: fx, fy: fy, side: side, size: size, area: area, margin: Self.edge)
+                    let tucked = side != .none && dragging == nil
                     deck(size: size)
+                        .opacity(tucked ? 0 : 1)
+                        .accessibilityHidden(tucked)
                         .frame(width: size.width, height: size.height)
-                        .overlay { if side != .none && dragging == nil { strip } }
+                        .overlay { if tucked { strip.transition(.opacity) } }
                         .accessibilityElement(children: .contain)
                         .accessibilityIdentifier("floatCard")
                         .contentShape(Rectangle())
                         // Any touch that moves drags, wherever it starts,
                         // even on a button; only a still tap opens.
                         .highPriorityGesture(move(rest: rest, size: size, area: area))
+                        // Hold it still: it opens enlarged in the middle.
+                        .simultaneousGesture(LongPressGesture(minimumDuration: 0.45).onEnded { _ in
+                            guard !tucked, dragging == nil, let id = picker.selectedID,
+                                  let w = workers.first(where: { $0.id == id }) else { return }
+                            held = true
+                            UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+                            quietly { enlarged = w }
+                        })
                         .position(dragging ?? rest)
                 }
             }
@@ -247,6 +297,17 @@ struct FloatingSessions: View {
         }
         .onChange(of: workers) { refresh() }
         .task(id: picker.selectedID) { await fetchLoop() }
+        .fullScreenCover(item: $enlarged) { w in
+            NeedsYouModal(api: api, worker: w, rows: screens[w.id] ?? []) {
+                held = false
+                quietly { enlarged = nil }
+            } openTerminal: {
+                held = false
+                quietly { enlarged = nil }
+                open(Route(id: w.id, terminal: true))
+            }
+            .presentationBackground(.clear)
+        }
     }
 
     private var waitingCount: Int { workers.filter { $0.status == "waiting" }.count }
@@ -259,6 +320,13 @@ struct FloatingSessions: View {
             picker.select(index: n)
             firstPick = nil
         }
+    }
+
+    /// Without the cover's slide: the modal brings its own animation.
+    private func quietly(_ body: () -> Void) {
+        var t = Transaction()
+        t.disablesAnimations = true
+        withTransaction(t, body)
     }
 
     // MARK: moving and tucking
@@ -275,8 +343,8 @@ struct FloatingSessions: View {
                 let start = dragStart ?? rest
                 let predicted = CGPoint(x: start.x + v.predictedEndTranslation.width,
                                         y: start.y + v.predictedEndTranslation.height)
-                let (center, newSide) = FloatLayout.settle(predicted: predicted, size: size, area: area)
-                let f = FloatLayout.fractions(center, size: size, area: area)
+                let (center, newSide) = FloatLayout.settle(predicted: predicted, size: size, area: area, margin: Self.edge)
+                let f = FloatLayout.fractions(center, size: size, area: area, margin: Self.edge)
                 withAnimation(.spring(duration: 0.35, bounce: 0.2)) {
                     fx = f.fx
                     fy = f.fy
@@ -287,38 +355,44 @@ struct FloatingSessions: View {
             }
     }
 
+    /// The card slides back out of the strip (0.3 s in the reference).
     private func untuck() {
-        withAnimation(.spring(duration: 0.35, bounce: 0.2)) {
+        withAnimation(.spring(duration: 0.32, bounce: 0.12)) {
             fx = side == .leading ? 0 : 1
             side = .none
         }
     }
 
+    /// The card slides into the nearer side, leaving the strip.
     private func tuck() {
-        withAnimation(.spring(duration: 0.35, bounce: 0.2)) {
+        withAnimation(.spring(duration: 0.3, bounce: 0.05)) {
             side = fx < 0.5 ? .leading : .trailing
         }
     }
 
-    /// What shows of a tucked card: its edge, a chevron and the count.
+    /// What shows of a tucked card: an orange tab with ‹ and the count.
     private var strip: some View {
-        let tint: Color = waitingCount > 0 ? .orange : .accentColor
+        let r: CGFloat = 13
         return HStack(spacing: 0) {
             if side == .leading { Spacer(minLength: 0) }
-            VStack(spacing: 4) {
+            ZStack {
+                UnevenRoundedRectangle(
+                    topLeadingRadius: side == .leading ? 0 : r, bottomLeadingRadius: side == .leading ? 0 : r,
+                    bottomTrailingRadius: side == .leading ? r : 0, topTrailingRadius: side == .leading ? r : 0,
+                    style: .continuous)
+                    .fill(NeedsYou.strip)
                 Image(systemName: side == .leading ? "chevron.right" : "chevron.left")
-                    .font(.caption.weight(.bold))
+                    .font(.system(size: 19, weight: .medium))
+                    .foregroundStyle(.white)
                 Text("\(waitingCount > 0 ? waitingCount : workers.count)")
-                    .font(.caption2.weight(.bold)).monospacedDigit()
+                    .font(.system(size: 13, weight: .semibold)).monospacedDigit()
+                    .foregroundStyle(.white)
+                    .offset(y: 31)
             }
-            .foregroundStyle(.white)
             .frame(width: FloatLayout.strip)
             .frame(maxHeight: .infinity)
-            .background(tint, in: UnevenRoundedRectangle(
-                topLeadingRadius: side == .trailing ? 10 : 0, bottomLeadingRadius: side == .trailing ? 10 : 0,
-                bottomTrailingRadius: side == .leading ? 10 : 0, topTrailingRadius: side == .leading ? 10 : 0))
             // A 44 pt target, though only the strip shows.
-            .frame(width: 44)
+            .frame(width: 44, alignment: side == .leading ? .trailing : .leading)
             .contentShape(Rectangle())
             .offset(x: side == .leading ? (44 - FloatLayout.strip) / 2 : -(44 - FloatLayout.strip) / 2)
             .onTapGesture { untuck() }
@@ -342,8 +416,8 @@ struct FloatingSessions: View {
                     card(w, front: item.depth == 0)
                         .frame(width: size.width, height: size.height)
                         .scaleEffect(1 - 0.06 * CGFloat(item.depth))
-                        .offset(y: 7 * CGFloat(item.depth))
-                        .brightness(-0.04 * Double(item.depth))
+                        .offset(y: 8 * CGFloat(item.depth))
+                        .brightness(-0.08 * Double(item.depth))
                         .offset(x: departingOffset(item.id, size: size))
                         .rotationEffect(.degrees(departingTilt(item.id)))
                         .zIndex(-Double(item.depth))
@@ -381,77 +455,21 @@ struct FloatingSessions: View {
     }
 
     private func card(_ w: AgentSession, front: Bool) -> some View {
-        VStack(alignment: .leading, spacing: 0) {
-            header(w, front: front)
-            screen(w)
-                .accessibilityElement(children: .ignore)
-                .accessibilityLabel("Open \(w.label)'s terminal")
-                .accessibilityAddTraits(.isButton)
-                .accessibilityAction { open(Route(id: w.id, terminal: true)) }
-            footer(w)
-        }
-        .contentShape(RoundedRectangle(cornerRadius: 14))
-        .onTapGesture { open(Route(id: w.id, terminal: true)) }
-        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 14))
-        .overlay(RoundedRectangle(cornerRadius: 14)
-            .strokeBorder(w.status == "waiting" ? Color.orange : Color.secondary.opacity(0.3),
-                          lineWidth: w.status == "waiting" ? 2 : 0.5))
-        .overlay { if front { arrows } }
-        .overlay(alignment: .topLeading) { if front { badge } }
-        .shadow(color: .black.opacity(front ? 0.2 : 0.08), radius: front ? 10 : 4, y: 3)
-    }
-
-    /// How many workers need him, like the iPhone's stack badge.
-    @ViewBuilder private var badge: some View {
-        if waitingCount > 0 {
-            Text("\(waitingCount)")
-                .font(.caption2.weight(.bold)).monospacedDigit()
-                .foregroundStyle(.white)
-                .frame(minWidth: 18, minHeight: 18)
-                .background(.orange, in: Circle())
-                .offset(x: -6, y: -6)
-                .accessibilityLabel("\(waitingCount) need you")
-        }
-    }
-
-    private func header(_ w: AgentSession, front: Bool) -> some View {
-        HStack(spacing: 5) {
-            Circle().fill(dot(w.status)).frame(width: 6, height: 6)
-            Text(w.label).font(.caption2.weight(.semibold)).lineLimit(1).minimumScaleFactor(0.8)
-                .accessibilityIdentifier(front ? "floatTitle" : "")
-            Spacer(minLength: 2)
-            Button { tuck() } label: {
-                Image(systemName: "xmark").font(.system(size: 9, weight: .bold)).frame(width: 22, height: 22)
+        NeedsYouCard(worker: w, rows: screens[w.id] ?? [], unreadable: unreadable.contains(w.id),
+                     large: false, front: front, onClose: { tuck() })
+            .overlay { if front { arrows } }
+            .contentShape(RoundedRectangle(cornerRadius: 17))
+            .onTapGesture {
+                // The finger that held it to enlarge it lifts here too.
+                if held { held = false; return }
+                open(Route(id: w.id, terminal: true))
             }
-            .buttonStyle(.plain)
-            .foregroundStyle(.secondary)
-            .accessibilityLabel("Tuck the workers away")
-        }
-        .padding(.leading, 9).padding(.trailing, 3).padding(.vertical, 2)
+            .accessibilityAction(named: "Enlarge") { quietly { enlarged = w } }
+            .shadow(color: .black.opacity(front ? 0.45 : 0.2), radius: front ? 14 : 6, y: 4)
     }
 
-    private func screen(_ w: AgentSession) -> some View {
-        let rows = screens[w.id] ?? []
-        let bad = unreadable.contains(w.id)
-        return VStack(alignment: .leading, spacing: 0) {
-            if rows.isEmpty {
-                Text(bad ? "Can't read the screen." : "…").foregroundStyle(.secondary)
-            }
-            ForEach(Array(rows.enumerated()), id: \.offset) { _, row in
-                Text(row).lineLimit(1).truncationMode(.tail)
-            }
-        }
-        .font(.system(size: 8, design: .monospaced))
-        .opacity(bad ? 0.5 : 1)
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomLeading)
-        .clipped()
-        .padding(.horizontal, 8).padding(.vertical, 4)
-        .background(.black.opacity(0.06))
-        .contentShape(Rectangle())
-    }
-
-    /// ‹ and ›: round, see-through buttons halfway down each side, as in
-    /// Claude Duet; each takes a 44 pt touch though it shows 30 pt.
+    /// ‹ and ›: round, see-through buttons halfway down each side; each
+    /// takes a 44 pt touch though it shows 26 pt.
     @ViewBuilder private var arrows: some View {
         if picker.count > 1 {
             HStack(spacing: 0) {
@@ -459,46 +477,23 @@ struct FloatingSessions: View {
                 Spacer(minLength: 0)
                 arrow(1, "chevron.right", "Next worker")
             }
-            .padding(.horizontal, -3)
+            .padding(.horizontal, -9)
         }
     }
 
     private func arrow(_ by: Int, _ symbol: String, _ label: String) -> some View {
         Button { flip(by) } label: {
             Image(systemName: symbol)
-                .font(.system(size: 13, weight: .bold))
+                .font(.system(size: 11, weight: .bold))
                 .foregroundStyle(.white)
-                .frame(width: 30, height: 30)
-                .background(.black.opacity(0.45), in: Circle())
-                .overlay(Circle().strokeBorder(.white.opacity(0.15), lineWidth: 0.5))
+                .frame(width: 26, height: 26)
+                .background(.black.opacity(0.6), in: Circle())
+                .overlay(Circle().strokeBorder(.white.opacity(0.18), lineWidth: 0.5))
                 .frame(width: 44, height: 44)
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .accessibilityLabel(label)
-    }
-
-    private func footer(_ w: AgentSession) -> some View {
-        HStack(spacing: 0) {
-            Spacer(minLength: 0)
-            if let i = picker.index {
-                Text("\(i + 1)/\(picker.count)").font(.system(size: 9)).monospacedDigit().foregroundStyle(.secondary)
-                    .padding(.trailing, 6)
-            }
-            StatusBadge(status: w.status).scaleEffect(0.85)
-            Spacer(minLength: 0)
-        }
-        .frame(height: 24)
-        .padding(.horizontal, 2).padding(.vertical, 2)
-    }
-
-    private func dot(_ status: String) -> Color {
-        switch status {
-        case "waiting": .orange
-        case "busy", "running", "starting": .blue
-        case "idle": .green
-        default: .secondary
-        }
     }
 
     /// The front card's screen every 1.5 s, the others' every 6 s; nothing
@@ -519,11 +514,204 @@ struct FloatingSessions: View {
 
     private func fetch(_ id: String) async {
         do {
-            screens[id] = TerminalText.tail(try await api.screen(session: id), count: 9)
+            screens[id] = TerminalText.tail(try await api.screen(session: id), count: 40)
             unreadable.remove(id)
         } catch {
             unreadable.insert(id)
         }
+    }
+}
+
+/// One "needs you" card: an orange card with × and two lines of words, the
+/// worker's screen on black below, and a chip with its title. `large` is
+/// the enlarged one in the middle of the screen.
+struct NeedsYouCard: View {
+    let worker: AgentSession
+    let rows: [String]
+    var unreadable = false
+    let large: Bool
+    var front = true
+    var onClose: (() -> Void)?
+
+    var body: some View {
+        let r: CGFloat = large ? 26 : 17
+        VStack(alignment: .leading, spacing: 0) {
+            header
+            screen
+                .clipShape(UnevenRoundedRectangle(bottomLeadingRadius: r - 2, bottomTrailingRadius: r - 2, style: .continuous))
+                .padding([.horizontal, .bottom], large ? 3 : 2)
+        }
+        .background(NeedsYou.tint(worker), in: RoundedRectangle(cornerRadius: r, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: r, style: .continuous)
+            .strokeBorder(.white.opacity(0.16), lineWidth: 0.6))
+    }
+
+    @ViewBuilder private var header: some View {
+        if large {
+            Text(NeedsYou.title(worker))
+                .font(.system(size: 21, weight: .semibold))
+                .foregroundStyle(.white)
+                .padding(.leading, 24)
+                .frame(maxWidth: .infinity, minHeight: 70, alignment: .leading)
+        } else {
+            VStack(alignment: .leading, spacing: 0) {
+                HStack(spacing: 7) {
+                    if let onClose {
+                        Button(action: onClose) {
+                            Image(systemName: "xmark")
+                                .font(.system(size: 12, weight: .semibold))
+                                .foregroundStyle(.white)
+                                .frame(width: 24, height: 24)
+                                .background(.black.opacity(0.62), in: Circle())
+                                .padding(6)
+                                .contentShape(Rectangle())
+                                .padding(-6)
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("Tuck the workers away")
+                    }
+                    Text(NeedsYou.title(worker))
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(.white)
+                        .lineLimit(1)
+                }
+                .padding(.leading, 7).padding(.top, 8)
+                Text(NeedsYou.action(worker))
+                    .font(.system(size: 13, weight: .medium))
+                    .foregroundStyle(.white.opacity(0.92))
+                    .lineLimit(1)
+                    .padding(.leading, 10).padding(.top, 6)
+            }
+            .frame(maxWidth: .infinity, minHeight: 56, maxHeight: 56, alignment: .topLeading)
+        }
+    }
+
+    private var screen: some View {
+        let size: CGFloat = large ? 7 : 5.5
+        return VStack(alignment: .leading, spacing: large ? 2.4 : 2) {
+            if rows.isEmpty {
+                Text(unreadable ? "Can't read the screen." : "…").foregroundStyle(.secondary)
+            }
+            ForEach(Array(rows.enumerated()), id: \.offset) { _, row in
+                Text(row).lineLimit(1).truncationMode(.tail)
+            }
+        }
+        .font(.system(size: size, design: .monospaced))
+        .foregroundStyle(Theme.text.opacity(unreadable ? 0.5 : 0.95))
+        .padding(.horizontal, large ? 8 : 5)
+        .padding(.bottom, large ? 10 : 32)
+        .frame(maxWidth: .infinity, minHeight: 0, maxHeight: .infinity, alignment: .bottomLeading)
+        .clipped()
+        .padding(.top, 4)
+        .background(NeedsYou.screen)
+        .overlay(alignment: .bottom) { if !large { chip } }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("Open \(worker.label)'s terminal")
+        .accessibilityAddTraits(.isButton)
+    }
+
+    private var chip: some View {
+        HStack(spacing: 5) {
+            Image(systemName: "chevron.left.forwardslash.chevron.right")
+                .font(.system(size: 9, weight: .bold))
+            Text(worker.label)
+                .font(.system(size: 12.5, weight: .semibold))
+                .lineLimit(1).truncationMode(.tail)
+                .accessibilityIdentifier(front ? "floatTitle" : "")
+        }
+        .foregroundStyle(.white)
+        .padding(.horizontal, 8)
+        .frame(maxWidth: .infinity, minHeight: 21)
+        .background(NeedsYou.chip, in: Capsule())
+        .padding(.horizontal, 4).padding(.bottom, 6)
+    }
+}
+
+/// The card enlarged in the middle, over a blurred screen: × and … at the
+/// top, the worker's title and "Answer" under it, and Close.
+struct NeedsYouModal: View {
+    let api: API
+    let worker: AgentSession
+    @State var rows: [String]
+    let close: () -> Void
+    let openTerminal: () -> Void
+
+    @State private var shown = false
+
+    var body: some View {
+        ZStack {
+            Rectangle().fill(.ultraThinMaterial)
+                .overlay(Color.black.opacity(0.18))
+                .ignoresSafeArea()
+                .opacity(shown ? 1 : 0)
+                .onTapGesture { dismiss() }
+            VStack(spacing: 0) {
+                HStack {
+                    round("xmark", "Close") { dismiss() }
+                    Spacer()
+                    Menu {
+                        Button { openTerminal() } label: { Label("Open terminal", systemImage: "terminal") }
+                    } label: { roundLabel("ellipsis") }
+                        .accessibilityLabel("More")
+                }
+                .padding(.horizontal, 16).padding(.top, 9)
+                .opacity(shown ? 1 : 0)
+                Spacer(minLength: 0)
+            }
+            VStack(spacing: 0) {
+                NeedsYouCard(worker: worker, rows: rows, large: true)
+                    .frame(width: 252, height: 375)
+                    .shadow(color: .black.opacity(0.5), radius: 24, y: 8)
+                    .onTapGesture { openTerminal() }
+                    .accessibilityElement(children: .contain)
+                    .accessibilityIdentifier("needsYouLarge")
+                HStack(spacing: 5) {
+                    Image(systemName: "chevron.left.forwardslash.chevron.right").font(.system(size: 11, weight: .bold))
+                    Text(worker.label).font(.system(size: 15, weight: .semibold)).lineLimit(1)
+                }
+                .foregroundStyle(Theme.text)
+                .frame(maxWidth: 255)
+                .padding(.top, 10)
+                Text(NeedsYou.action(worker))
+                    .font(.system(size: 13, weight: .medium)).foregroundStyle(Theme.text.opacity(0.9))
+                    .padding(.top, 2)
+                Button { dismiss() } label: {
+                    Text("Close").font(.system(size: 15, weight: .medium)).foregroundStyle(Theme.text)
+                        .padding(.horizontal, 20).frame(height: 35)
+                        .background(.white.opacity(0.14), in: Capsule())
+                }
+                .buttonStyle(.plain)
+                .padding(.top, 33)
+            }
+            .scaleEffect(shown ? 1 : 0.55, anchor: UnitPoint(x: 0.8, y: 0.25))
+            .opacity(shown ? 1 : 0)
+            .offset(y: 18)
+        }
+        .preferredColorScheme(.dark)
+        .onAppear { withAnimation(.spring(duration: 0.42, bounce: 0.18)) { shown = true } }
+        .task {
+            while !Task.isCancelled {
+                if let s = try? await api.screen(session: worker.id) { rows = TerminalText.tail(s, count: 46) }
+                try? await Task.sleep(for: .seconds(1.5))
+            }
+        }
+    }
+
+    private func dismiss() {
+        withAnimation(.easeIn(duration: 0.2)) { shown = false } completion: { close() }
+    }
+
+    private func round(_ symbol: String, _ label: String, _ action: @escaping () -> Void) -> some View {
+        Button(action: action) { roundLabel(symbol) }.buttonStyle(.plain).accessibilityLabel(label)
+    }
+
+    private func roundLabel(_ symbol: String) -> some View {
+        Image(systemName: symbol)
+            .font(.system(size: 14, weight: .semibold))
+            .foregroundStyle(Theme.text)
+            .frame(width: 34, height: 34)
+            .background(.white.opacity(0.1), in: Circle())
+            .overlay(Circle().strokeBorder(.white.opacity(0.1), lineWidth: 0.5))
     }
 }
 
@@ -585,7 +773,7 @@ struct TerminalView: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .onGeometryChange(for: CGSize.self) { $0.size } action: { area = $0 }
-        .background(Color(.secondarySystemBackground))
+        .background(Theme.background)
         .background {
             KeyCatcher(active: $typing, onText: typed, onDelete: { press("BSpace") })
                 .frame(width: 1, height: 1).opacity(0.01)
