@@ -58,13 +58,14 @@ func healthyMac() *world {
 		files: map[string]fakeInfo{},
 		tools: map[string]bool{"tmux": true, "git": true, "docker": true, "colima": true},
 		run: fakeRun{
-			"/bin/tmux -V":                             "tmux 3.5a",
-			"/bin/git --version":                       "git version 2.47.0",
-			"/bin/docker --version":                    "Docker version 27.3.1",
-			"/bin/colima version":                      "colima version 0.8.1",
-			"docker version --format":                  "27.3.1",
-			"docker image inspect":                     "sha256:abc",
-			"launchctl print gui/501/" + service.Label: "gui/501/org.thenets.switchboard = {\n\tstate = running\n\tpid = 777\n}",
+			"/bin/tmux -V":                                      "tmux 3.5a",
+			"/bin/git --version":                                "git version 2.47.0",
+			"/bin/docker --version":                             "Docker version 27.3.1",
+			"/bin/colima version":                               "colima version 0.8.1",
+			"docker version --format":                           "27.3.1",
+			"docker image inspect":                              "sha256:abc",
+			"launchctl print gui/501/" + service.Label:          "gui/501/org.thenets.switchboard = {\n\tstate = running\n\tpid = 777\n}",
+			"launchctl print user/501/" + service.WatchdogLabel: "user/501/org.thenets.switchboard.watchdog = {\n\tstate = not running\n}",
 		},
 		busy: true,
 		hrep: &HealthReport{OK: true, Version: "1.4.0", Build: 812},
@@ -74,6 +75,7 @@ func healthyMac() *world {
 	l := service.Layout{GOOS: "darwin", Home: home, UID: 501, DataDir: home + "/.local/share/switchboard",
 		ConfigHome: home + "/.config", LogDir: home + "/Library/Logs/Switchboard"}
 	w.files[l.ServiceFile()] = fakeInfo{mode: 0o644}
+	w.files[l.WatchdogFile()] = fakeInfo{mode: 0o644}
 	w.files[home+"/Library/LaunchAgents/homebrew.mxcl.colima.plist"] = fakeInfo{mode: 0o644}
 	w.files[home+"/.config/switchboard/anthropic-api-key"] = fakeInfo{size: 108, mode: 0o600}
 	w.files[home+"/.local/state/switchboard"] = fakeInfo{mode: fs.ModeDir | 0o700}
@@ -207,6 +209,21 @@ func TestPortTakenByAStranger(t *testing.T) {
 	r := find(t, w.results(), "health")
 	if r.Level != Fail || !r.Must || !strings.Contains(r.Detail, "is taken") {
 		t.Fatalf("%+v", r)
+	}
+}
+
+func TestWatchdog(t *testing.T) {
+	w := healthyMac()
+	if r := find(t, w.results(), "watchdog"); r.Level != OK {
+		t.Errorf("watchdog %+v", r)
+	}
+	delete(w.run, "launchctl print user/501/"+service.WatchdogLabel)
+	if r := find(t, w.results(), "watchdog"); r.Level != Warn || !strings.HasPrefix(r.Fix, "launchctl bootstrap user/501 ") {
+		t.Errorf("not loaded: %+v", r)
+	}
+	delete(w.files, w.env.Layout.WatchdogFile())
+	if r := find(t, w.results(), "watchdog"); r.Level != Warn || r.Fix != "switchboard install --lan" {
+		t.Errorf("not installed: %+v", r)
 	}
 }
 

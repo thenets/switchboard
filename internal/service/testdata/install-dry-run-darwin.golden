@@ -4,8 +4,10 @@ switchboard would:
   3. point $ROOT/home/.local/share/switchboard/current at versions/1.4.0
   4. make the log folder $ROOT/home/Library/Logs/Switchboard
   5. write $ROOT/home/Library/LaunchAgents/org.thenets.switchboard.plist
-  6. load it: launchctl bootstrap gui/501 $ROOT/home/Library/LaunchAgents/org.thenets.switchboard.plist
-  7. start it: launchctl kickstart gui/501/org.thenets.switchboard, and wait up to 30s for 127.0.0.1:7317
+  6. write $ROOT/home/Library/LaunchAgents/org.thenets.switchboard.watchdog.plist
+  7. load it: launchctl bootstrap gui/501 $ROOT/home/Library/LaunchAgents/org.thenets.switchboard.plist
+  8. start it: launchctl kickstart gui/501/org.thenets.switchboard, and wait up to 30s for 127.0.0.1:7317
+  9. load the watchdog (restarts it within 10 s if launchd doesn't): launchctl bootstrap user/501 $ROOT/home/Library/LaunchAgents/org.thenets.switchboard.watchdog.plist
 
 It starts at login (a LaunchAgent), not at boot: after a reboot it waits until you log in.
 Colima must come up too; serve waits for Docker, and switchboard doctor says if Colima won't start at login.

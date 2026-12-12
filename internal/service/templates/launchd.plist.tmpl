@@ -21,7 +21,11 @@
 		<string>{{xml .Value}}</string>
 {{- end}}
 	</dict>
-	<!-- Start at login, and again whenever it exits: a crash or a stop. -->
+	<!-- Start at login, and again whenever it exits: a crash, or a clean exit
+	     (the updater exits 0 on purpose and counts on a restart). launchd
+	     skips both while the GUI domain is in on-demand-only mode (seen on
+	     macOS 26: "pended nondemand spawn"), so the watchdog job
+	     (org.thenets.switchboard.watchdog) backs them up. -->
 	<key>RunAtLoad</key>
 	<true/>
 	<key>KeepAlive</key>

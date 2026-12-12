@@ -1,0 +1,37 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- Written by `switchboard install` (internal/service/templates/launchd-watchdog.plist.tmpl).
+     Remove it with `switchboard uninstall`, not by hand. docs/production.md, step 2.
+
+     Every {{.Interval}} s it starts {{comment .Target}} if that is loaded but not
+     running. launchd's own KeepAlive and RunAtLoad are "nondemand" spawns,
+     which launchd holds back while the GUI domain is in on-demand-only mode;
+     a kickstart is a demand and goes through. This job lives in the user
+     (Background) domain, which is not in that mode, so its timer fires. -->
+<plist version="1.0">
+<dict>
+	<key>Label</key>
+	<string>{{xml .Label}}</string>
+	<key>ProgramArguments</key>
+	<array>
+		<string>/bin/sh</string>
+		<string>-c</string>
+		<string>out=$(/bin/launchctl print {{xml .Target}} 2&gt;/dev/null) || exit 0
+case "$out" in *"state = running"*) exit 0 ;; esac
+echo "$(/bin/date '+%Y-%m-%d %H:%M:%S') {{xml .Target}} is not running: kickstart" &gt;&amp;2
+exec /bin/launchctl kickstart {{xml .Target}}</string>
+	</array>
+	<!-- The user domain, not the GUI one (see above). launchd loads it there
+	     itself when the user's domain comes up (at login). -->
+	<key>LimitLoadToSessionType</key>
+	<string>Background</string>
+	<key>RunAtLoad</key>
+	<true/>
+	<key>StartInterval</key>
+	<integer>{{.Interval}}</integer>
+	<key>StandardOutPath</key>
+	<string>{{xml .LogFile}}</string>
+	<key>StandardErrorPath</key>
+	<string>{{xml .LogFile}}</string>
+</dict>
+</plist>

@@ -20,10 +20,17 @@ import (
 )
 
 // Label is the launchd job's label; UnitName the systemd unit's name.
+// WatchdogLabel is the macOS watchdog job that restarts the server when
+// launchd's own KeepAlive does not (docs/production.md, step 2).
 const (
-	Label    = "org.thenets.switchboard"
-	UnitName = "switchboard.service"
+	Label         = "org.thenets.switchboard"
+	WatchdogLabel = "org.thenets.switchboard.watchdog"
+	UnitName      = "switchboard.service"
 )
+
+// WatchdogInterval is how often, in seconds, the watchdog looks: a crashed
+// server is back within about this long.
+const WatchdogInterval = 10
 
 // DefaultPATH reaches Homebrew's tmux, docker and colima (Apple silicon
 // and Intel) before the system's tools. launchd starts jobs with a bare
@@ -46,6 +53,14 @@ type Spec struct {
 	CrashLog    string   // launchd: stdout and stderr
 	Throttle    int      // seconds between restarts
 	StopTimeout int      // seconds before SIGKILL
+}
+
+// WatchdogSpec is what the watchdog's plist says.
+type WatchdogSpec struct {
+	Label    string
+	Target   string // the server's launchd target: gui/UID/Label
+	Interval int    // seconds between looks
+	LogFile  string // a line per restart it makes
 }
 
 // EnvVar is one environment variable of the service.
@@ -99,7 +114,7 @@ func systemdQuote(s string) string {
 	return `"` + strings.NewReplacer(`\`, `\\`, `"`, `\"`, "\n", `\n`).Replace(s) + `"`
 }
 
-func render(name string, s Spec) ([]byte, error) {
+func render(name string, s any) ([]byte, error) {
 	t, err := template.New(name).Funcs(funcs).Option("missingkey=error").ParseFS(templates, "templates/"+name)
 	if err != nil {
 		return nil, err
@@ -113,6 +128,14 @@ func render(name string, s Spec) ([]byte, error) {
 
 // RenderLaunchd is the LaunchAgent plist for s.
 func RenderLaunchd(s Spec) ([]byte, error) { return render("launchd.plist.tmpl", s) }
+
+// RenderWatchdog is the watchdog LaunchAgent's plist for s.
+func RenderWatchdog(s WatchdogSpec) ([]byte, error) {
+	if strings.ContainsAny(s.Target, "'\"$`\\ \n") {
+		return nil, fmt.Errorf("launchd target %q can't go in the watchdog's script", s.Target)
+	}
+	return render("launchd-watchdog.plist.tmpl", s)
+}
 
 // RenderSystemd is the systemd user unit for s.
 func RenderSystemd(s Spec) ([]byte, error) { return render("systemd.service.tmpl", s) }
@@ -145,11 +168,23 @@ func (l Layout) ServiceFile() string {
 	return filepath.Join(l.ConfigHome, "systemd", "user", UnitName)
 }
 
+// WatchdogFile is the watchdog's plist (macOS).
+func (l Layout) WatchdogFile() string {
+	return filepath.Join(l.Home, "Library", "LaunchAgents", WatchdogLabel+".plist")
+}
+
 // Domain is launchd's target for the user's GUI session.
 func (l Layout) Domain() string { return fmt.Sprintf("gui/%d", l.UID) }
 
 // Target is the launchd service target.
 func (l Layout) Target() string { return l.Domain() + "/" + Label }
+
+// UserDomain is launchd's per-user background domain, where the watchdog
+// runs: unlike the GUI domain it is not put in on-demand-only mode.
+func (l Layout) UserDomain() string { return fmt.Sprintf("user/%d", l.UID) }
+
+// WatchdogTarget is the watchdog's launchd target.
+func (l Layout) WatchdogTarget() string { return l.UserDomain() + "/" + WatchdogLabel }
 
 // Supported says whether install knows this OS.
 func (l Layout) Supported() error {

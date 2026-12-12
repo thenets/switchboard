@@ -1,0 +1,37 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- Written by `switchboard install` (internal/service/templates/launchd-watchdog.plist.tmpl).
+     Remove it with `switchboard uninstall`, not by hand. docs/production.md, step 2.
+
+     Every 10 s it starts gui/501/org.thenets.switchboard if that is loaded but not
+     running. launchd's own KeepAlive and RunAtLoad are "nondemand" spawns,
+     which launchd holds back while the GUI domain is in on-demand-only mode;
+     a kickstart is a demand and goes through. This job lives in the user
+     (Background) domain, which is not in that mode, so its timer fires. -->
+<plist version="1.0">
+<dict>
+	<key>Label</key>
+	<string>org.thenets.switchboard.watchdog</string>
+	<key>ProgramArguments</key>
+	<array>
+		<string>/bin/sh</string>
+		<string>-c</string>
+		<string>out=$(/bin/launchctl print gui/501/org.thenets.switchboard 2&gt;/dev/null) || exit 0
+case "$out" in *"state = running"*) exit 0 ;; esac
+echo "$(/bin/date '+%Y-%m-%d %H:%M:%S') gui/501/org.thenets.switchboard is not running: kickstart" &gt;&amp;2
+exec /bin/launchctl kickstart gui/501/org.thenets.switchboard</string>
+	</array>
+	<!-- The user domain, not the GUI one (see above). launchd loads it there
+	     itself when the user's domain comes up (at login). -->
+	<key>LimitLoadToSessionType</key>
+	<string>Background</string>
+	<key>RunAtLoad</key>
+	<true/>
+	<key>StartInterval</key>
+	<integer>10</integer>
+	<key>StandardOutPath</key>
+	<string>/Users/ana/Library/Logs/Switch &amp; board/watchdog.log</string>
+	<key>StandardErrorPath</key>
+	<string>/Users/ana/Library/Logs/Switch &amp; board/watchdog.log</string>
+</dict>
+</plist>

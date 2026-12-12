@@ -75,6 +75,64 @@ func TestRenderLaunchdGolden(t *testing.T) {
 	}
 }
 
+func TestRenderWatchdogGolden(t *testing.T) {
+	out, err := RenderWatchdog(WatchdogSpec{Label: WatchdogLabel, Target: "gui/501/" + Label,
+		Interval: WatchdogInterval, LogFile: "/Users/ana/Library/Logs/Switch & board/watchdog.log"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	golden(t, "launchd-watchdog.plist.golden", out)
+	for _, want := range []string{
+		"<key>LimitLoadToSessionType</key>\n\t<string>Background</string>",
+		"<key>StartInterval</key>\n\t<integer>10</integer>", "<key>RunAtLoad</key>\n\t<true/>",
+		"/bin/launchctl print gui/501/org.thenets.switchboard 2&gt;/dev/null) || exit 0",
+		"exec /bin/launchctl kickstart gui/501/org.thenets.switchboard</string>",
+		"Switch &amp; board",
+	} {
+		if !strings.Contains(string(out), want) {
+			t.Errorf("watchdog plist lacks %q", want)
+		}
+	}
+	if _, err := RenderWatchdog(WatchdogSpec{Label: WatchdogLabel, Target: "gui/501/x; rm -rf ~"}); err == nil {
+		t.Error("accepted a target that breaks out of the script")
+	}
+	if runtime.GOOS != "darwin" {
+		return
+	}
+	// launchd accepts it, and the script does what it says: nothing for a
+	// running or an unknown job, a kickstart for a loaded one that is down.
+	f := filepath.Join(t.TempDir(), "x.plist")
+	os.WriteFile(f, out, 0o644)
+	if b, err := exec.Command("plutil", "-lint", f).CombinedOutput(); err != nil {
+		t.Fatalf("plutil -lint: %v: %s", err, b)
+	}
+	b, err := exec.Command("plutil", "-extract", "ProgramArguments.2", "raw", "-o", "-", f).Output()
+	if err != nil {
+		t.Fatal(err)
+	}
+	bin := t.TempDir()
+	log := filepath.Join(bin, "calls")
+	fake := "#!/bin/sh\necho \"$*\" >> " + log + "\ncase \"$1 $2\" in\n" +
+		"\"print gui/501/org.thenets.switchboard\") cat " + filepath.Join(bin, "state") + " || exit 113 ;;\nesac\n"
+	script := strings.ReplaceAll(string(b), "/bin/launchctl", filepath.Join(bin, "launchctl"))
+	os.WriteFile(filepath.Join(bin, "launchctl"), []byte(fake), 0o755)
+	for _, c := range []struct{ state, want string }{
+		{"", "print gui/501/org.thenets.switchboard\n"}, // not loaded: leave it
+		{"\tstate = running\n\tpid = 7\n", "print gui/501/org.thenets.switchboard\n"},
+		{"\tstate = not running\n\truns = 1\n", "print gui/501/org.thenets.switchboard\nkickstart gui/501/org.thenets.switchboard\n"},
+	} {
+		os.Remove(log)
+		os.Remove(filepath.Join(bin, "state"))
+		if c.state != "" {
+			os.WriteFile(filepath.Join(bin, "state"), []byte(c.state), 0o644)
+		}
+		exec.Command("/bin/sh", "-c", script).Run()
+		if got, _ := os.ReadFile(log); string(got) != c.want {
+			t.Errorf("state %q: calls %q, want %q", c.state, got, c.want)
+		}
+	}
+}
+
 func TestRenderSystemdGolden(t *testing.T) {
 	s := goldenSpec()
 	s.Argv[0] = "/home/ana/.local/share/switchboard/current/bin/switchboard"
@@ -187,7 +245,7 @@ func newFixture(t *testing.T, goos string) *fixture {
 		f.layout.LogDir = filepath.Join(f.home, ".local", "state", "switchboard", "log")
 	}
 	f.sys = System{
-		Run:  f.run,
+		Run: f.run,
 		// The started service listens: the port is taken once it is kickstarted.
 		Busy: func(string) bool { return f.busy || f.run.called("launchctl kickstart") },
 		Signal: func(pid int, sig syscall.Signal) error {
@@ -271,9 +329,14 @@ func TestInstallDarwin(t *testing.T) {
 	if st, _ := os.Stat(l.LogDir); st == nil || st.Mode().Perm() != 0o700 {
 		t.Errorf("log dir: %v", st)
 	}
-	want := "launchctl bootstrap gui/501 " + l.ServiceFile()
-	if !f.run.called(want) {
-		t.Errorf("no %q in %q", want, f.run.calls)
+	for _, want := range []string{"launchctl bootstrap gui/501 " + l.ServiceFile(),
+		"launchctl bootstrap user/501 " + l.WatchdogFile()} {
+		if !f.run.called(want) {
+			t.Errorf("no %q in %q", want, f.run.calls)
+		}
+	}
+	if wd, err := os.ReadFile(l.WatchdogFile()); err != nil || !strings.Contains(string(wd), "kickstart gui/501/"+Label) {
+		t.Errorf("watchdog plist: %v\n%s", err, wd)
 	}
 	if f.run.called("launchctl bootout") {
 		t.Errorf("booted out a service that was not loaded")
@@ -283,7 +346,10 @@ func TestInstallDarwin(t *testing.T) {
 	}
 
 	// Again, now loaded (an upgrade): stop it, wait, load again.
+	// The watchdog is unloaded first (it would restart the server) and
+	// loaded again last, from the new file.
 	f.run.ans["launchctl print gui/501/"+Label] = answer{out: "state = running"}
+	f.run.ans["launchctl print user/501/"+WatchdogLabel] = answer{out: "state = not running"}
 	f.run.ans["launchctl bootout"] = answer{}
 	f.run.calls = nil
 	p, err = PlanInstall(f.opts(), f.sys)
@@ -293,8 +359,16 @@ func TestInstallDarwin(t *testing.T) {
 	if err := p.Execute(&b); err != nil {
 		t.Fatal(err)
 	}
-	if !f.run.called("launchctl bootout gui/501/"+Label) || !f.run.called("launchctl bootstrap") {
-		t.Errorf("upgrade calls: %q", f.run.calls)
+	var order []string
+	for _, c := range f.run.calls {
+		if strings.HasPrefix(c, "launchctl bootout") || strings.HasPrefix(c, "launchctl bootstrap") || strings.HasPrefix(c, "launchctl kickstart") {
+			order = append(order, strings.Join(strings.Fields(c)[:3], " "))
+		}
+	}
+	wantOrder := []string{"launchctl bootout user/501/" + WatchdogLabel, "launchctl bootout gui/501/" + Label,
+		"launchctl bootstrap gui/501", "launchctl kickstart gui/501/" + Label, "launchctl bootstrap user/501"}
+	if strings.Join(order, "|") != strings.Join(wantOrder, "|") {
+		t.Errorf("upgrade calls:\n got %q\nwant %q", order, wantOrder)
 	}
 }
 
@@ -428,6 +502,9 @@ func TestUninstall(t *testing.T) {
 			file := f.layout.ServiceFile()
 			os.MkdirAll(filepath.Dir(file), 0o755)
 			os.WriteFile(file, []byte("x"), 0o644)
+			if goos == "darwin" {
+				os.WriteFile(f.layout.WatchdogFile(), []byte("x"), 0o644)
+			}
 			state := filepath.Join(f.home, ".local", "state", "switchboard")
 			os.MkdirAll(state, 0o700)
 			os.WriteFile(filepath.Join(state, "registry.json"), []byte("{}"), 0o600)
@@ -455,6 +532,14 @@ func TestUninstall(t *testing.T) {
 			stop := "launchctl bootout gui/501/" + Label
 			if goos == "linux" {
 				stop = "systemctl --user disable --now " + UnitName
+			} else {
+				wd := f.layout.WatchdogFile()
+				if _, err := os.Stat(wd); !os.IsNotExist(err) {
+					t.Errorf("watchdog file still there")
+				}
+				if f.run.calls[0] != "launchctl print user/501/"+WatchdogLabel || !f.run.called("launchctl bootout user/501/"+WatchdogLabel) {
+					t.Errorf("watchdog not unloaded first: %q", f.run.calls)
+				}
 			}
 			if !f.run.called(stop) {
 				t.Errorf("no %q in %q", stop, f.run.calls)

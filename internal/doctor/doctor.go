@@ -122,6 +122,11 @@ func Run(e Env) []Result {
 
 	svc, running := e.service()
 	add(svc)
+	if mac {
+		if r, ok := e.watchdog(); ok {
+			add(r)
+		}
+	}
 	if e.GOOS == "linux" {
 		add(e.linger())
 	}
@@ -310,6 +315,26 @@ func (e Env) service() (Result, bool) {
 			Fix: "systemctl --user enable --now " + service.UnitName}, false
 	}
 	return Result{Name: "service", Level: OK, Detail: "running (systemd user unit)"}, true
+}
+
+// watchdog: the macOS job that kickstarts the server when launchd's own
+// KeepAlive doesn't. Only checked once the service is installed.
+func (e Env) watchdog() (Result, bool) {
+	l := e.Layout
+	if _, err := e.Stat(l.ServiceFile()); err != nil {
+		return Result{}, false
+	}
+	file := l.WatchdogFile()
+	if _, err := e.Stat(file); err != nil {
+		return Result{Name: "watchdog", Level: Warn, Detail: "not installed",
+			Why: "launchd may not restart the server after a crash (the GUI domain's on-demand-only mode); the watchdog does. Install again to add it:",
+			Fix: "switchboard install --lan"}, true
+	}
+	if _, err := e.Run.Run("launchctl", "print", l.WatchdogTarget()); err != nil {
+		return Result{Name: "watchdog", Level: Warn, Detail: file + " is installed but not loaded",
+			Why: "Nothing restarts the server if launchd doesn't.", Fix: "launchctl bootstrap " + l.UserDomain() + " " + shq(file)}, true
+	}
+	return Result{Name: "watchdog", Level: OK, Detail: fmt.Sprintf("loaded (%s, every %d s)", l.UserDomain(), service.WatchdogInterval)}, true
 }
 
 // launchdField reads "key = value" from launchctl print.

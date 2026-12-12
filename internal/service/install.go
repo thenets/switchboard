@@ -124,6 +124,12 @@ func Loaded(l Layout, sys System) bool {
 	return err == nil
 }
 
+// WatchdogLoaded says whether the macOS watchdog job is loaded.
+func WatchdogLoaded(l Layout, sys System) bool {
+	_, err := sys.Run.Run("launchctl", "print", l.WatchdogTarget())
+	return err == nil
+}
+
 // BinaryVersion asks a switchboard binary for its version.
 func BinaryVersion(sys System, bin string) (string, error) {
 	out, err := sys.Run.Run(bin, "version", "--json")
@@ -224,9 +230,13 @@ func PlanInstall(o InstallOptions, sys System) (*Plan, error) {
 			spec.LogFile = o.ServeArgs[i+1]
 		}
 	}
-	var data []byte
+	var data, wdData []byte
 	if l.GOOS == "darwin" {
 		data, err = RenderLaunchd(spec)
+		if err == nil {
+			wdData, err = RenderWatchdog(WatchdogSpec{Label: WatchdogLabel, Target: l.Target(),
+				Interval: WatchdogInterval, LogFile: filepath.Join(l.LogDir, "watchdog.log")})
+		}
 	} else {
 		data, err = RenderSystemd(spec)
 	}
@@ -241,6 +251,19 @@ func PlanInstall(o InstallOptions, sys System) (*Plan, error) {
 		}
 		return writeAtomic(file, data, 0o644)
 	})
+	wdFile := l.WatchdogFile()
+	if l.GOOS == "darwin" {
+		p.add("write "+wdFile, func() error { return writeAtomic(wdFile, wdData, 0o644) })
+		// It is reloaded below, to read the new file.
+		if WatchdogLoaded(l, sys) {
+			p.add("unload the watchdog: launchctl bootout "+l.WatchdogTarget(), func() error {
+				if out, err := sys.Run.Run("launchctl", "bootout", l.WatchdogTarget()); err != nil {
+					return fmt.Errorf("%v: %s", err, strings.TrimSpace(string(out)))
+				}
+				return nil
+			})
+		}
+	}
 
 	// Whoever holds the port has to go first: the installed service (a
 	// reinstall or an upgrade) or a server started by hand.
@@ -319,6 +342,14 @@ func PlanInstall(o InstallOptions, sys System) (*Plan, error) {
 			}
 			return nil
 		})
+		// launchd skips KeepAlive restarts (and RunAtLoad) while the GUI
+		// domain is in on-demand-only mode; the watchdog kickstarts it then.
+		p.add(fmt.Sprintf("load the watchdog (restarts it within %d s if launchd doesn't): launchctl bootstrap %s %s", WatchdogInterval, l.UserDomain(), wdFile), func() error {
+			if out, err := sys.Run.Run("launchctl", "bootstrap", l.UserDomain(), wdFile); err != nil {
+				return fmt.Errorf("%v: %s", err, strings.TrimSpace(string(out)))
+			}
+			return nil
+		})
 		p.Notes = append(p.Notes, "It starts at login (a LaunchAgent), not at boot: after a reboot it waits until you log in.\n"+
 			"Colima must come up too; serve waits for Docker, and switchboard doctor says if Colima won't start at login.")
 	} else {
@@ -376,6 +407,15 @@ func PlanUninstall(l Layout, sys System) (*Plan, error) {
 	p := &Plan{}
 	file := l.ServiceFile()
 	if l.GOOS == "darwin" {
+		// The watchdog goes first, or it would start the server again.
+		if WatchdogLoaded(l, sys) {
+			p.add("unload the watchdog: launchctl bootout "+l.WatchdogTarget(), func() error {
+				if out, err := sys.Run.Run("launchctl", "bootout", l.WatchdogTarget()); err != nil {
+					return fmt.Errorf("%v: %s", err, strings.TrimSpace(string(out)))
+				}
+				return nil
+			})
+		}
 		if Loaded(l, sys) {
 			p.add("stop and unload it (graceful; sessions keep running): launchctl bootout "+l.Target(), func() error {
 				if out, err := sys.Run.Run("launchctl", "bootout", l.Target()); err != nil {
@@ -391,6 +431,11 @@ func PlanUninstall(l Layout, sys System) (*Plan, error) {
 			}
 			return nil
 		})
+	}
+	if wd := l.WatchdogFile(); l.GOOS == "darwin" {
+		if _, err := os.Stat(wd); err == nil {
+			p.add("remove "+wd, func() error { return os.Remove(wd) })
+		}
 	}
 	if _, err := os.Stat(file); err == nil {
 		p.add("remove "+file, func() error { return os.Remove(file) })

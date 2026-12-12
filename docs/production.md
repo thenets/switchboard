@@ -274,12 +274,76 @@ folder. Now a service manager runs it, and it keeps its own log.
 | Kind | LaunchAgent (per user, in the GUI session) | systemd user unit |
 | File | `~/Library/LaunchAgents/org.thenets.switchboard.plist` | `~/.config/systemd/user/switchboard.service` |
 | Loaded with | `launchctl bootstrap gui/<uid> <plist>` | `systemctl --user daemon-reload`, `systemctl --user enable --now switchboard.service` |
-| Restart | `KeepAlive` true, `RunAtLoad` true, `ThrottleInterval` 10 s (the crash backoff) | `Restart=always`, `RestartSec=10`, `WantedBy=default.target` |
+| Restart | `KeepAlive` true, `RunAtLoad` true, `ThrottleInterval` 10 s (the crash backoff), and a watchdog job (below), since launchd may skip the first two | `Restart=always`, `RestartSec=10`, `WantedBy=default.target` |
 | Sessions survive a stop | `AbandonProcessGroup` true: tmux and the docker CLI are not killed with the job | `KillMode=process`: only serve gets the signal |
 | Stop | SIGTERM, SIGKILL after `ExitTimeOut` 30 s (serve stops within 15 s) | SIGTERM, `TimeoutStopSec=30` |
 | PATH | `/opt/homebrew/bin:/opt/homebrew/sbin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin` (tmux, docker, colima) | Linuxbrew, then the system's |
 | stdout, stderr | `~/Library/Logs/Switchboard/crash.log` | the journal (`journalctl --user -u switchboard`) |
 | Starts | at login, not at boot | at login; at boot only with lingering on |
+
+**Restarts on macOS: launchd's on-demand-only mode, and the watchdog.**
+`KeepAlive` true restarts the job after any exit, a crash or a clean one:
+the self-updater exits 0 on purpose and counts on that. But launchd can
+put a whole GUI domain in *on-demand-only mode*, and then it starts
+nothing by itself. Seen live on this Mac (macOS 26, on AC, no Low Power
+Mode): after `install`, the job did not start (`runs = 0`), and after a
+`kill -9` it stayed down (`state = not running`, `pended nondemand spawn =
+inefficient`) until a manual `launchctl kickstart`. launchd's log says
+why, for every such job:
+
+```
+[gui/501 [100016]:] pending spawn, domain in on-demand-only mode: org.thenets.switchboard
+```
+
+`launchctl print gui/501` shows `on-demand count = 1`; `user/501` shows
+none. Other agents in the same domain were held back too (another
+`StartInterval` job: `pended nondemand spawn = interval`; Secretive's
+agent: `semaphore`). What put the domain in that mode, and when, the logs
+no longer say (they keep about a day; the Mac had been up 21 days). In
+this mode launchd still starts a job on *demand*: a `launchctl
+kickstart`, IPC to its endpoints, an XPC event such as `WatchPaths`. It
+does not start a job for `RunAtLoad`, `KeepAlive` or `StartInterval`.
+
+Measured with a test LaunchAgent (a shell loop) in `gui/501`, same keys
+as ours, each variant bootstrapped fresh, then SIGKILL, `exit 1` and `exit
+0`, waiting 20–25 s each:
+
+| Variant (in `gui/501`) | Started by bootstrap | SIGKILL | exit 1 | exit 0 |
+|---|---|---|---|---|
+| ours: `KeepAlive` true, `ProcessType` Interactive, `ThrottleInterval` 10 | no | no restart | no restart | no restart |
+| `KeepAlive` `{Crashed: true}` | no | no restart | no restart | no restart (as meant) |
+| `KeepAlive` `{SuccessfulExit: false}` | no | no restart | no restart | no restart (as meant) |
+| `ProcessType` Standard, or Adaptive | no | no restart | no restart | no restart |
+| no `ProcessType`, no `ThrottleInterval` | no | no restart | no restart | no restart |
+| `launchctl enable` before bootstrap | no | no restart | no restart | no restart |
+| ours, in `user/501` (`LimitLoadToSessionType` Background) | yes | 7.2 s | 10.1 s | 10.7 s |
+| ours, in `gui/501`, plus the watchdog in `user/501` | (install kickstarts) | 9.6, 10.0 s | 9.4, 10.0 s | 10.1 s |
+
+No plist key fixes it: the mode is the domain's, not the job's. Moving
+the server itself to the user domain would, but a job there runs outside
+the GUI login session: no `SSH_AUTH_SOCK`, and the login keychain refuses
+it ("User interaction is not allowed"), which agents in tmux sessions
+started by the server would inherit. So the server stays in `gui/<uid>`,
+and install adds a second, tiny job in `user/<uid>`:
+
+- `~/Library/LaunchAgents/org.thenets.switchboard.watchdog.plist`
+  (template `launchd-watchdog.plist.tmpl`), `LimitLoadToSessionType`
+  Background, `RunAtLoad`, `StartInterval` 10. Its program is four lines
+  of `/bin/sh`: `launchctl print gui/<uid>/org.thenets.switchboard`; if
+  that job is loaded and not `state = running`, `launchctl kickstart` it
+  (a demand, which the mode lets through) and write one line to
+  `~/Library/Logs/Switchboard/watchdog.log`. A job that is not loaded
+  (booted out by install, uninstall or by hand) is left alone.
+- So after a crash, or a clean exit, the server is back within about
+  10 s even when launchd's `KeepAlive` does nothing; when launchd does
+  restart it, the watchdog finds it running and does nothing. It also
+  covers `RunAtLoad` at login: launchd loads the watchdog with the user
+  domain, and its first runs kickstart the server once the GUI domain has
+  loaded it.
+- install also keeps its own `launchctl kickstart` after the bootstrap
+  and waits for the port, so the server is up when install returns.
+- A server that crashes at once is kickstarted every 10 s, which is
+  `ThrottleInterval` anyway.
 
 `XDG_CONFIG_HOME`, `XDG_STATE_HOME` and `XDG_DATA_HOME` are copied into
 the service's environment when they are set in the shell that runs
@@ -304,8 +368,10 @@ or the first `--addr`) before it changes anything:
 
 - the service is already loaded (a reinstall or an upgrade): it is
   stopped with `launchctl bootout` / `systemctl --user stop` after the
-  new files are written, install waits up to 30 s for the port, and
-  loads the new one;
+  new files are written (on macOS the watchdog is booted out first, so it
+  can't start the old one again), install waits up to 30 s for the port,
+  and loads the new one (on macOS: bootstrap, kickstart, wait for the
+  port, then bootstrap the watchdog);
 - something else holds the port: install refuses and names it (pid and
   command, from `lsof` and `ps`) with the command to stop it, `kill
   -TERM <pid>`. With `--takeover` it sends that SIGTERM itself (only to a
@@ -313,8 +379,8 @@ or the first `--addr`) before it changes anything:
   loads the service. The stop is serve's graceful one: sessions keep
   running, and the service's serve reattaches them.
 
-`switchboard uninstall` (or `install --uninstall`) stops and unloads the
-service and removes its file. It never touches the state folder, the logs,
+`switchboard uninstall` (or `install --uninstall`) unloads the watchdog
+(macOS), then stops and unloads the service, and removes both files. It never touches the state folder, the logs,
 the installed versions or the sessions; it prints the `rm -rf` for the
 versions folder, and does not run it.
 
@@ -329,12 +395,15 @@ switchboard would:
   3. point /Users/luiz/.local/share/switchboard/current at versions/<version>
   4. make the log folder /Users/luiz/Library/Logs/Switchboard
   5. write /Users/luiz/Library/LaunchAgents/org.thenets.switchboard.plist
-  6. stop the server started by hand, pid <pid> (./bin/switchboard serve --lan), with SIGTERM (graceful; sessions keep running)
-  7. wait up to 30s for 127.0.0.1:7317 to be free
-  8. load it: launchctl bootstrap gui/501 /Users/luiz/Library/LaunchAgents/org.thenets.switchboard.plist
+  6. write /Users/luiz/Library/LaunchAgents/org.thenets.switchboard.watchdog.plist
+  7. stop the server started by hand, pid <pid> (./bin/switchboard serve --lan), with SIGTERM (graceful; sessions keep running)
+  8. wait up to 30s for 127.0.0.1:7317 to be free
+  9. load it: launchctl bootstrap gui/501 /Users/luiz/Library/LaunchAgents/org.thenets.switchboard.plist
+ 10. start it: launchctl kickstart gui/501/org.thenets.switchboard, and wait up to 30s for 127.0.0.1:7317
+ 11. load the watchdog (restarts it within 10 s if launchd doesn't): launchctl bootstrap user/501 /Users/luiz/Library/LaunchAgents/org.thenets.switchboard.watchdog.plist
 ```
 
-(Steps 6 and 7 are `--takeover`'s; without it, a server started by hand
+(Steps 7 and 8 are `--takeover`'s; without it, a server started by hand
 makes install stop before doing anything, with the command to run. A dry
 run shows both: the refusal, then the plan as `--takeover` would run it.)
 
@@ -419,6 +488,7 @@ token. Exit 1 when a must-have is missing.
 | `state-dir` | yes, when it exists | not a folder (looser than 0700 is a warning: serve tightens it) |
 | `disk` | yes | under 256 MiB free on the state folder's volume (under 2 GiB: a warning) |
 | `service` | no | not installed (fix: `switchboard install --lan --dry-run`), not loaded, or not running (fix: `launchctl kickstart -k gui/<uid>/org.thenets.switchboard`) |
+| `watchdog` (macOS, once the service is installed) | no | its plist missing (fix: `switchboard install --lan`) or not loaded (fix: `launchctl bootstrap user/<uid> <plist>`) |
 | `linger` (Linux) | no | lingering off |
 | `health` | yes, when something answers | `/health` not ok, or the port is taken by something that is not a working server; a version other than this binary's is a warning |
 | `listen` | no | the port is held by a server the service did not start (fix: `switchboard install --lan --takeover`); otherwise it lists the addresses `--lan` would add |
@@ -427,7 +497,7 @@ token. Exit 1 when a must-have is missing.
 ### Code
 
 - `internal/service`: the templates (embedded), `RenderLaunchd`,
-  `RenderSystemd`, `PlanInstall`, `PlanUninstall`. A plan is a list of
+  `RenderWatchdog`, `RenderSystemd`, `PlanInstall`, `PlanUninstall`. A plan is a list of
   steps, printed (`--dry-run`) or executed; every command goes through a
   `Runner` and every probe through `System`, so tests run none.
 - `internal/logx`: the log's path, the rotating file, the slog handler,
@@ -445,8 +515,12 @@ token. Exit 1 when a must-have is missing.
   and that a dry run runs no load/unload command and writes nothing;
   install on macOS into a temporary home (the copy, the sb-node builds,
   the `current` symlink, the plist, the log folder 0700,
-  `launchctl bootstrap gui/501 …`), an upgrade over a loaded service
-  (bootout, then bootstrap), `--no-copy`, a busy port (refused with `kill
+  `launchctl bootstrap gui/501 …`, the watchdog's plist and `launchctl
+  bootstrap user/501 …`), an upgrade over a loaded service (in order:
+  bootout the watchdog, bootout the service, bootstrap, kickstart,
+  bootstrap the watchdog); the watchdog's plist against a golden file,
+  and, on macOS, its script run against a fake `launchctl` (not loaded:
+  nothing; running: nothing; loaded and stopped: kickstart); `--no-copy`, a busy port (refused with `kill
   -TERM <pid>`; with `--takeover` SIGTERM after the files are written and
   before the load), a stranger on the port (never signalled), a port that
   never frees (30 s, no load), Linux (unit, `systemctl --user enable
@@ -454,7 +528,8 @@ token. Exit 1 when a must-have is missing.
   state, the logs kept; `rm -rf` shown, not run), and a version string
   that would escape `versions/`. Every command goes to a fake runner:
   nothing is loaded on the machine running the tests.
-- `internal/doctor`: a healthy Mac (no problems), missing tmux (a
+- `internal/doctor`: a healthy Mac (no problems), the watchdog missing or
+  not loaded, missing tmux (a
   must-have, exit 1, the fix on its own line), Linux fixes and lingering,
   a server started by hand (install `--takeover` suggested), a stranger on
   the port, the service loaded but stopped, unhealthy and stale-version
@@ -509,7 +584,12 @@ Nothing was installed by the build. In order:
    written: read it or delete it.
 
 After the next `make build`, `bin/switchboard install --lan` again
-installs the new version (it stops and reloads the service itself). To go
+installs the new version (it stops and reloads the service itself, and
+adds or reloads the watchdog). To check the restart: `kill -9` the
+server's pid (`launchctl print gui/$(id -u)/org.thenets.switchboard |
+grep pid`); it is back within about 10 s, and
+`~/Library/Logs/Switchboard/watchdog.log` says whether the watchdog
+started it. To go
 back to running by hand: `bin/switchboard uninstall`, then start it as
 before.
 
