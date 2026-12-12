@@ -14,8 +14,15 @@ final class TasksUITests: XCTestCase {
         app.launch()
     }
 
-    /// The bottom bar's buttons, left to right.
+    /// The bottom bar's buttons, left to right. iOS 26: the system tab bar
+    /// (navigation.md §6.3); the chat's glass composer sits within 140 pt
+    /// of the bottom too, so the bar is found by type, not by position.
     private func tab(_ index: Int) -> XCUIElement {
+        let system = app.tabBars.firstMatch
+        if system.waitForExistence(timeout: 10) {
+            let bar = system.buttons.allElementsBoundByIndex.sorted { $0.frame.minX < $1.frame.minX }
+            return bar[index]
+        }
         let height = app.frame.height
         let bar = app.buttons.allElementsBoundByIndex
             .filter { $0.exists && $0.frame.minY > height - 140 && $0.frame.height < 100 }

@@ -50,12 +50,16 @@ final class NavUITests: XCTestCase {
         XCTAssertTrue(dim.exists)
         XCTAssertEqual(dim.frame.minX, 334, accuracy: 12, "app card at x 334")
         dednets.tap()
-        XCTAssertTrue(app.otherElements["channelHeader"].firstMatch.waitForExistence(timeout: 5)
+        // The pill is a menu button since chat.md §7.5 (Merge, Stop).
+        XCTAssertTrue(app.descendants(matching: .any)["channelHeader"].firstMatch.waitForExistence(timeout: 5)
                       || app.staticTexts["dednets"].firstMatch.exists, "channel pill")
 
         // Back to Everything, then the access page from the apps glyph.
         menu.tap()
         app.buttons["sidebar-everything"].tap()
+        // The card slides back over `motion.panel` (navigation.md §6.1): the
+        // top bar's buttons are under the finger once the sidebar has gone.
+        XCTAssertTrue(app.buttons["sidebar-everything"].waitForNonExistence(timeout: 3), "the sidebar closes")
         app.buttons["What Switchboard has access to"].firstMatch.tap()
         XCTAssertTrue(app.staticTexts["What Switchboard has access to"].waitForExistence(timeout: 5))
         let server = app.descendants(matching: .any).matching(NSPredicate(format: "label BEGINSWITH 'Your server'")).firstMatch

@@ -77,9 +77,14 @@ private struct HandCover<C: View>: ViewModifier {
                                     Capsule().fill(Theme.textTertiary)
                                         .frame(width: Theme.sizeGrabberPage.width, height: Theme.sizeGrabberPage.height)
                                         .padding(.top, Theme.grabberPageY - g.safeAreaInsets.top)
-                                        .frame(maxWidth: .infinity, minHeight: 44, alignment: .top)
+                                        // A 120 × 44 handle around the capsule, not the full
+                                        // width: the page's own top-corner buttons (the running
+                                        // panel's ‹ and ×, at y 62–106) must still take taps.
+                                        .frame(width: 120, alignment: .top)
+                                        .frame(minHeight: 44, alignment: .top)
                                         .contentShape(Rectangle())
                                         .gesture(pullDown(h))
+                                        .frame(maxWidth: .infinity)
                                         .accessibilityHidden(true)
                                 }
                             }

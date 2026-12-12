@@ -222,6 +222,12 @@ struct SidebarView: View {
 
     @State private var channels: [Channel] = []
     @State private var shown = false
+    /// The rows are drawn: from opening until the card has slid back over
+    /// them. Closed, they're gone (not just transparent), so VoiceOver and
+    /// the UI tests don't find a sidebar that isn't there.
+    @State private var drawn = false
+    /// Counts openings: a close that finished late doesn't undraw a reopened panel.
+    @State private var openings = 0
     @State private var revision = 0
     @State private var instructionsFor: Channel?
     @State private var customizeFor: Channel?
@@ -241,14 +247,18 @@ struct SidebarView: View {
     /// The panel: x 0–334, under the app card (navigation.md §3.3). The
     /// shell draws the card, its dim and the drag that closes it.
     var body: some View {
-        panel
+        ZStack(alignment: .topLeading) {
+            if drawn { panel }
+        }
             .frame(width: SB.panelWidth, alignment: .leading)
             .frame(maxHeight: .infinity, alignment: .top)
             .background(Theme.bg.ignoresSafeArea())
             .task { await load() }
-            .onAppear { if open { reveal() } }
+            .onAppear { if open { drawn = true; reveal() } }
             .onChange(of: open) { _, now in
                 if now {
+                    openings += 1
+                    drawn = true
                     reveal()
                     Task { await load() }
                 } else {
@@ -256,6 +266,11 @@ struct SidebarView: View {
                     var t = Transaction()
                     t.disablesAnimations = true
                     withTransaction(t) { shown = false }
+                    let opening = openings
+                    Task {
+                        try? await Task.sleep(for: .seconds(Motion.panel.duration))
+                        if openings == opening { drawn = false }
+                    }
                 }
             }
             .sheet(item: $instructionsFor) { c in

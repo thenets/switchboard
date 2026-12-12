@@ -650,6 +650,9 @@ struct RunningPanel: View {
     @State private var listHeight: CGFloat = 300
     @State private var pull: CGFloat = 0
     @State private var shown = false
+    /// Background tasks came from pulling the list down: × goes back to
+    /// the list. Opened from the More sheet, × closes the panel.
+    @State private var pulledFromList = false
 
     private let collapsed = CGSize(width: 70, height: 20)
 
@@ -749,6 +752,7 @@ struct RunningPanel: View {
                     pull = 0
                     close()
                 } else if pull > 120 {
+                    pulledFromList = true
                     withAnimation(Motion.panelMorph.open.animation) { pull = 0; mode = .background }
                 } else {
                     withAnimation(Motion.panel.animation) { pull = 0 }
@@ -795,6 +799,8 @@ struct RunningPanel: View {
                 .padding(.bottom, 7)
         }
         .padding(.horizontal, Theme.marginScreen - Theme.marginSheet)
+        // A container: its rows and buttons keep their own identifiers.
+        .accessibilityElement(children: .contain)
         .accessibilityIdentifier("runningPanel")
     }
 
@@ -849,7 +855,12 @@ struct RunningPanel: View {
                     .foregroundStyle(Theme.textOnSheetTitle)
                 HStack {
                     SheetCircleButton(systemName: "xmark", label: "Close") {
-                        withAnimation(Motion.panelMorph.close.animation) { mode = .list }
+                        if pulledFromList {
+                            pulledFromList = false
+                            withAnimation(Motion.panelMorph.close.animation) { mode = .list }
+                        } else {
+                            close()
+                        }
                     }
                     Spacer()
                 }
@@ -861,6 +872,7 @@ struct RunningPanel: View {
             .scrollIndicators(.hidden)
         }
         .padding(.horizontal, Theme.marginScreen - Theme.marginSheet)
+        .accessibilityElement(children: .contain)
         .accessibilityIdentifier("backgroundTasks")
     }
 }
@@ -948,6 +960,7 @@ struct HelperDetails: View {
                 .frame(width: Theme.sizeGrabberPage.width, height: Theme.sizeGrabberPage.height)
                 .padding(.bottom, 10)
         }
+        .accessibilityElement(children: .contain)
         .accessibilityIdentifier("helperDetails")
     }
 
@@ -1087,6 +1100,8 @@ struct ToolSheet: View {
             .padding(.bottom, Theme.space4)
         }
         .background(Theme.sheet)
+        // A container: its rows and buttons keep their own identifiers.
+        .accessibilityElement(children: .contain)
         .accessibilityIdentifier("toolSheet")
     }
 
@@ -1152,6 +1167,7 @@ struct CommandListSheet: View {
             .background(Theme.sheet)
             .toolbar(.hidden, for: .navigationBar)
         }
+        .accessibilityElement(children: .contain)
         .accessibilityIdentifier("commandList")
     }
 }
@@ -1279,6 +1295,7 @@ struct HostDetailsSheet: View {
         .presentationDetents([.large])
         .presentationBackground(Theme.sheet)
         .task { await load() }
+        .accessibilityElement(children: .contain)
         .accessibilityIdentifier("hostDetails")
     }
 
