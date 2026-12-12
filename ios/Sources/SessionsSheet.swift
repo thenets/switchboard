@@ -340,7 +340,7 @@ struct SessionPage: View {
         .sheet(isPresented: $showBackground) { BackgroundTasksSheet() }
         .renameAlert(api: api, session: session, shown: $renameShown) { await load() }
         .confirmationDialog("Archive this session?", isPresented: $confirmArchive, titleVisibility: .visible) {
-            Button("Archive session", role: .destructive) {}
+            Button("Archive session", role: .destructive) { Task { await archive() } }
             Button("Cancel", role: .cancel) {}
         } message: {
             Text("It moves out of your list. Its worker isn't stopped.")
@@ -511,6 +511,21 @@ struct SessionPage: View {
         case .archive: confirmArchive = true
         case .open: openRoute(Route(id: sessionID, terminal: true))
         }
+    }
+
+    /// `DELETE /sessions/{id}`, then back to where the page was opened
+    /// from. A sample only closes the page.
+    private func archive() async {
+        if !sessionID.hasPrefix("sample-") {
+            do {
+                let _: [String: Bool] = try await api.call("DELETE", "/sessions/\(sessionID)")
+            } catch {
+                self.error = error.localizedDescription
+                return
+            }
+        }
+        error = nil
+        dismiss()
     }
 
     private func load() async {

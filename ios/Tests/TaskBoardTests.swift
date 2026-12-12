@@ -1,8 +1,8 @@
 import XCTest
 @testable import Switchboard
 
-/// Real channel tasks and schedules sorted into the Tasks tab's sections,
-/// with the recording's samples where a section has nothing real.
+/// Real channel tasks and schedules sorted into the Tasks tab's sections;
+/// the recording's samples only when asked for (SB_SAMPLE_TASKS=1).
 final class TaskBoardTests: XCTestCase {
     private let now = ServerTime.parse("2026-12-12T12:00:00Z")!
 
@@ -20,7 +20,7 @@ final class TaskBoardTests: XCTestCase {
         XCTAssertEqual(TaskBoard.section(forStatus: "lost"), .resolved)
     }
 
-    func testRealRowsReplaceSamplesOnlyInTheirSection() {
+    func testRealRowsAndNoSamples() {
         let board = TaskBoard.build(tasks: [task("t1", "waiting"), task("t2", "done", ended: "2026-12-12T11:59:30Z")],
                                     schedules: [], channelNames: ["c1": "infra"], now: now)
         XCTAssertEqual(board[.important]?.map(\.id), ["t1"])
@@ -28,10 +28,49 @@ final class TaskBoardTests: XCTestCase {
         XCTAssertEqual(board[.important]?.first?.time, "8h")
         XCTAssertEqual(board[.resolved]?.map(\.id), ["t2"])
         XCTAssertEqual(board[.resolved]?.first?.time, "now")
-        // Nothing real: the recording's samples.
-        XCTAssertEqual(board[.suggested]?.count, 4)
-        XCTAssertTrue(board[.suggested]!.allSatisfy(\.isSample))
-        XCTAssertEqual(board[.canWait]?.count, 1)
+        // Nothing real in them: empty (the tab hides them), no samples.
+        XCTAssertNil(board[.suggested])
+        XCTAssertNil(board[.canWait])
+        XCTAssertNil(board[.scheduled])
+        XCTAssertFalse(board.values.joined().contains(where: \.isSample))
+    }
+
+    func testNothingRealIsAnEmptyBoard() {
+        let board = TaskBoard.build(tasks: [], schedules: [], channelNames: [:], now: now)
+        XCTAssertTrue(board.values.joined().isEmpty)
+    }
+
+    func testSortsNewestOrOldestFirst() {
+        let s = TabSchedule(id: "x1", channel: "c1", text: "health check", every: "6h0m0s")
+        let board = TaskBoard.build(tasks: [task("old", "done", ended: "2026-12-12T08:00:00Z"),
+                                            task("new", "done", ended: "2026-12-12T11:00:00Z"),
+                                            task("mid", "failed", ended: "2026-12-12T10:00:00Z")],
+                                    schedules: [s], channelNames: [:], now: now)
+        let resolved = board[.resolved]!
+        XCTAssertEqual(TaskBoard.sorted(resolved, newestFirst: true).map(\.id), ["new", "mid", "old"])
+        XCTAssertEqual(TaskBoard.sorted(resolved, newestFirst: false).map(\.id), ["old", "mid", "new"])
+        // A schedule has no time: it stays where it is.
+        XCTAssertEqual(TaskBoard.sorted(board[.scheduled]!, newestFirst: false).map(\.id), ["sched-x1"])
+    }
+
+    func testSearchMatchesTitleAndSubtitle() {
+        let item = TaskBoard.item(for: task("t1", "waiting", text: "Renew the cert\nsoon"),
+                                  channelNames: ["c1": "infra"], now: now)
+        XCTAssertTrue(TaskBoard.matches(item, "renew"))
+        XCTAssertTrue(TaskBoard.matches(item, "SAID so"), "the detail")
+        XCTAssertTrue(TaskBoard.matches(item, "needs input"), "the status")
+        XCTAssertTrue(TaskBoard.matches(item, "  "), "an empty search matches all")
+        XCTAssertFalse(TaskBoard.matches(item, "backups"))
+    }
+
+    func testCopyLinkPrefersALinkInTheReply() {
+        var t = task("t1", "done")
+        t.reply = "Opened https://git.example.org/pr/4 for review."
+        let withLink = TaskBoard.item(for: t, channelNames: [:], now: now)
+        XCTAssertEqual(TaskLink.of(withLink, base: "https://mac:8443/"), "https://git.example.org/pr/4")
+        let plain = TaskBoard.item(for: task("t2", "done"), channelNames: [:], now: now)
+        XCTAssertEqual(TaskLink.of(plain, base: "https://mac:8443/"), "https://mac:8443/tasks/t2")
+        XCTAssertNil(TaskLink.of(TaskSamples.rows[0], base: "https://mac:8443"))
     }
 
     func testQueuedIsASuggestionAndRunningCanWait() {
@@ -57,6 +96,7 @@ final class TaskBoardTests: XCTestCase {
     func testSampleOnlyIgnoresRealData() {
         let board = TaskBoard.build(tasks: [task("t1", "waiting")], schedules: [], channelNames: [:], sampleOnly: true)
         XCTAssertEqual(board[.important]?.count, 2)
+        XCTAssertEqual(board[.suggested]?.count, 4)
         XCTAssertTrue(board.values.joined().allSatisfy(\.isSample))
         XCTAssertFalse(board.values.joined().contains { $0.title.contains("Claude") || $0.detail.contains("Claude") })
     }
