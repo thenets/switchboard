@@ -21,7 +21,7 @@ DOCKER_ARCH ?= $(shell docker info --format '{{.Architecture}}' 2>/dev/null | se
 # the repo); IOS_DEVICE a paired iPhone's name or id (xcrun devicectl list devices).
 IOS_TEAM_ID ?=
 IOS_DEVICE  ?=
-.PHONY: ios-project ios ios-test ios-uitest ios-install testflight
+.PHONY: ios-project ios ios-test ios-uitest ios-uitest-channels ios-install testflight
 ios-project:
 	cd ios && xcodegen generate --quiet --spec project.yml
 
@@ -40,6 +40,16 @@ ios-test: ios-project
 ios-uitest: ios-project
 	TEST_RUNNER_SB_MAIN=$(SB_MAIN) xcodebuild -quiet -project ios/Switchboard.xcodeproj -scheme SwitchboardUI -configuration Debug \
 		-destination 'platform=iOS Simulator,name=$(IOS_SIM)' -derivedDataPath ios/build/DerivedData test
+
+# ios-uitest-channels: a channel's page (send, busy, done, stop, archive)
+# against a TEST server (serve --no-sandbox, its own --state, port and
+# --tmux-socket), never the live one. SB_CHANNEL: a channel there whose
+# agent answers; SB_PAIR_LINK: a pairing link of that server, for a fresh
+# simulator. IOS_SIM_ID: that simulator's id.
+ios-uitest-channels: ios-project
+	TEST_RUNNER_SB_CHANNEL=$(SB_CHANNEL) TEST_RUNNER_SB_PAIR_LINK='$(SB_PAIR_LINK)' xcodebuild -quiet -project ios/Switchboard.xcodeproj \
+		-scheme SwitchboardUI -configuration Debug -destination 'id=$(IOS_SIM_ID)' -derivedDataPath .build-ios \
+		-only-testing:SwitchboardUITests/ChannelsUITests test
 
 ios-install: ios-project ## build signed, install and launch on IOS_DEVICE (USB or Wi-Fi)
 	@[ -n "$(IOS_TEAM_ID)" ] || { echo "set IOS_TEAM_ID"; exit 1; }

@@ -52,9 +52,14 @@ type Session struct {
 	PendingStart bool   `json:"pending_start,omitempty"`
 	StartedBy    string `json:"started_by,omitempty"`
 	// MainDevice is the main session's token (auth device), revoked at its end.
-	MainDevice string    `json:"main_device,omitempty"`
-	Created    time.Time `json:"created"`
-	Updated    time.Time `json:"updated"`
+	MainDevice string `json:"main_device,omitempty"`
+	// Channel is the channel this session works for ("" = main's own).
+	Channel string `json:"channel,omitempty"`
+	// Launching: the dispatcher is starting it (docker can take a while). It
+	// holds the channel's one-session slot; the watcher leaves it alone.
+	Launching bool      `json:"launching,omitempty"`
+	Created   time.Time `json:"created"`
+	Updated   time.Time `json:"updated"`
 }
 
 func (s *Session) live() bool { return s.Status != SessExited && s.Status != SessLost }
@@ -70,6 +75,20 @@ type Task struct {
 	Created time.Time  `json:"created"`
 	Started *time.Time `json:"started,omitempty"`
 	Ended   *time.Time `json:"ended,omitempty"`
+
+	// Channel tasks (channels.go). A channel task waits in its channel's
+	// queue without a session until the dispatcher gives it one.
+	Channel   string     `json:"channel,omitempty"`
+	Origin    string     `json:"origin,omitempty"`    // luiz, main, schedule, event
+	Continues string     `json:"continues,omitempty"` // a session to continue, if still live
+	Fresh     bool       `json:"fresh,omitempty"`     // wants a new session
+	Route     string     `json:"route,omitempty"`     // main's one-line reason for routing it
+	Schedule  string     `json:"schedule,omitempty"`  // the schedule that queued it
+	Attempt   int        `json:"attempt,omitempty"`   // retries before this one
+	RetryAt   *time.Time `json:"retry_at,omitempty"`  // not dispatched before then
+	LimitMin  int        `json:"limit_min,omitempty"` // wall-clock limit once running
+	// StartTries counts starts refused for lack of room (backoff).
+	StartTries int `json:"start_tries,omitempty"`
 
 	sawBusy    bool      // the session was seen working on it
 	resubmits  int       // times its submit key was pressed again
@@ -91,14 +110,20 @@ type Event struct {
 	Task    string    `json:"task,omitempty"`
 	Status  string    `json:"status,omitempty"`
 	Text    string    `json:"text,omitempty"`
+	// Channel is set on every event about a channel, its sessions or its
+	// tasks; the main role only gets the summary ones (api.go).
+	Channel  string `json:"channel,omitempty"`
+	Schedule string `json:"schedule,omitempty"`
 }
 
 // registry is what survives a restart.
 type registry struct {
-	Sessions []*Session `json:"sessions"`
-	Tasks    []*Task    `json:"tasks"`
-	Seq      int64      `json:"seq"`
-	Settings Settings   `json:"settings"`
+	Sessions  []*Session  `json:"sessions"`
+	Tasks     []*Task     `json:"tasks"`
+	Seq       int64       `json:"seq"`
+	Settings  Settings    `json:"settings"`
+	Channels  []*Channel  `json:"channels,omitempty"`
+	Schedules []*Schedule `json:"schedules,omitempty"`
 }
 
 func loadRegistry(path string) (*registry, error) {

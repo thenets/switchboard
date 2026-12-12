@@ -94,6 +94,10 @@ type Config struct {
 	MainKeyFile string
 	// SizeLease is how long a phone's terminal size holds without renewal.
 	SizeLease time.Duration
+	// ChannelsDir holds channels' clones (default ~/projects/.switchboard-channels).
+	ChannelsDir string
+	// ChannelIdleStop: a channel session idle this long is stopped (30 min).
+	ChannelIdleStop time.Duration
 }
 
 // Sandbox runs agent sessions in isolated containers (internal/host.Sandbox).
@@ -121,6 +125,10 @@ type Server struct {
 	resizeMu  sync.Mutex
 	sizes     map[string]*termSize // by session id
 	resizedAt map[string]time.Time // by session id, under mu
+
+	chanMu     sync.Mutex        // one channel create or delete at a time; before mu
+	chanStatus map[string]string // last channel.status sent, by channel id, under mu
+	launches   sync.WaitGroup    // the dispatcher's launches in flight
 }
 
 // New loads the registry and reconciles it with the terminals that are
@@ -141,6 +149,9 @@ func New(cfg Config) (*Server, error) {
 	if cfg.SizeLease == 0 {
 		cfg.SizeLease = 10 * time.Second
 	}
+	if cfg.ChannelIdleStop == 0 {
+		cfg.ChannelIdleStop = 30 * time.Minute
+	}
 	if err := os.MkdirAll(cfg.StateDir, 0o700); err != nil {
 		return nil, err
 	}
@@ -149,10 +160,23 @@ func New(cfg Config) (*Server, error) {
 		return nil, fmt.Errorf("registry: %w", err)
 	}
 	s := &Server{cfg: cfg, reg: reg, subs: map[chan Event]struct{}{},
-		sizes: map[string]*termSize{}, resizedAt: map[string]time.Time{}}
+		sizes: map[string]*termSize{}, resizedAt: map[string]time.Time{}, chanStatus: map[string]string{}}
 
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	for _, sess := range reg.Sessions {
+		if sess.live() && sess.Launching {
+			// The dispatcher was starting it when the server went away: it
+			// may have a terminal or a container, half made. Both go; its
+			// task goes back to the channel's queue.
+			_ = cfg.Host.Kill(sess.Terminal)
+			if def := cfg.Agents[sess.Agent]; def != nil && def.Container != nil && cfg.Sandbox != nil {
+				_ = cfg.Sandbox.Remove(sess.Terminal)
+			}
+			sess.Launching = false
+			s.endSession(sess, SessLost, "", TaskLost, "the server restarted while it started")
+		}
+	}
 	for _, sess := range reg.Sessions {
 		if !sess.live() || sess.PendingStart { // a pending start has no terminal yet
 			continue
@@ -170,6 +194,10 @@ func New(cfg Config) (*Server, error) {
 			sess.Status, sess.Prompt, sess.PromptTxt = SessStarting, "", ""
 			s.emit(Event{Type: "session.reattached", Session: sess.ID})
 		}
+	}
+	for _, ch := range reg.Channels { // the status as it stands is no news
+		st, sum := s.channelStatusLocked(ch)
+		s.chanStatus[ch.ID] = st + "\x00" + sum
 	}
 	s.saveLocked()
 	return s, nil
@@ -189,6 +217,8 @@ const (
 // Settings are Luiz's switches, kept in the registry.
 type Settings struct {
 	MainStartsWorkers string `json:"main_starts_workers"` // StartAsk (default) or StartFree
+	// SessionPolicy: which session a channel task gets (PolicyAuto default).
+	SessionPolicy string `json:"session_policy"`
 }
 
 // Settings returns the current settings.
@@ -203,18 +233,32 @@ func (s *Server) settingsLocked() Settings {
 	if st.MainStartsWorkers != StartFree {
 		st.MainStartsWorkers = StartAsk
 	}
+	if st.SessionPolicy != PolicyContinue && st.SessionPolicy != PolicyNew {
+		st.SessionPolicy = PolicyAuto
+	}
 	return st
 }
 
-// SetSettings changes the settings (owner only, in the API).
-func (s *Server) SetSettings(st Settings) (Settings, error) {
-	if st.MainStartsWorkers != StartAsk && st.MainStartsWorkers != StartFree {
-		return Settings{}, fmt.Errorf("main_starts_workers must be %q or %q", StartAsk, StartFree)
-	}
+// SetSettings changes the settings (owner only, in the API). A field left
+// empty keeps its value.
+func (s *Server) SetSettings(in Settings) (Settings, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	st := s.settingsLocked()
+	if in.MainStartsWorkers != "" {
+		if in.MainStartsWorkers != StartAsk && in.MainStartsWorkers != StartFree {
+			return Settings{}, fmt.Errorf("main_starts_workers must be %q or %q", StartAsk, StartFree)
+		}
+		st.MainStartsWorkers = in.MainStartsWorkers
+	}
+	if in.SessionPolicy != "" {
+		if in.SessionPolicy != PolicyAuto && in.SessionPolicy != PolicyContinue && in.SessionPolicy != PolicyNew {
+			return Settings{}, fmt.Errorf("session_policy must be %q, %q or %q", PolicyAuto, PolicyContinue, PolicyNew)
+		}
+		st.SessionPolicy = in.SessionPolicy
+	}
 	s.reg.Settings = st
-	s.emit(Event{Type: "settings", Text: "main_starts_workers=" + st.MainStartsWorkers})
+	s.emit(Event{Type: "settings", Text: "main_starts_workers=" + st.MainStartsWorkers + " session_policy=" + st.SessionPolicy})
 	s.saveLocked()
 	return st, nil
 }
@@ -237,6 +281,10 @@ func (s *Server) StartSession(agentName, dir, name string, caller auth.Caller) (
 	}
 
 	s.mu.Lock()
+	if caller.Role == auth.Main && !def.IsMain() && s.inChannelDirLocked(dir) {
+		s.mu.Unlock()
+		return Session{}, errors.New("that folder belongs to a channel: send the work to the channel instead")
+	}
 	for _, o := range s.reg.Sessions {
 		if !o.live() {
 			continue
@@ -289,6 +337,26 @@ func (s *Server) StartSession(agentName, dir, name string, caller auth.Caller) (
 
 // checkWorker refuses a worker that could not start, before anyone is asked.
 func (s *Server) checkWorker(def *agent.Def, dir string) error {
+	if err := s.checkPlace(def, dir); err != nil {
+		return err
+	}
+	return s.checkRoom(def)
+}
+
+// checkRoom refuses a container worker while the Docker VM is short of
+// memory (errNoRoom: a channel task waits and tries again).
+func (s *Server) checkRoom(def *agent.Def) error {
+	if def.Container == nil || s.cfg.Sandbox == nil {
+		return nil
+	}
+	if err := s.cfg.Sandbox.CheckRoom(); err != nil {
+		return fmt.Errorf("%w: %w", errNoRoom, err)
+	}
+	return nil
+}
+
+// checkPlace refuses a worker whose folder, sandbox or image is wrong.
+func (s *Server) checkPlace(def *agent.Def, dir string) error {
 	if st, err := os.Stat(dir); err != nil || !st.IsDir() || !filepath.IsAbs(dir) {
 		return fmt.Errorf("dir must be an existing absolute directory: %q", dir)
 	}
@@ -303,9 +371,6 @@ func (s *Server) checkWorker(def *agent.Def, dir string) error {
 			return err
 		}
 		if err := s.cfg.Sandbox.CheckImage(def.Container.Image); err != nil {
-			return err
-		}
-		if err := s.cfg.Sandbox.CheckRoom(); err != nil {
 			return err
 		}
 	}
@@ -430,6 +495,18 @@ func (s *Server) Send(ref, text string) (Task, error) {
 	}
 	if !sess.live() {
 		return Task{}, fmt.Errorf("session %s is %s", sess.ID, sess.Status)
+	}
+	if sess.Channel != "" {
+		// A channel's session takes work through its channel's queue, so a
+		// message sent to it straight waits its turn like any other.
+		ch, err := s.findChannelLocked(sess.Channel)
+		if err != nil || ch.Archived {
+			return Task{}, fmt.Errorf("session %s's channel is gone or archived", sess.ID)
+		}
+		t := &Task{ID: newID("t"), Channel: ch.ID, Text: text, Status: TaskQueued, Created: time.Now(),
+			Origin: OriginLuiz, Continues: sess.ID}
+		s.queueLocked(t)
+		return *t, nil
 	}
 	t := &Task{ID: newID("t"), Session: sess.ID, Text: text, Status: TaskQueued, Created: time.Now()}
 	s.reg.Tasks = append(s.reg.Tasks, t)
@@ -603,11 +680,11 @@ func (s *Server) Stop(ref string) error {
 		return err
 	}
 	if sess.live() {
-		if !sess.PendingStart {
-			_ = s.cfg.Host.Kill(sess.Terminal)
+		why := "session stopped"
+		if sess.Channel != "" {
+			why = noteStopped
 		}
-		sess.PendingStart = false
-		s.endSession(sess, SessExited, "", TaskFailed, "session stopped")
+		s.killLocked(sess, TaskFailed, why)
 	}
 	s.saveLocked()
 	return nil
@@ -729,13 +806,28 @@ type dispatch struct {
 func (s *Server) Tick() {
 	s.expireSizes()
 	s.mu.Lock()
+	now := time.Now()
+	before := s.reg.Seq
+	s.schedulesLocked(now)
+	launches := s.dispatchLocked(now)
+	if s.reg.Seq != before || s.dirty {
+		s.saveLocked()
+		s.dirty = false
+	}
 	var live []*Session
 	for _, sess := range s.reg.Sessions {
-		if sess.live() && !sess.PendingStart {
+		if sess.live() && !sess.PendingStart && !sess.Launching {
 			live = append(live, sess)
 		}
 	}
 	s.mu.Unlock()
+	for _, sess := range launches {
+		s.launches.Add(1)
+		go func() {
+			defer s.launches.Done()
+			s.launchChannel(sess)
+		}()
+	}
 
 	var sends []dispatch
 	for _, sess := range live {
@@ -787,6 +879,14 @@ func (s *Server) Tick() {
 			s.mu.Unlock()
 		}
 	}
+
+	s.mu.Lock()
+	before = s.reg.Seq
+	s.syncChannelStatusLocked()
+	if s.reg.Seq != before {
+		s.saveLocked()
+	}
+	s.mu.Unlock()
 }
 
 // observeLocked applies one screen reading to a session and its task, and
@@ -915,6 +1015,7 @@ func (s *Server) finishLocked(t *Task, status, reply, note string) {
 		text = note
 	}
 	s.emit(Event{Type: "task." + status, Session: t.Session, Task: t.ID, Status: status, Text: text})
+	s.taskEndedLocked(t)
 }
 
 func (s *Server) endSession(sess *Session, status, code, taskStatus, why string) {
@@ -929,13 +1030,23 @@ func (s *Server) endSession(sess *Session, status, code, taskStatus, why string)
 	sess.Prompt, sess.PromptTxt = "", ""
 	s.emit(Event{Type: "session.status", Session: sess.ID, Status: status, Text: why})
 	for _, t := range s.reg.Tasks {
-		if t.Session == sess.ID && t.open() {
-			s.finishLocked(t, taskStatus, "", why)
+		if t.Session != sess.ID || !t.open() {
+			continue
 		}
+		if t.Channel != "" && t.Status == TaskQueued {
+			// Never delivered: back to its channel's queue, for a new session.
+			t.Session, t.Continues = "", ""
+			s.emit(Event{Type: "task.requeued", Task: t.ID, Status: t.Status})
+			continue
+		}
+		s.finishLocked(t, taskStatus, "", why)
 	}
 }
 
 func (s *Server) emit(e Event) {
+	if e.Channel == "" {
+		e.Channel = s.channelOfLocked(e)
+	}
 	s.reg.Seq++
 	e.Seq, e.Time = s.reg.Seq, time.Now()
 	if f, err := os.OpenFile(s.cfg.eventsPath(), os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600); err == nil {

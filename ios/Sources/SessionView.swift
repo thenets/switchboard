@@ -20,6 +20,8 @@ struct SessionView: View {
     @State private var voice = Voice()
     /// Replies already there when the screen opened, or already read aloud.
     @State private var heardReplies: Set<String>?
+    /// Every channel's tasks (main session only).
+    @State private var showTasks = false
     /// The hands-free call (main session only). SB_CALL=1 opens it at launch.
     @State private var inCall = ProcessInfo.processInfo.environment["SB_CALL"] == "1"
 
@@ -56,6 +58,7 @@ struct SessionView: View {
                 }
             }
             if session?.agent == "main" {
+                ChannelCards(api: api)
                 ForEach(pendingStarts) { start in
                     PromptCard(session: start, busy: answering) { allow in
                         await answer(allow, for: start.id, prompt: "start")
@@ -72,8 +75,13 @@ struct SessionView: View {
         .fullScreenCover(isPresented: $inCall) {
             CallView(api: api, mainID: sessionID, language: voice.language) { inCall = false }
         }
+        .sheet(isPresented: $showTasks) { AllTasksView(api: api) }
         .toolbar {
             if session?.agent == "main" {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button { showTasks = true } label: { Image(systemName: "list.bullet.rectangle") }
+                        .accessibilityLabel("Tasks across channels")
+                }
                 ToolbarItem(placement: .topBarTrailing) {
                     Button {
                         voice.stopSpeaking()
@@ -160,7 +168,9 @@ struct SessionView: View {
             session = all.first { $0.id == sessionID }
             pendingStarts = all.filter { $0.id != sessionID && $0.status == "waiting" && $0.prompt == "start" }
             // Pending starts have no terminal yet; they have their cards below.
-            workers = all.filter { $0.isLive && $0.agent != "main" && !($0.status == "waiting" && $0.prompt == "start") }
+            // Only main's own workers: a channel's float on its own page.
+            workers = all.filter { $0.isLive && $0.agent != "main" && $0.channel == nil
+                && !($0.status == "waiting" && $0.prompt == "start") }
             tasks = try await t
             error = nil
             readNewReplies()
@@ -259,7 +269,7 @@ private struct MicButton: View {
 }
 
 /// What was sent, and what came back. Tap a reply to hear it again.
-private struct Exchange: View {
+struct Exchange: View {
     let task: AgentTask
     let replay: (String) -> Void
 
@@ -304,7 +314,7 @@ private struct Exchange: View {
 }
 
 /// A prompt on the agent's screen (permission, trust) with Allow / Deny.
-private struct PromptCard: View {
+struct PromptCard: View {
     let session: AgentSession
     let busy: Bool
     let answer: (Bool) async -> Void

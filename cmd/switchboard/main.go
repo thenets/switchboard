@@ -44,6 +44,9 @@ Server:
                                            LAN/Tailscale addresses. Private
                                            addresses only, TLS only, and every
                                            call needs a paired client's token.
+        [--no-sandbox] [--tmux-socket NAME] [--client-config FILE]
+                                           a test server: no container agents,
+                                           and the Docker VM's firewall left alone
 
 Clients:
   pair [--name NAME] [--role owner|main] [--url URL]
@@ -71,6 +74,8 @@ Main session:
                                            needed); /approve ID, /deny ID, /quit
   settings [main-starts-workers ask|free]  show or change: may the main session
                                            start workers on its own, or ask first
+  settings session-policy auto|continue|new
+                                           which session a channel task gets
 
 Work:
   send SESSION TEXT... [--no-wait] [--timeout DUR]
@@ -78,6 +83,23 @@ Work:
   tasks [SESSION]                          list tasks
   task TASK                                one task
   events [SESSION]                         follow events as JSON lines
+
+Channels (docs/channels.md):
+  channels                                 list channels: status and summary
+  channel new NAME --folder DIR [--topic T] [--agent A]
+                                           a channel on a folder (a git repo
+                                           gets a clone on branch sb/NAME)
+  channel send CHANNEL TEXT... [--mode auto|continue|fresh] [--why W] [--wait]
+                                           queue a task on a channel
+  channel tasks [CHANNEL]                  its tasks (all channels without one)
+  channel stop CHANNEL                     kill its session, fail the running task
+  channel approve|deny CHANNEL             answer a channel the main session asked for
+  channel archive|unarchive|delete CHANNEL
+  channel merge CHANNEL                    fetch its branch into the repo and merge it
+  schedules                                list schedules
+  schedule add CHANNEL TEXT... (--every DUR | --on done:CH|failed:CH)
+           [--limit MIN] [--retries N]     a recurring or event-triggered task
+  schedule pause|resume|delete SCHEDULE
 
 Agent side:
   speak TEXT...                            reply to the current message
@@ -139,6 +161,14 @@ func main() {
 		err = cmdSettings(args)
 	case "chat":
 		err = cmdChat(args)
+	case "channels":
+		err = cmdChannels()
+	case "channel":
+		err = cmdChannel(args)
+	case "schedules":
+		err = cmdSchedules()
+	case "schedule":
+		err = cmdSchedule(args)
 	case "help", "-h", "--help":
 		fmt.Print(usage)
 	default:
@@ -166,6 +196,8 @@ func serve(args []string) error {
 	socket := fs.String("tmux-socket", "switchboard", "tmux socket name holding the sessions")
 	allowHost := fs.Bool("allow-host-agents", false, "also run agents without a container (e.g. claude) directly on this Mac")
 	clientCfg := fs.String("client-config", clientConfigPath(), "where to write this Mac's CLI credentials")
+	noSandbox := fs.Bool("no-sandbox", false, "no container agents, and leave the Docker VM's firewall alone (a test server beside the real one)")
+	channelsDir := fs.String("channels-dir", "", "where channels' clones go (default ~/projects/.switchboard-channels)")
 	_ = fs.Parse(args)
 
 	if len(addrs) == 0 {
@@ -225,15 +257,23 @@ func serve(args []string) error {
 		return err
 	}
 	exe, _ = filepath.EvalSymlinks(exe)
-	sandbox := host.DefaultSandbox()
-	if _, port, err := net.SplitHostPort(local); err == nil {
-		fmt.Sscan(port, &sandbox.ServerPort) // the main session's one way in
-	}
-	if err := sandbox.Prepare(); err != nil {
-		// Not fatal: container sessions retry it and refuse to start without it.
-		fmt.Fprintln(os.Stderr, "switchboard: warning:", err)
+	var sandbox server.Sandbox
+	if *noSandbox {
+		// The firewall rules name one server port: a second server must not
+		// rewrite them under the real one.
+		fmt.Fprintln(os.Stderr, "switchboard: --no-sandbox: container agents are off")
 	} else {
-		fmt.Fprintf(os.Stderr, "switchboard: sandbox ready (docker network %s, LAN and Mac firewalled off)\n", sandbox.Network)
+		sb := host.DefaultSandbox()
+		if _, port, err := net.SplitHostPort(local); err == nil {
+			fmt.Sscan(port, &sb.ServerPort) // the main session's one way in
+		}
+		if err := sb.Prepare(); err != nil {
+			// Not fatal: container sessions retry it and refuse to start without it.
+			fmt.Fprintln(os.Stderr, "switchboard: warning:", err)
+		} else {
+			fmt.Fprintf(os.Stderr, "switchboard: sandbox ready (docker network %s, LAN and Mac firewalled off)\n", sb.Network)
+		}
+		sandbox = sb
 	}
 	srv, err := server.New(server.Config{
 		StateDir:    *state,
@@ -242,6 +282,7 @@ func serve(args []string) error {
 		Agents:      defs,
 		Host:        host.Tmux{Socket: *socket},
 		Sandbox:     sandbox,
+		ChannelsDir: *channelsDir,
 		AllowHost:   *allowHost,
 		Auth:        store,
 		Pin:         pin,

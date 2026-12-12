@@ -7,6 +7,8 @@ struct SessionsView: View {
     let onUnpair: () -> Void
 
     @State private var sessions: [AgentSession] = []
+    @State private var channels: [Channel] = []
+    @State private var showArchived = false
     @State private var error: String?
     @State private var loaded = false
     @State private var unauthorized = false
@@ -14,11 +16,17 @@ struct SessionsView: View {
     @State private var showEnded = false
     // SB_OPEN=<session id> in the launch environment opens that session;
     // a path such as `main-id,worker-id:terminal` opens screens in turn.
-    @State private var path: [Route] = (ProcessInfo.processInfo.environment["SB_OPEN"] ?? "")
-        .split(separator: ",").map { item in
+    // SB_CHANNEL=<channel id or name> opens a channel's page.
+    @State private var path: NavigationPath = {
+        var p = NavigationPath()
+        let env = ProcessInfo.processInfo.environment
+        for item in (env["SB_OPEN"] ?? "").split(separator: ",") {
             let parts = item.split(separator: ":")
-            return Route(id: String(parts[0]), terminal: parts.dropFirst().first == "terminal")
+            p.append(Route(id: String(parts[0]), terminal: parts.dropFirst().first == "terminal"))
         }
+        if let ch = env["SB_CHANNEL"], !ch.isEmpty { p.append(ChannelRoute(id: ch)) }
+        return p
+    }()
 
     var body: some View {
         NavigationStack(path: $path) {
@@ -38,6 +46,13 @@ struct SessionsView: View {
                         NavigationLink(value: Route(id: main.id)) { SessionRow(session: main) }
                     }
                 }
+                if !activeChannels.isEmpty {
+                    Section("Channels") {
+                        ForEach(activeChannels) { c in
+                            NavigationLink(value: ChannelRoute(id: c.id)) { ChannelRow(channel: c) }
+                        }
+                    }
+                }
                 Section {
                     ForEach(live) { s in
                         NavigationLink(value: Route(id: s.id)) { SessionRow(session: s) }
@@ -47,6 +62,15 @@ struct SessionsView: View {
                 } footer: {
                     if loaded && sessions.isEmpty && error == nil {
                         Text("No sessions yet. Start one on the Mac:\nswitchboard start claude --dir <folder>")
+                    }
+                }
+                if !archivedChannels.isEmpty {
+                    Section(isExpanded: $showArchived) {
+                        ForEach(archivedChannels) { c in
+                            NavigationLink(value: ChannelRoute(id: c.id)) { ChannelRow(channel: c) }
+                        }
+                    } header: {
+                        Text("Archived channels (\(archivedChannels.count))")
                     }
                 }
                 if !ended.isEmpty {
@@ -61,6 +85,9 @@ struct SessionsView: View {
             }
             .listStyle(.sidebar)
             .navigationTitle("Switchboard")
+            .navigationDestination(for: ChannelRoute.self) { r in
+                ChannelView(api: api, channelID: r.id)
+            }
             .navigationDestination(for: Route.self) { r in
                 if r.terminal {
                     TerminalView(api: api, sessionID: r.id)
@@ -91,12 +118,18 @@ struct SessionsView: View {
 
     /// The live main session, shown on its own at the top.
     private var mainSession: AgentSession? { sessions.first { $0.agent == "main" && $0.isLive } }
-    private var live: [AgentSession] { sessions.filter { $0.isLive && $0.id != mainSession?.id } }
+    /// The main session's own workers (a channel's show on its page).
+    private var live: [AgentSession] { sessions.filter { $0.isLive && $0.id != mainSession?.id && $0.channel == nil } }
+    private var activeChannels: [Channel] { channels.filter { !$0.isArchived } }
+    private var archivedChannels: [Channel] { channels.filter(\.isArchived) }
     private var ended: [AgentSession] { sessions.filter { !$0.isLive } }
 
     private func load() async {
         do {
-            sessions = try await api.sessions()
+            async let s = api.sessions()
+            async let c = api.channels()
+            sessions = try await s
+            channels = (try? await c) ?? []
             error = nil
         } catch let e as APIError where e.unauthorized {
             unauthorized = true

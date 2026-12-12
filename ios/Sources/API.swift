@@ -10,6 +10,10 @@ struct AgentSession: Decodable, Identifiable, Hashable, Sendable {
     let status: String
     let prompt: String?
     let prompt_text: String?
+    /// The channel it works for (nil: the main session's own worker).
+    var channel: String? = nil
+    /// The server is still starting it: no terminal yet.
+    var launching: Bool? = nil
 
     var title: String { name?.isEmpty == false ? name! : agent == "main" ? "main" : id }
     var folder: String { URL(fileURLWithPath: dir).lastPathComponent }
@@ -23,6 +27,13 @@ struct AgentTask: Decodable, Identifiable, Hashable, Sendable {
     let status: String
     let reply: String?
     let note: String?
+    // Channel tasks (Channels.swift).
+    var channel: String? = nil
+    var origin: String? = nil
+    var route: String? = nil
+    var attempt: Int? = nil
+    var started: String? = nil
+    var retry_at: String? = nil
 }
 
 /// One server event (`GET /events`): speak, task.<status>, session.prompt...
@@ -114,7 +125,7 @@ struct API: Sendable {
         conn.stream("/events", token: token)
     }
 
-    private func call<T: Decodable>(_ method: String, _ path: String, body: (any Encodable & Sendable)? = nil) async throws -> T {
+    func call<T: Decodable>(_ method: String, _ path: String, body: (any Encodable & Sendable)? = nil) async throws -> T {
         try await conn.call(method, path, token: token, body: body)
     }
 }

@@ -93,7 +93,12 @@ func (h *fakeHost) Keys(name string, keys ...string) error {
 	h.keys = append(h.keys, keys)
 	return nil
 }
-func (h *fakeHost) Kill(name string) error             { h.gone[name] = true; return nil }
+func (h *fakeHost) Kill(name string) error {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.gone[name] = true
+	return nil
+}
 func (h *fakeHost) AttachCommand(name string) []string { return []string{"true"} }
 func (h *fakeHost) set(name, screen string)            { h.mu.Lock(); h.screen[name] = screen; h.mu.Unlock() }
 
@@ -244,6 +249,8 @@ type fakeSandbox struct {
 	removed  []string
 	failPrep bool
 	noRoom   bool
+	// noRoomOnce refuses the next start only.
+	noRoomOnce bool
 }
 
 func (f *fakeSandbox) Prepare() error {
@@ -256,7 +263,8 @@ func (f *fakeSandbox) Prepare() error {
 func (f *fakeSandbox) CheckImage(string) error      { return nil }
 func (f *fakeSandbox) CheckProjectDir(string) error { return nil }
 func (f *fakeSandbox) CheckRoom() error {
-	if f.noRoom {
+	if f.noRoom || f.noRoomOnce {
+		f.noRoomOnce = false
 		return errors.New("the Docker VM has only 58 MiB of memory free")
 	}
 	return nil

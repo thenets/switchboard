@@ -4,3 +4,4 @@ ios/Switchboard.xcodeproj/
 ios/Sources/Info.plist
 # AirDropped files (make airdrop-inbox-on): private, never committed.
 inbox/
+.build-ios/

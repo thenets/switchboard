@@ -1,0 +1,813 @@
+package server
+
+// Channels and their task queues (TN-484, docs/channels.md).
+//
+// A channel is a topic with its own folder (a local clone of a repo, or the
+// folder itself) and at most one live worker session. Tasks sent to it wait
+// in its queue, without a session, until the dispatcher (run from Tick)
+// gives them one: one task at a time per channel.
+
+import (
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"regexp"
+	"strings"
+	"time"
+
+	"switchboard/internal/agent"
+	"switchboard/internal/auth"
+)
+
+// Channel is one sub-channel under main.
+type Channel struct {
+	ID     string `json:"id"`
+	Name   string `json:"name"`
+	Topic  string `json:"topic,omitempty"`
+	Repo   string `json:"repo"`             // the project folder on the Mac
+	Dir    string `json:"dir"`              // where its worker works: a clone of Repo, or Repo
+	Branch string `json:"branch,omitempty"` // the clone's branch ("" = no clone)
+	Agent  string `json:"agent"`
+	// Pending: the main session asked for it and Luiz has not answered.
+	Pending   bool      `json:"pending,omitempty"`
+	Archived  bool      `json:"archived,omitempty"`
+	CreatedBy string    `json:"created_by,omitempty"`
+	Created   time.Time `json:"created"`
+}
+
+// ChannelView is a channel as GET /channels shows it.
+type ChannelView struct {
+	Channel
+	Status  string `json:"status"`
+	Summary string `json:"summary,omitempty"`
+	Queued  int    `json:"queued"`
+	// Owner only: the running task and the live session.
+	Running *Task  `json:"running,omitempty"`
+	Session string `json:"session,omitempty"`
+}
+
+// Task origins.
+const (
+	OriginLuiz     = "luiz"
+	OriginMain     = "main"
+	OriginSchedule = "schedule"
+	OriginEvent    = "event"
+)
+
+// Session policies (Settings.SessionPolicy): which session a channel task gets.
+const (
+	PolicyAuto     = "auto"     // main decides for what it routes; Luiz's messages continue
+	PolicyContinue = "continue" // always the live session (scheduled runs still start fresh)
+	PolicyNew      = "new"      // always a fresh session
+)
+
+// Channel statuses.
+const (
+	ChanPending  = "pending"
+	ChanArchived = "archived"
+	ChanWaiting  = "waiting"
+	ChanBusy     = "busy"
+	ChanDone     = "done"
+	ChanFailed   = "failed"
+	ChanIdle     = "idle"
+)
+
+// Notes that end tasks on Luiz's say-so: never retried.
+const (
+	noteStopped  = "stopped by Luiz"
+	noteArchived = "channel archived"
+	noteDenied   = "Luiz denied the channel"
+)
+
+var channelNameRe = regexp.MustCompile(`^[a-z0-9-]{1,32}$`)
+
+// errNoRoom marks a start refused for lack of memory: the task waits.
+var errNoRoom = errors.New("no room")
+
+const summaryMax = 140
+
+func (c Config) channelsDir() string {
+	if c.ChannelsDir != "" {
+		return c.ChannelsDir
+	}
+	home, _ := os.UserHomeDir()
+	return filepath.Join(home, "projects", ".switchboard-channels")
+}
+
+// ---- channels ----
+
+// CreateChannel makes a channel on folder. A git repo gets a local clone on
+// branch sb/<name>; any other folder is used as is (the channel shares it).
+// The main session's request waits for Luiz under main_starts_workers=ask.
+func (s *Server) CreateChannel(name, folder, topic, agentName string, caller auth.Caller) (Channel, error) {
+	if !channelNameRe.MatchString(name) || name == "main" || name == "all" {
+		return Channel{}, fmt.Errorf("a channel name is 1 to 32 of a-z, 0-9 and -, and not main or all: %q", name)
+	}
+	if agentName == "" {
+		agentName = "opencode"
+	}
+	def, ok := s.cfg.Agents[agentName]
+	if !ok || def.IsMain() {
+		return Channel{}, fmt.Errorf("unknown worker agent %q (have: %s)", agentName, strings.Join(agent.Names(s.cfg.Agents), ", "))
+	}
+	folder = filepath.Clean(folder)
+	if err := s.checkPlace(def, folder); err != nil {
+		return Channel{}, err
+	}
+	ch := &Channel{ID: newID("c"), Name: name, Topic: strings.TrimSpace(topic), Repo: folder, Dir: folder,
+		Agent: agentName, Created: time.Now(), CreatedBy: OriginLuiz}
+	if caller.Role == auth.Main {
+		ch.CreatedBy = OriginMain
+		if strings.HasPrefix(folder+"/", s.cfg.channelsDir()+"/") {
+			return Channel{}, errors.New("a channel's folder is another channel's clone")
+		}
+	}
+	if isGitRepo(folder) {
+		ch.Dir = filepath.Join(s.cfg.channelsDir(), filepath.Base(folder)+"-"+name)
+		ch.Branch = "sb/" + name
+		if def.Container != nil {
+			if err := s.cfg.Sandbox.CheckProjectDir(ch.Dir); err != nil {
+				return Channel{}, fmt.Errorf("the channel's clone %s: %w", ch.Dir, err)
+			}
+		}
+	}
+
+	s.chanMu.Lock() // one create or delete at a time: names stay unique
+	defer s.chanMu.Unlock()
+	s.mu.Lock()
+	for _, o := range s.reg.Channels {
+		if o.Name == name {
+			s.mu.Unlock()
+			return Channel{}, fmt.Errorf("a channel is already named %q", name)
+		}
+	}
+	if caller.Role == auth.Main && s.settingsLocked().MainStartsWorkers == StartAsk {
+		ch.Pending = true
+		s.reg.Channels = append(s.reg.Channels, ch)
+		s.emit(Event{Type: "channel.prompt", Channel: ch.ID, Status: "create",
+			Text: fmt.Sprintf("The main session wants a channel %q on %s (%s).", name, folder, agentName)})
+		s.saveLocked()
+		s.mu.Unlock()
+		return *ch, nil
+	}
+	s.mu.Unlock()
+
+	if ch.Branch != "" {
+		if err := cloneChannel(ch.Repo, ch.Dir, ch.Branch); err != nil {
+			return Channel{}, err
+		}
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.reg.Channels = append(s.reg.Channels, ch)
+	s.emit(Event{Type: "channel.created", Channel: ch.ID, Text: ch.Name})
+	s.saveLocked()
+	return *ch, nil
+}
+
+// AnswerChannel approves or denies a channel the main session asked for.
+func (s *Server) AnswerChannel(ref string, allow bool) (Channel, error) {
+	s.chanMu.Lock()
+	defer s.chanMu.Unlock()
+	s.mu.Lock()
+	ch, err := s.findChannelLocked(ref)
+	if err == nil && !ch.Pending {
+		err = fmt.Errorf("channel %s is not waiting for an answer", ch.Name)
+	}
+	if err != nil {
+		s.mu.Unlock()
+		return Channel{}, err
+	}
+	if !allow {
+		s.failChannelTasksLocked(ch.ID, noteDenied)
+		s.removeChannelLocked(ch.ID)
+		s.emit(Event{Type: "channel.denied", Channel: ch.ID, Text: ch.Name})
+		s.saveLocked()
+		s.mu.Unlock()
+		return *ch, nil
+	}
+	repo, dir, branch := ch.Repo, ch.Dir, ch.Branch
+	s.mu.Unlock()
+	if branch != "" {
+		if err := cloneChannel(repo, dir, branch); err != nil {
+			return Channel{}, err
+		}
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	ch.Pending = false
+	s.emit(Event{Type: "channel.created", Channel: ch.ID, Text: ch.Name})
+	s.saveLocked()
+	return *ch, nil
+}
+
+// Channels lists channels, oldest first. The main role sees no archived
+// channel and nothing of their conversations.
+func (s *Server) Channels(caller auth.Caller) []ChannelView {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	out := []ChannelView{}
+	for _, ch := range s.reg.Channels {
+		if caller.Role == auth.Main && ch.Archived {
+			continue
+		}
+		out = append(out, s.channelViewLocked(ch, caller.Role == auth.Owner))
+	}
+	return out
+}
+
+// ChannelInfo is one channel.
+func (s *Server) ChannelInfo(ref string, caller auth.Caller) (ChannelView, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	ch, err := s.findChannelLocked(ref)
+	if err != nil || (caller.Role == auth.Main && ch.Archived) {
+		return ChannelView{}, fmt.Errorf("no channel %q", ref)
+	}
+	return s.channelViewLocked(ch, caller.Role == auth.Owner), nil
+}
+
+func (s *Server) channelViewLocked(ch *Channel, full bool) ChannelView {
+	v := ChannelView{Channel: *ch}
+	v.Status, v.Summary = s.channelStatusLocked(ch)
+	for _, t := range s.reg.Tasks {
+		if t.Channel == ch.ID && t.Status == TaskQueued && t.Session == "" {
+			v.Queued++
+		}
+	}
+	if full {
+		if t := s.channelRunningLocked(ch.ID); t != nil {
+			c := *t
+			v.Running = &c
+		}
+		if sess := s.channelSessionLocked(ch.ID); sess != nil {
+			v.Session = sess.ID
+		}
+	}
+	return v
+}
+
+// SendChannel queues a task on a channel. mode is auto, continue or fresh;
+// why is the main session's reason for routing it here.
+func (s *Server) SendChannel(ref, text, mode, why string, caller auth.Caller) (Task, error) {
+	text = strings.TrimSpace(text)
+	if text == "" {
+		return Task{}, errors.New("empty message")
+	}
+	switch mode {
+	case "", PolicyAuto, PolicyContinue, "fresh":
+	default:
+		return Task{}, fmt.Errorf("mode must be auto, continue or fresh, not %q", mode)
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	ch, err := s.findChannelLocked(ref)
+	if err != nil {
+		return Task{}, err
+	}
+	if ch.Archived {
+		return Task{}, fmt.Errorf("channel %s is archived", ch.Name)
+	}
+	t := &Task{ID: newID("t"), Channel: ch.ID, Text: text, Status: TaskQueued, Created: time.Now(),
+		Origin: OriginLuiz, Fresh: mode == "fresh", Route: strings.TrimSpace(why)}
+	if caller.Role == auth.Main {
+		t.Origin = OriginMain
+	}
+	if mode == PolicyContinue {
+		if sess := s.channelSessionLocked(ch.ID); sess != nil {
+			t.Continues = sess.ID
+		}
+	}
+	s.queueLocked(t)
+	return *t, nil
+}
+
+func (s *Server) queueLocked(t *Task) {
+	s.reg.Tasks = append(s.reg.Tasks, t)
+	text := t.Text
+	if t.Route != "" {
+		text += " (routed: " + t.Route + ")"
+	}
+	s.emit(Event{Type: "task.queued", Channel: t.Channel, Task: t.ID, Status: t.Status, Text: text})
+	s.saveLocked()
+}
+
+// StopChannel kills the channel's session and fails its running task
+// "stopped by Luiz"; the queue goes on with a new session, so nothing the
+// old one says leaks into the next task.
+func (s *Server) StopChannel(ref string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	ch, err := s.findChannelLocked(ref)
+	if err != nil {
+		return err
+	}
+	for _, sess := range s.reg.Sessions {
+		if sess.Channel == ch.ID && sess.live() {
+			s.killLocked(sess, TaskFailed, noteStopped)
+		}
+	}
+	s.saveLocked()
+	return nil
+}
+
+// ArchiveChannel stops the channel's session, pauses its schedules, fails
+// its queued tasks and hides it from the main session. The clone stays.
+func (s *Server) ArchiveChannel(ref string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	ch, err := s.findChannelLocked(ref)
+	if err != nil {
+		return err
+	}
+	if ch.Pending {
+		return fmt.Errorf("channel %s waits for an answer: approve or deny it", ch.Name)
+	}
+	for _, sess := range s.reg.Sessions {
+		if sess.Channel == ch.ID && sess.live() {
+			s.killLocked(sess, TaskFailed, noteArchived)
+		}
+	}
+	s.failChannelTasksLocked(ch.ID, noteArchived)
+	for _, sch := range s.reg.Schedules {
+		if sch.Channel == ch.ID && !sch.Paused {
+			sch.Paused, sch.PausedWhy = true, noteArchived
+		}
+	}
+	ch.Archived = true
+	s.emit(Event{Type: "channel.archived", Channel: ch.ID, Text: ch.Name})
+	s.saveLocked()
+	return nil
+}
+
+// UnarchiveChannel brings an archived channel back, with the schedules
+// archiving paused.
+func (s *Server) UnarchiveChannel(ref string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	ch, err := s.findChannelLocked(ref)
+	if err != nil {
+		return err
+	}
+	ch.Archived = false
+	for _, sch := range s.reg.Schedules {
+		if sch.Channel == ch.ID && sch.Paused && sch.PausedWhy == noteArchived {
+			sch.Paused, sch.PausedWhy = false, ""
+		}
+	}
+	s.emit(Event{Type: "channel.unarchived", Channel: ch.ID, Text: ch.Name})
+	s.saveLocked()
+	return nil
+}
+
+// DeleteChannel removes an archived channel, its schedules and its tasks.
+// Its clone goes too, but only if it is clean and its branch has nothing
+// the repo lacks; otherwise it refuses and says why. The branch's commits
+// stay in the repo if they were fetched.
+func (s *Server) DeleteChannel(ref string) error {
+	s.chanMu.Lock()
+	defer s.chanMu.Unlock()
+	s.mu.Lock()
+	ch, err := s.findChannelLocked(ref)
+	if err == nil && !ch.Archived && !ch.Pending {
+		err = fmt.Errorf("archive channel %s before deleting it", ch.Name)
+	}
+	if err != nil {
+		s.mu.Unlock()
+		return err
+	}
+	c := *ch
+	s.mu.Unlock()
+	if c.Branch != "" && !c.Pending {
+		why, err := cloneRemovable(c.Repo, c.Dir, c.Branch)
+		if err != nil {
+			return err
+		}
+		if why != "" {
+			return fmt.Errorf("not deleting channel %s: %s", c.Name, why)
+		}
+		if err := os.RemoveAll(c.Dir); err != nil {
+			return err
+		}
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.failChannelTasksLocked(c.ID, noteArchived)
+	s.removeChannelLocked(c.ID)
+	s.emit(Event{Type: "channel.deleted", Channel: c.ID, Text: c.Name})
+	s.saveLocked()
+	return nil
+}
+
+// MergeChannel fetches the channel's branch into its repo and merges it
+// (owner only: this is Luiz's approval of the channel's work).
+func (s *Server) MergeChannel(ref string) (string, error) {
+	s.mu.Lock()
+	ch, err := s.findChannelLocked(ref)
+	if err == nil && ch.Branch == "" {
+		err = fmt.Errorf("channel %s works in %s itself: nothing to merge", ch.Name, ch.Repo)
+	}
+	if err == nil && ch.Pending {
+		err = fmt.Errorf("channel %s has not been approved", ch.Name)
+	}
+	if err != nil {
+		s.mu.Unlock()
+		return "", err
+	}
+	c := *ch
+	s.mu.Unlock()
+	out, err := mergeChannel(c.Repo, c.Dir, c.Branch)
+	if err != nil {
+		return "", err
+	}
+	s.mu.Lock()
+	s.emit(Event{Type: "channel.merged", Channel: c.ID, Text: out})
+	s.saveLocked()
+	s.mu.Unlock()
+	return out, nil
+}
+
+func (s *Server) removeChannelLocked(id string) {
+	var chans []*Channel
+	for _, ch := range s.reg.Channels {
+		if ch.ID != id {
+			chans = append(chans, ch)
+		}
+	}
+	s.reg.Channels = chans
+	var schs []*Schedule
+	for _, sch := range s.reg.Schedules {
+		if sch.Channel != id && sch.onChannel() != id {
+			schs = append(schs, sch)
+		}
+	}
+	s.reg.Schedules = schs
+	var tasks []*Task
+	for _, t := range s.reg.Tasks {
+		if t.Channel != id {
+			tasks = append(tasks, t)
+		}
+	}
+	s.reg.Tasks = tasks
+	delete(s.chanStatus, id)
+}
+
+func (s *Server) failChannelTasksLocked(id, note string) {
+	for _, t := range s.reg.Tasks {
+		if t.Channel == id && t.open() {
+			s.finishLocked(t, TaskFailed, "", note)
+		}
+	}
+}
+
+// ---- tasks by channel ----
+
+// ChannelTasks lists the tasks of one channel ("all": every channel's),
+// newest first. Owner only, in the API.
+func (s *Server) ChannelTasks(ref string) ([]Task, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	id := ""
+	if ref != "all" {
+		ch, err := s.findChannelLocked(ref)
+		if err != nil {
+			return nil, err
+		}
+		id = ch.ID
+	}
+	out := []Task{}
+	for i := len(s.reg.Tasks) - 1; i >= 0; i-- {
+		t := s.reg.Tasks[i]
+		if t.Channel != "" && (id == "" || t.Channel == id) {
+			out = append(out, *t)
+		}
+	}
+	return out, nil
+}
+
+// ---- the dispatcher (called from Tick) ----
+
+// dispatchLocked hands each channel's next task a session, enforces
+// scheduled runs' time limits and stops idle channel sessions. It returns
+// the sessions to launch, outside the lock: docker is slow.
+func (s *Server) dispatchLocked(now time.Time) []*Session {
+	var launches []*Session
+	for _, ch := range s.reg.Channels {
+		if ch.Archived || ch.Pending {
+			continue
+		}
+		sess := s.channelSessionLocked(ch.ID)
+
+		// Over the time limit: the session goes, and the task fails.
+		if run := s.channelRunningLocked(ch.ID); run != nil && run.LimitMin > 0 && run.Started != nil &&
+			now.Sub(*run.Started) > time.Duration(run.LimitMin)*time.Minute {
+			if rs, _ := s.findLocked(run.Session); rs != nil && rs.live() {
+				s.killLocked(rs, TaskFailed, fmt.Sprintf("over its time limit (%d min)", run.LimitMin))
+			} else {
+				s.finishLocked(run, TaskFailed, "", fmt.Sprintf("over its time limit (%d min)", run.LimitMin))
+			}
+			sess = s.channelSessionLocked(ch.ID)
+		}
+
+		if sess != nil && sess.Launching {
+			continue
+		}
+		if s.channelBusyLocked(ch.ID) {
+			continue
+		}
+		t := s.nextChannelTaskLocked(ch.ID, now)
+		if t == nil {
+			if sess != nil && sess.Status == SessIdle && now.Sub(sess.Updated) > s.cfg.ChannelIdleStop {
+				s.killLocked(sess, TaskFailed, fmt.Sprintf("idle for %s", s.cfg.ChannelIdleStop.Round(time.Minute)))
+			}
+			continue
+		}
+		if sess != nil {
+			cont := t.Continues == sess.ID && s.settingsLocked().SessionPolicy != PolicyNew
+			if cont || !s.wantsFreshLocked(t) {
+				s.assignLocked(t, sess)
+				continue
+			}
+			// A fresh session replaces the live one, but never under a
+			// session that is working or waits on Luiz.
+			if sess.Status != SessIdle {
+				continue
+			}
+			s.killLocked(sess, TaskFailed, "replaced by a fresh session")
+		}
+		def := s.cfg.Agents[ch.Agent]
+		if def == nil {
+			s.finishLocked(t, TaskFailed, "", fmt.Sprintf("could not start: unknown agent %q", ch.Agent))
+			continue
+		}
+		id := newID("s")
+		ns := &Session{
+			ID: id, Name: "#" + ch.Name, Agent: ch.Agent, Dir: ch.Dir, Channel: ch.ID,
+			Terminal: "sb-" + id, Log: filepath.Join(s.cfg.StateDir, "sessions", id, "terminal.log"),
+			Status: SessStarting, Launching: true, StartedBy: "channel", Created: now, Updated: now,
+		}
+		s.reg.Sessions = append(s.reg.Sessions, ns)
+		s.emit(Event{Type: "session.launching", Session: id, Text: ch.Agent + " in " + ch.Dir})
+		s.assignLocked(t, ns)
+		launches = append(launches, ns)
+	}
+	return launches
+}
+
+func (s *Server) wantsFreshLocked(t *Task) bool {
+	if t.Origin == OriginSchedule || t.Origin == OriginEvent {
+		return true
+	}
+	switch s.settingsLocked().SessionPolicy {
+	case PolicyNew:
+		return true
+	case PolicyContinue:
+		return false
+	}
+	return t.Fresh
+}
+
+func (s *Server) assignLocked(t *Task, sess *Session) {
+	t.Session = sess.ID
+	s.emit(Event{Type: "task.assigned", Session: sess.ID, Task: t.ID, Status: t.Status})
+}
+
+// nextChannelTaskLocked is the oldest queued task of the channel that is due.
+func (s *Server) nextChannelTaskLocked(id string, now time.Time) *Task {
+	for _, t := range s.reg.Tasks {
+		if t.Channel == id && t.Status == TaskQueued && t.Session == "" &&
+			(t.RetryAt == nil || !now.Before(*t.RetryAt)) {
+			return t
+		}
+	}
+	return nil
+}
+
+// channelBusyLocked: a task of the channel is on a session (queued there,
+// running or waiting). Direct sends count: they are channel tasks too.
+func (s *Server) channelBusyLocked(id string) bool {
+	for _, t := range s.reg.Tasks {
+		if t.Channel == id && t.open() && t.Session != "" {
+			return true
+		}
+	}
+	return false
+}
+
+func (s *Server) channelRunningLocked(id string) *Task {
+	for _, t := range s.reg.Tasks {
+		if t.Channel == id && (t.Status == TaskRunning || t.Status == TaskWaiting) {
+			return t
+		}
+	}
+	return nil
+}
+
+// channelSessionLocked is the channel's live session (one at most).
+func (s *Server) channelSessionLocked(id string) *Session {
+	for i := len(s.reg.Sessions) - 1; i >= 0; i-- {
+		if sess := s.reg.Sessions[i]; sess.Channel == id && sess.live() {
+			return sess
+		}
+	}
+	return nil
+}
+
+// killLocked ends a live session now: its terminal and container go, its
+// running task ends with why, and its tasks still queued on it go back to
+// their channel's queue.
+func (s *Server) killLocked(sess *Session, taskStatus, why string) {
+	if !sess.Launching && !sess.PendingStart {
+		_ = s.cfg.Host.Kill(sess.Terminal)
+	}
+	sess.PendingStart = false
+	s.endSession(sess, SessExited, "", taskStatus, why)
+}
+
+// launchChannel starts a session the dispatcher made, off the lock.
+func (s *Server) launchChannel(sess *Session) {
+	s.mu.Lock()
+	work := *sess // launch fills in fields; never touch the registry's copy unlocked
+	s.mu.Unlock()
+	def := s.cfg.Agents[work.Agent]
+	err := s.checkPlace(def, work.Dir)
+	if err == nil {
+		err = s.checkRoom(def)
+	}
+	if err == nil {
+		err = s.launch(&work, def)
+	}
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	defer s.saveLocked()
+	if !sess.live() { // stopped while it launched: undo it
+		if err == nil {
+			_ = s.cfg.Host.Kill(work.Terminal)
+			if work.Container != "" && s.cfg.Sandbox != nil {
+				_ = s.cfg.Sandbox.Remove(work.Container)
+			}
+		}
+		sess.Launching = false
+		return
+	}
+	sess.Launching = false
+	if err != nil {
+		now := time.Now()
+		for _, t := range s.reg.Tasks {
+			if t.Session != sess.ID || !t.open() {
+				continue
+			}
+			if errors.Is(err, errNoRoom) {
+				// Not the task's fault: it waits its turn again, later.
+				t.Session = ""
+				t.StartTries++
+				at := now.Add(startBackoff(t.StartTries))
+				t.RetryAt = &at
+				s.emit(Event{Type: "task.deferred", Task: t.ID, Channel: t.Channel, Status: t.Status,
+					Text: err.Error() + "; trying again at " + at.Format("15:04")})
+			} else {
+				s.finishLocked(t, TaskFailed, "", "could not start: "+err.Error())
+			}
+		}
+		s.emit(Event{Type: "session.status", Session: sess.ID, Status: SessExited, Text: "could not start: " + err.Error()})
+		// It never had a terminal: no record of it is kept.
+		var keep []*Session
+		for _, o := range s.reg.Sessions {
+			if o != sess {
+				keep = append(keep, o)
+			}
+		}
+		s.reg.Sessions = keep
+		return
+	}
+	sess.Container, sess.Outbox, sess.MainDevice = work.Container, work.Outbox, work.MainDevice
+	s.started(sess)
+}
+
+// startBackoff: 1, 2, 4, 8 minutes, then every 15.
+func startBackoff(tries int) time.Duration {
+	d := time.Minute << min(tries-1, 4)
+	return min(d, 15*time.Minute)
+}
+
+// WaitLaunches waits for the dispatcher's launches in flight (tests).
+func (s *Server) WaitLaunches() { s.launches.Wait() }
+
+// ---- status ----
+
+// channelStatusLocked: waiting (its session waits on Luiz), busy (an open
+// task), the last finished task's done or failed, else idle; and a summary.
+func (s *Server) channelStatusLocked(ch *Channel) (string, string) {
+	switch {
+	case ch.Pending:
+		return ChanPending, "waiting for Luiz to approve it"
+	case ch.Archived:
+		return ChanArchived, ""
+	}
+	running := s.channelRunningLocked(ch.ID)
+	var queued, last *Task
+	for _, t := range s.reg.Tasks {
+		if t.Channel != ch.ID {
+			continue
+		}
+		if t.open() && queued == nil {
+			queued = t
+		}
+		if !t.open() && t.Ended != nil && (last == nil || t.Ended.After(*last.Ended)) {
+			last = t
+		}
+	}
+	if sess := s.channelSessionLocked(ch.ID); sess != nil && sess.Status == SessWaiting {
+		text := "needs Luiz"
+		if running != nil {
+			text = running.Text
+		}
+		return ChanWaiting, clip(text, summaryMax)
+	}
+	if running != nil {
+		return ChanBusy, clip(running.Text, summaryMax)
+	}
+	if queued != nil {
+		return ChanBusy, clip(queued.Text, summaryMax)
+	}
+	if last != nil {
+		text := last.Reply
+		if text == "" {
+			text = last.Note
+		}
+		st := ChanDone
+		if last.Status != TaskDone {
+			st = ChanFailed
+		}
+		return st, clip(text, summaryMax)
+	}
+	return ChanIdle, ""
+}
+
+// syncChannelStatusLocked emits channel.status for each channel whose
+// status or summary changed.
+func (s *Server) syncChannelStatusLocked() {
+	for _, ch := range s.reg.Channels {
+		st, sum := s.channelStatusLocked(ch)
+		key := st + "\x00" + sum
+		if s.chanStatus[ch.ID] == key {
+			continue
+		}
+		s.chanStatus[ch.ID] = key
+		s.emit(Event{Type: "channel.status", Channel: ch.ID, Status: st, Text: ch.Name + ": " + sum})
+	}
+}
+
+func clip(s string, n int) string {
+	s = strings.Join(strings.Fields(s), " ")
+	if r := []rune(s); len(r) > n {
+		return string(r[:n-1]) + "…"
+	}
+	return s
+}
+
+// ---- lookups (s.mu held) ----
+
+func (s *Server) findChannelLocked(ref string) (*Channel, error) {
+	for _, ch := range s.reg.Channels {
+		if ch.ID == ref || ch.Name == ref {
+			return ch, nil
+		}
+	}
+	return nil, fmt.Errorf("no channel %q", ref)
+}
+
+// channelOfLocked says which channel an event is about.
+func (s *Server) channelOfLocked(e Event) string {
+	if e.Task != "" {
+		for _, t := range s.reg.Tasks {
+			if t.ID == e.Task {
+				return t.Channel
+			}
+		}
+	}
+	if e.Session != "" {
+		for _, sess := range s.reg.Sessions {
+			if sess.ID == e.Session {
+				return sess.Channel
+			}
+		}
+	}
+	return ""
+}
+
+// inChannelDirLocked says whether dir is, or is inside, a channel's folder.
+func (s *Server) inChannelDirLocked(dir string) bool {
+	dir = filepath.Clean(dir)
+	if strings.HasPrefix(dir+"/", s.cfg.channelsDir()+"/") {
+		return true
+	}
+	for _, ch := range s.reg.Channels {
+		if !ch.Archived && (dir == ch.Dir || strings.HasPrefix(dir, ch.Dir+"/")) {
+			return true
+		}
+	}
+	return false
+}
