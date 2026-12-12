@@ -93,6 +93,28 @@ final class TaskBoardTests: XCTestCase {
         XCTAssertFalse(row?.isSample ?? true)
     }
 
+    /// The Scheduled row's menu needs the schedule's id and paused state
+    /// (tasks.md §9.1).
+    func testScheduleRowsCarryTheirScheduleAndPause() {
+        let paused = TabSchedule(id: "x2", channel: "c1", text: "backup", every: "6h0m0s", paused: true)
+        let board = TaskBoard.build(tasks: [], schedules: [paused], channelNames: ["c1": "infra"], now: now)
+        let row = try? XCTUnwrap(board[.scheduled]?.first)
+        XCTAssertEqual(row?.scheduleID, "x2")
+        XCTAssertEqual(row?.paused, true)
+        XCTAssertEqual(row?.detail, "Every 6 hours · paused")
+        let resumed = TaskBoard.pausing(row!, false)
+        XCTAssertFalse(resumed.paused)
+        XCTAssertEqual(resumed.detail, "Every 6 hours")
+        XCTAssertEqual(TaskBoard.pausing(resumed, true).detail, "Every 6 hours · paused")
+    }
+
+    func testDoingHeaderNamesTheAgent() {
+        var item = TaskBoard.item(for: task("t1", "running"), channelNames: [:], now: now)
+        XCTAssertEqual(TaskStory.of(item).doingHeader, "What Switchboard is doing")
+        item.agent = "opencode"
+        XCTAssertEqual(TaskStory.of(item).doingHeader, "What opencode is doing")
+    }
+
     func testSampleOnlyIgnoresRealData() {
         let board = TaskBoard.build(tasks: [task("t1", "waiting")], schedules: [], channelNames: [:], sampleOnly: true)
         XCTAssertEqual(board[.important]?.count, 2)
