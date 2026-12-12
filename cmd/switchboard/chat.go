@@ -23,10 +23,16 @@ func cmdSettings(args []string) error {
 			return err
 		}
 	} else {
-		if len(args) != 2 || args[0] != "main-starts-workers" {
-			return errors.New("usage: switchboard settings [main-starts-workers ask|free]")
+		var in server.Settings
+		switch {
+		case len(args) == 2 && args[0] == "main-starts-workers":
+			in.MainStartsWorkers = args[1]
+		case len(args) == 2 && args[0] == "session-policy":
+			in.SessionPolicy = args[1]
+		default:
+			return errors.New("usage: switchboard settings [main-starts-workers ask|free | session-policy auto|continue|new]")
 		}
-		if err := c.Do("PUT", "/settings", server.Settings{MainStartsWorkers: args[1]}, &st); err != nil {
+		if err := c.Do("PUT", "/settings", in, &st); err != nil {
 			return err
 		}
 	}
@@ -35,6 +41,7 @@ func cmdSettings(args []string) error {
 		what = "starts them on its own"
 	}
 	fmt.Printf("main-starts-workers %s: the main session %s\n", st.MainStartsWorkers, what)
+	fmt.Printf("session-policy %s: which session a channel task gets (auto: main decides, your messages continue)\n", st.SessionPolicy)
 	return nil
 }
 
