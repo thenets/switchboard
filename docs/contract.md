@@ -69,6 +69,33 @@ Every change is an event: appended to `<state>/events.jsonl` and streamed on
 `voice.approved`, `task.queued`, `task.status`, `speak`, `task.done`,
 `task.failed`, `task.lost`.
 
+## Structured sessions (docs/native-sessions.md §11)
+
+An agent whose key file has a `[structured]` table (opencode today) and whose
+image carries `sb-relay` starts with `mode: "structured"`: the server drives
+the harness's own API through `sb-relay` instead of the terminal's keys and
+screen. Every other session has `mode: "terminal"` (with `mode_note` saying
+why, when structured was asked for). The setting `structured_sessions`
+(default true) or `[structured] enabled = false` turns it off for new
+sessions.
+
+- Sending: a task becomes a `prompt` command (first one with the standing
+  instruction); it ends at the end of the agent's turn, with the turn's last
+  text as the reply when short and nothing was spoken.
+- Status comes from the stream: busy, idle, waiting (a permission request:
+  `prompt` is its action, `prompt_text` its title and diff, plus
+  `prompt_request`). Approve/deny reply to that request; interrupt aborts the
+  turn.
+- `GET /sessions/{id}/items[?tail=N]`: `{seq, items, state}`, the folded
+  items (`tail`: the last N top-level items).
+- `GET /sessions/{id}/stream?after=<seq>`: SSE, one op per `data:` line
+  (`add`, `delta`, `update`, `done`, `state`, `noop`); `{"op":"reset"}` when
+  the server can't replay from that seq (re-read `/items`). Pings every 15 s.
+- `POST /sessions/{id}/background/{item}/stop` (owner): stops a background
+  shell job.
+- Event `session.mode` when a session starts (with its mode); `session.prompt`
+  carries `data: {tool, request}` for a structured permission.
+
 ## Closing sessions (the main session asks, Luiz confirms)
 
 The main session never stops a session. Its `stop_worker(session, why?)`

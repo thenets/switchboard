@@ -103,7 +103,9 @@ Server: af1ab26. The design is in `docs/channels.md`.
 | N2 | Real test runs: free models for opencode and Pi, Haiku for Claude Code | In progress. Whether Pi is installed is not known yet. |
 | N3 | Styled like the video's session page (decided) | In progress, recorded in the plan brief |
 | N4 | Background processes and subagents | In progress |
-| N5 | Terminal fallback for harnesses without a structured stream | In progress |
+| N5 | Terminal fallback for harnesses without a structured stream | Done (7e662a6): non-structured agents, images without sb-relay (with `mode_note`), the setting off, and sessions started before stay terminal |
+| N7 | Structured opencode sessions: items, stream, prompts, approvals, interrupt, helpers, background jobs | Done (7e662a6, 13ec0d2, 850abca): `docs/native-sessions.md` §11; live test passes on a free model. Claude Code and Pi still terminal |
+| N8 | Floating card shows the rendered session and live status, not the terminal (Luiz's bug) | Done (850abca) for structured sessions: session-native.md §10 |
 | N6 | "stupid agents" meant subagents | Done: Luiz confirmed it was a speech-recognition slip |
 
 ## Second video (04:30 recording, 78 s): native session view
@@ -114,11 +116,11 @@ Source: `inbox/ScreenRecording_12-12-2026 04-30-56_1.MP4`. It is being mapped in
 | # | Item | Status |
 |---|---|---|
 | W1 | Map the second video, docs first | In progress |
-| W2 | Native transcript: messages, "Used / Ran …" tool rows, failed state, grouping | Missing (waits on W1 and the native plan) |
+| W2 | Native transcript: messages, "Used / Ran …" tool rows, failed state, grouping | Done for opencode (850abca): plus edit diffs and approval rows |
 | W3 | Helpers and subagents: running panel with timers, helper Details (Now, Steps, summary, Prompt) | Missing |
 | W4 | Bash detail sheet (Command and Output), message and session Details sheets | Missing |
 | W5 | The second video's transitions (zoom into a session, card morph, sheets) | Missing |
-| W6 | Wire the session screens to the opencode, Claude Code and Pi streams, with the terminal fallback | Missing (plan in progress) |
+| W6 | Wire the session screens to the opencode, Claude Code and Pi streams, with the terminal fallback | opencode done (850abca, `/stream` with a poll fallback); Claude Code and Pi missing |
 
 ## Other decisions
 | # | Item | Status |

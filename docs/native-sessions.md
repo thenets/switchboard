@@ -1098,6 +1098,69 @@ small extra phase: a "readable" toggle on the terminal page that uses
 
 ---
 
+## 11. What is built (phase 1, opencode)
+
+Built on 2026-12-12 (commits 7e662a6, 13ec0d2, 850abca). Phase 1 and most of
+phases 2 and 3 for opencode; Claude Code and Pi stay in the terminal.
+
+**Server**
+- `cmd/sb-relay` runs inside the opencode container: it starts
+  `opencode serve` on 127.0.0.1:4096 with a random password, creates the
+  session (with `ask` permissions from the key file), writes every opencode
+  SSE event to `/switchboard/raw.jsonl` and carries out the commands the
+  server appends to `/switchboard/in.jsonl` (prompt, interrupt, permission,
+  stop_shell). In the foreground of the tmux pane it runs opencode's own TUI
+  attached to the same session (`opencode --server … --session …`), restarted
+  if closed: **that is the structured session's terminal** (More → Open
+  terminal on the phone, `tmux attach` on the Mac), live on the same session.
+- `internal/native` folds the events into the §3.3 items (`Fold`), with
+  deterministic ids from opencode's ids, and journals the ops in
+  `<state>/sessions/<id>/items.jsonl` with the raw offset, so a restart
+  resumes where it left off (tested at five cut points). Fields with a
+  leading `_` stay on the server.
+- `internal/server/structured.go`: mode choice at launch, the 150 ms pump,
+  signals → session status, tasks, prompts. Tasks go in as `prompt`
+  commands; a task ends at the turn's end (`execution.succeeded`), with
+  `Final` as its reply when it is short (≤ 400 chars) and the agent didn't
+  `speak`. Interrupt → opencode's interrupt; Approve/Deny → permission
+  reply `once`/`reject`.
+- Routes: `GET /sessions/{id}/items[?tail=N]`, `GET /sessions/{id}/stream
+  [?after=seq]` (SSE), `POST /sessions/{id}/background/{item}/stop`;
+  `mode`/`mode_note` on sessions; the `session.mode` event
+  (docs/contract.md).
+- Default on: new opencode sessions start structured. Off with the
+  `structured_sessions: false` setting, or `[structured] enabled = false` in
+  the key file. An image without the `org.thenets.switchboard.relay` label
+  starts in terminal mode with a `mode_note`. Sessions started before stay
+  terminal.
+
+**App**
+- `AgentSession.mode`; `SessionPage` reads `/items`, then follows `/stream`
+  (`Connection.stream(_:token:as:)`, a generic SSE decoder), with the 2 s poll
+  as the fallback and a refetch on `reset`.
+- The floating card of a structured session shows the rendered work and the
+  live activity line, never the terminal (session-native.md §10).
+- Edits show `+N −N` and their diffs; approvals have a row and an Approval
+  sheet; a subagent's tool call is drawn by the helpers card.
+
+**What changed from the plan**
+- Transport: files only (raw.jsonl / in.jsonl on the existing outbox mount),
+  no stdio or loopback-HTTP transport. The relay owns opencode's server.
+- No `group` items: the app groups shell calls itself.
+- Permission items name the request in `action` (edit, bash), not `tool`.
+- Not built yet: `worker_transcript`/`worker_screen` tools for main, scoped
+  "always" approvals from the phone, Stop for a background job in the app
+  (the server route exists), background output streaming while it runs
+  (the tail arrives when it ends), Haiku titles fed from `Final`, opencode's
+  data folder mounted for resume after a container restart.
+
+**Tests**: `internal/native` (folding a recorded real session, journal
+restart, torn lines, deltas, junk), `internal/server/structured_test.go`
+(round trip, fallback, old sessions, the items and stream API),
+`structured_live_test.go` (build tag `live`: a real container on a free
+model, a bash command and an approved edit), and the iOS
+`NativeRecordedTests` on recorded snapshots and ops.
+
 ## Appendix: the exact commands used
 
 ```
