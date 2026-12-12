@@ -18,6 +18,9 @@ Pending:
    - 2b. `switchboard backup` and `switchboard restore`, and the
      pre-update snapshot for the updater. Built ("Step 2: backup and
      restore", below).
+   - 3. Retention: terminal logs and `events.jsonl` rotated by size,
+     ended sessions removed after 14 days, their tasks archived. Built
+     ("Step 3: retention", below).
 2. **Releases** through dist.thenets.org: signed tarballs, with Build =
    `git rev-list --count HEAD` (`internal/version.Build`). Not built.
 3. **A self-updater**: runs the new binary's selftest, swaps a `current`
@@ -652,3 +655,208 @@ and the API key (keep that file somewhere safe, it is a credential), and
 reads the archive back, checks every sum and lists what a restore would
 change (here: nothing); with the server running it says so, and the real
 restore waits for the server to stop.
+
+## Step 3: retention
+
+Disk use stays bounded. Before this, `terminal.log` grew with every byte a
+session printed, session folders were never removed, `events.jsonl` was
+appended forever, and the registry kept every session and task (30 MB of
+state after about a day and a half). Already bounded before: the diag
+folder (7 days) and the sb-node journals on machines.
+
+### The policy
+
+| What | Bound | Setting (`GET`/`PUT /settings`) |
+|---|---|---|
+| A session's `terminal.log` | rotated at the cap to `terminal.log.1` (one kept): at most 2 × cap a session | `terminal_log_mb`, default 5 |
+| `events.jsonl` | rotated at the cap to `.1`, `.2`, `.3` (three kept): at most 4 × cap | `events_mb`, default 20 |
+| Ended sessions: their folder, their registry entry, their finished tasks | removed 14 days after the session ended | `retention_days`, default 14; 0 keeps everything |
+| `tasks-archive.jsonl`, where removed tasks go | rotated at the cap to `.1` (one kept) | `tasks_archive_mb`, default 64 |
+| `registry.json` | bounded by the session and task pruning | |
+
+Caps are whole MB, 1 to 1024; `retention_days` is 0 to 3650.
+
+**terminal.log.** Nothing in the server reads it: the screen, the terminal
+view and its scrollback come from tmux (`capture-pane`), a structured
+session's transcript from its `items.jsonl`. It is a record for a human
+(`switchboard show` prints its path). Reading it by hand after a rotation:
+`terminal.log.1`, then `terminal.log`.
+
+- Local sessions (host and container): tmux pipes the pane into
+  `switchboard pipe-log --max <bytes> <file>`, a hidden subcommand, instead
+  of `cat >>`. At the cap it renames the file to `terminal.log.1` and goes
+  on in a new one. It never stops reading its input, even when the file
+  cannot be written, so tmux never blocks on it.
+- Sessions that were live before this build still have the `cat >>` pipe.
+  The first server start with this build replaces it: `tmux pipe-pane`
+  with the new command closes the old pipe and opens the new one in one
+  tmux command, so no output is lost, and a log already over the cap is
+  rotated on the first write. The session's `log_pipe` field records it,
+  so it happens once.
+- Machine sessions: the server writes their log from sb-node's journal
+  records, and rotates it itself; `node_log_bytes` restarts at 0 with the
+  new file, so the crash repair (cut back to what was stored) still works.
+
+**events.jsonl.** A live record, rotated by size. `GET /events` streams
+live events; with `?after=<seq>` it first replays the stored events after
+that seq, from the rotated files and the current one, in order, then goes
+live with no gap and no repeat. When `after` is older than the oldest
+event kept, the stream starts with a `: gap` comment and replays what is
+there. Nothing else reads the file: the app resyncs by reading the lists
+again (`CallLine.events()`), the main session catches up from `switchboard
+channels` after a reconnect (`containers/main/main.mjs`, `resyncChannels`),
+and `switchboard diag` reads `diag/`, not this file.
+
+**Ended sessions.** From the watcher loop, at most once an hour (the first
+time 10 minutes after the server starts), the server removes every
+session that:
+
+- has ended (`exited` or `lost`) at least `retention_days` ago, counted
+  from the later of its `active_at` and `updated`;
+- is not a pending start, launching, asking to stop, or showing a prompt;
+- has no open task (queued, running, waiting);
+- is not the target of a pending action request, and none of its tasks is;
+- is not the current main session (the live one, else the newest);
+- is not the newest session of a channel that is not archived (the
+  channel's status line and "continue" read it).
+
+For each, it kills the session's dead tmux terminal if one is still there
+(a local session, its program exited), deletes `<state>/sessions/<id>/`
+whole (terminal logs, `items.jsonl`, the outbox with `raw.jsonl`, the
+secrets folder), and drops the session from the registry. Its finished
+tasks are appended to `tasks-archive.jsonl` and dropped from the registry.
+
+Finished tasks with no session left in the registry (a channel task that
+failed before it was dispatched, the tasks of a session removed earlier)
+are archived once they ended `retention_days` ago, except the newest
+finished task of each channel that is not archived and a task a pending
+request targets. Folders under `<state>/sessions/` that no session in the
+registry names, and that nothing has written to for `retention_days`, are
+removed too.
+
+Each pass that removes something logs one line in the server log
+(`prune: removed 12 sessions (s1a2b3c, ...), archived 340 tasks, 1 orphan
+folders, freed 41.2 MB`); a pass that finds nothing logs nothing. If the
+archive cannot be written, nothing is removed and the pass logs why.
+
+**The chat history.** The app reads a conversation from the registry
+(`GET /tasks?session=` for the main chat, `?channel=` for a channel and
+the Tasks tab). Tasks leave it only with their session, so:
+
+- the main chat is untouched: it shows the current main session's tasks,
+  and that session is never removed;
+- a channel's conversation and the Tasks tab keep at least the last
+  `retention_days` of work, and always the channel's newest session;
+- older tasks are not deleted but archived, whole (text, reply, note,
+  times, origin, channel), in `tasks-archive.jsonl`, one JSON object a
+  line, and read back, newest first, a page at a time, with
+  `GET /tasks/archive?session=|channel=&before=<RFC 3339>&limit=N`
+  (docs/contract.md). The app does not page into it yet.
+
+**What is never removed:** anything live, anything newer than the period,
+`registry.json`/`auth.json`/`machines.json` and their `.prev`, channels,
+schedules, profile, settings, the diag folder (its own 7 days), the
+channels' clones.
+
+**Dry run.** `switchboard prune --dry-run [--state DIR] [--days N]` reads
+the state folder (never writes it) and prints what the next pass would
+remove: each session with its age and folder size, the tasks it would
+archive, the orphan folders, and the logs over their caps.
+
+`tasks-archive.jsonl` is history like `events.jsonl`: backups (step 2b)
+leave it out.
+
+### Code
+
+- `internal/fsutil/rotate.go`: `CappedFile` (an appending writer rotated
+  by size, whole writes never split), `Rotate`, `RotatedFiles` (oldest
+  first, for readers).
+- `cmd/switchboard/retention.go`: `pipe-log` (hidden) and `prune
+  --dry-run`.
+- `internal/host/tmux.go`: `StartPiped` and `Repipe`; `Start` is
+  `StartPiped` with `cat >>`.
+- `internal/server/retention.go`: the settings, the terminal pipe, the
+  machine-log and events rotation, `replayEvents`, `planPrune` (pure:
+  decides, changes nothing; the dry run uses it too), `Prune`, the
+  archive and `ArchivedTasks`, `DryRunPrune`.
+- `server.go` (`emit`, `launch`, `New`, `Tick`), `machines.go`
+  (`MachineRecords`), `api.go` (`GET /tasks/archive`, `GET
+  /events?after=`).
+
+### Saving the registry
+
+A save is one `json.MarshalIndent` and one `fsutil.WriteStateFile`
+(temp file, fsync, rename, directory fsync). Measured with 10,000 tasks
+and 500 sessions (`TestRegistrySaveWith10kTasks`, 8.6 MB): 34 ms a save
+on this Mac (about 0.5 s under `-race`). Pruning keeps the registry near
+two weeks of work, a few hundred tasks today, so a save stays a few ms.
+
+### Tests
+
+- `internal/fsutil/rotate_test.go`: rotation keeps 3 files under the cap
+  and their concatenation is the written tail with no line split; an
+  existing file over the cap rotates on the first write; a write bigger
+  than the cap goes in whole; no cap never rotates; a removed folder
+  makes writes fail without a panic.
+- `cmd/switchboard/retention_test.go`: `parseSize`; `pipeLog` rotates at
+  the cap, keeps one old file, and `.1` + `terminal.log` is the output's
+  unbroken tail (the reader's view); it drains its input even when it
+  cannot write; **under real tmux** (a scratch socket, the built binary):
+  a terminal piped into `pipe-log` rotates at 256 KB with every line in
+  order, and a terminal started with `cat >>` moved by `Repipe` mid-output
+  loses no line.
+- `internal/server/retention_test.go`:
+  - `TestPruneRules`: every "never remove" case (newer than the period,
+    live, pending start, stop asked, prompt, open task, request on the
+    session, request on its task, the current main session, an active
+    channel's newest session, a title being written, a recent orphan
+    folder, a recent orphan task) and every remove case (exited, lost, an
+    older main session, an archived channel's, an active channel's older
+    session, a deleted channel's, an old orphan folder, old orphan tasks);
+    the registry on disk and the archive agree; a second pass removes
+    nothing.
+  - `TestPruneTimeBoundary`: one second either side of 14 days, a session
+    active since it ended, `retention_days` 0 and 1.
+  - `TestPruneLiveMainIsCurrent`, `TestPruneKillsDeadTerminal`,
+    `TestPruneRunsHourlyFromTick` (not at start, at 10 min, not again
+    within the hour, again an hour later).
+  - `TestArchiveIsReadByTheHistoryRoute`: `GET /tasks/archive` by session
+    and channel, newest first, paged by `before` and `limit`, replies
+    intact, the main role refused channels and shown its own.
+  - `TestRetentionSettings`: defaults in `GET /settings`, `PUT` with
+    validation, owner only, saved across a restart.
+  - `TestEventsRotateAndReplayBySeq` (four files, each under the cap,
+    replay from a rotated file in order with no hole, a gap from before
+    the oldest kept, nothing when up to date) and
+    `TestEventsRouteReplaysThenGoesLive` (the SSE route over rotated
+    files, then a live event, every seq once).
+  - `TestMachineLogRotates`: a machine session's log rotates,
+    `node_log_bytes` follows, and the crash repair still cuts the new
+    file back.
+  - `TestTerminalLogGoesThroughPipeLog`: a new session is piped through
+    `pipe-log` with the cap; a live session from before is re-piped once
+    at the next start, ended ones are left alone.
+  - `TestRegistrySaveWith10kTasks`, `TestDryRunChangesNothing` (the state
+    folder is byte-for-byte and mtime-for-mtime unchanged).
+
+### Rollout
+
+1. `make build`, then restart the server as it runs now (step 2a's
+   service, or by hand).
+2. Before or after the restart, see what the first pass will do, from
+   the state folder, without touching it:
+   `switchboard prune --dry-run` (add `--days N` to try another period).
+   The first pass runs 10 minutes after the restart; to keep everything
+   meanwhile, run `switchboard settings retention-days 0` first (`PUT
+   /settings {"retention_days": 0}`); `switchboard settings` shows the
+   values.
+3. At the restart, every live local session's `cat >>` pipe is replaced
+   by `pipe-log`; its `terminal.log`, if already over 5 MB, becomes
+   `terminal.log.1` on its next output. `ps ax | grep pipe-log` shows one
+   per live local session.
+4. The next hour: `switchboard logs | grep prune` shows what was removed;
+   `du -sh <state>` should drop by the dry run's "Freed".
+5. Rollback: an older binary reads the registry (no schema change; the
+   new fields are kept by its saves). Its new sessions use `cat >>` again
+   and `events.jsonl` grows again; the `pipe-log` processes of sessions
+   started meanwhile keep running until those sessions end.

@@ -7,9 +7,13 @@ the finished design.
 
 Each session runs in a terminal held by a private tmux server
 (`tmux -L switchboard`). The switchboard server is not its parent: stopping or
-restarting the server leaves every session running. `pipe-pane` appends all
-terminal output to `<state>/sessions/<id>/terminal.log` whether the server is
-up or not. herdr-core can take tmux's place behind `server.Host`.
+restarting the server leaves every session running. `pipe-pane` sends all
+terminal output, whether the server is up or not, to `switchboard pipe-log`
+(hidden), which appends it to `<state>/sessions/<id>/terminal.log` and
+rotates it to `terminal.log.1` at the `terminal_log_mb` setting (5 MB; one
+old file kept). Nothing in the server reads it; screens come from tmux.
+Retention (docs/production.md, step 3) removes an ended session's folder
+14 days after it ended. herdr-core can take tmux's place behind `server.Host`.
 
 Agents with `[container]` in their key file run inside a sandboxed Docker
 container started in that terminal (see the README, "Sandboxed agents").
@@ -70,8 +74,13 @@ tick.
 
 ## Events
 
-Every change is an event: appended to `<state>/events.jsonl` and streamed on
-`GET /events` (SSE). Types today: `session.started`, `session.status`,
+Every change is an event: appended to `<state>/events.jsonl` (rotated at
+the `events_mb` setting, 20 MB, to `.1`, `.2`, `.3`) and streamed on
+`GET /events` (SSE). `GET /events?after=<seq>` first replays the stored
+events after that seq, oldest first and across the rotated files, then
+streams live ones, none twice; when some after it were already rotated
+away it sends a `: gap` comment before the first. Past
+`server.restarting` events are not replayed. Types today: `session.started`, `session.status`,
 `session.prompt`, `session.answered`, `session.interrupted`,
 `session.reattached`, `session.stop_requested`, `session.stop_answered`,
 `session.withdrawn`, `session.title`, `request.filed`, `request.answered`,
@@ -246,7 +255,7 @@ one: he does these things himself.
 | **Withdraw one of its requests** | (deny it) | **main can** (`withdraw_request`, `POST /requests/{id}/withdraw`) | Only its own; a stop request can't be withdrawn. Emits `request.withdrawn`. |
 | Restart a worker | none | none | Nobody has it: stop and start again. |
 | Pairing, devices, revoke | `/pair`, `/devices` | owner only | Security. |
-| Settings (`main_starts_workers`, session policy, voice cleanup) | `PUT /settings` | owner only | Main must not widen its own rights. |
+| Settings (`main_starts_workers`, session policy, voice cleanup, retention) | `PUT /settings` | owner only | Main must not widen its own rights. |
 | Profile | `POST /profile` | owner only (main reads it) | His. |
 | Machines: add, change, trust, remove, check, ack | `/machines…` | owner only (main reads names and states) | Security. |
 | Recent files (Make tab) | `GET /files/recent` | owner only | Paths of his files. |
@@ -423,6 +432,29 @@ Voice diagnostics, so a small voice bug can be read back from logs
   state folder directly, so it runs on the server's Mac.
 - Never logged: audio, tokens, keys, the pairing link. Texts are logged as
   their length and first 40 characters.
+
+## Retention and the task archive
+
+docs/production.md, step 3. Settings (`GET /settings`, owner `PUT
+/settings`; `switchboard settings retention-days N` and so on):
+`retention_days` (14; 0 keeps everything; at most 3650),
+`terminal_log_mb` (5), `events_mb` (20), `tasks_archive_mb` (64); caps 1
+to 1024. Always all four in what `GET /settings` returns.
+
+Once an hour the server removes ended sessions older than
+`retention_days` (never a live one, one with a pending start, stop,
+prompt, open task or action request, the current main session, or an
+active channel's newest session): their folder, their registry entry,
+and their tasks, which are archived first. `GET /sessions/{id}` and
+`GET /tasks?session=` then say "no session"; their tasks are in the
+archive.
+
+- `GET /tasks/archive[?session=ID | ?channel=ID | ?channel=][&before=<RFC 3339>][&limit=N]`:
+  archived tasks, newest first by `created`, the same objects as `GET
+  /tasks`; `limit` 50 by default, at most 500; `before` pages back
+  (pass the last one's `created`). `?channel=` alone is every channel's.
+  The main role: no `channel` (403), and only tasks with no channel, as
+  in `GET /tasks`.
 
 ## Restarts
 
