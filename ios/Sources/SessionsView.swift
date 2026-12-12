@@ -86,6 +86,7 @@ struct SessionsView: View {
                 Text("It forgets its token here. To cut it off on the server too, run switchboard revoke \(pairing.device) on the Mac.")
             }
         }
+        .environment(\.openRoute) { path.append($0) }
     }
 
     /// The live main session, shown on its own at the top.

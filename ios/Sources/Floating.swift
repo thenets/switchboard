@@ -129,7 +129,8 @@ enum FloatLayout {
     static let tuckPast: CGFloat = 0.4
 
     /// Where a card released at `predicted` (its center at the end of the
-    /// fling, unclamped) comes to rest.
+    /// fling, unclamped) comes to rest: tucked into a side, or against the
+    /// nearer side's edge.
     static func settle(predicted p: CGPoint, size: CGSize, area: CGSize) -> (center: CGPoint, side: FloatSide) {
         let half = size.width / 2
         let pastLeading = max(0, half - p.x) / size.width
@@ -137,7 +138,9 @@ enum FloatLayout {
         let y = clamp(p, size: size, area: area).y
         if pastLeading > tuckPast { return (CGPoint(x: tuckedX(.leading, size: size, area: area), y: y), .leading) }
         if pastTrailing > tuckPast { return (CGPoint(x: tuckedX(.trailing, size: size, area: area), y: y), .trailing) }
-        return (clamp(p, size: size, area: area), .none)
+        // Otherwise it snaps to the nearer side, never left mid-screen.
+        let x = p.x < area.width / 2 ? -CGFloat.infinity : CGFloat.infinity
+        return (clamp(CGPoint(x: x, y: p.y), size: size, area: area), .none)
     }
 
     /// Keeps the whole card inside the area.
@@ -185,6 +188,11 @@ enum FloatLayout {
 
 // MARK: - The floating cards
 
+extension EnvironmentValues {
+    /// Opens a screen: the navigation stack's path, from wherever it is.
+    @Entry var openRoute: @MainActor (Route) -> Void = { _ in }
+}
+
 /// Workers floating over the main session's screen, like the iPhone's
 /// "Claude needs you" stack: drag the card anywhere, flip with ‹ › (the
 /// cards shuffle), tap to open the worker's terminal, push it into a side
@@ -192,6 +200,7 @@ enum FloatLayout {
 struct FloatingSessions: View {
     let api: API
     let workers: [AgentSession]
+    @Environment(\.openRoute) private var open
 
     static let cardSize = CGSize(width: 200, height: 150)
 
@@ -223,7 +232,9 @@ struct FloatingSessions: View {
                         .accessibilityElement(children: .contain)
                         .accessibilityIdentifier("floatCard")
                         .contentShape(Rectangle())
-                        .gesture(move(rest: rest, size: size, area: area))
+                        // Any touch that moves drags, wherever it starts,
+                        // even on a button; only a still tap opens.
+                        .highPriorityGesture(move(rest: rest, size: size, area: area))
                         .position(dragging ?? rest)
                 }
             }
@@ -372,17 +383,20 @@ struct FloatingSessions: View {
     private func card(_ w: AgentSession, front: Bool) -> some View {
         VStack(alignment: .leading, spacing: 0) {
             header(w, front: front)
-            NavigationLink(value: Route(id: w.id, terminal: true)) {
-                screen(w)
-            }
-            .buttonStyle(.plain)
-            .accessibilityLabel("Open \(w.title)'s terminal")
+            screen(w)
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel("Open \(w.title)'s terminal")
+                .accessibilityAddTraits(.isButton)
+                .accessibilityAction { open(Route(id: w.id, terminal: true)) }
             footer(w)
         }
+        .contentShape(RoundedRectangle(cornerRadius: 14))
+        .onTapGesture { open(Route(id: w.id, terminal: true)) }
         .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 14))
         .overlay(RoundedRectangle(cornerRadius: 14)
             .strokeBorder(w.status == "waiting" ? Color.orange : Color.secondary.opacity(0.3),
                           lineWidth: w.status == "waiting" ? 2 : 0.5))
+        .overlay { if front { arrows } }
         .overlay(alignment: .topLeading) { if front { badge } }
         .shadow(color: .black.opacity(front ? 0.2 : 0.08), radius: front ? 10 : 4, y: 3)
     }
@@ -437,12 +451,36 @@ struct FloatingSessions: View {
         .contentShape(Rectangle())
     }
 
+    /// ‹ and ›: round, see-through buttons halfway down each side, as in
+    /// Claude Duet; each takes a 44 pt touch though it shows 30 pt.
+    @ViewBuilder private var arrows: some View {
+        if picker.count > 1 {
+            HStack(spacing: 0) {
+                arrow(-1, "chevron.left", "Previous worker")
+                Spacer(minLength: 0)
+                arrow(1, "chevron.right", "Next worker")
+            }
+            .padding(.horizontal, -3)
+        }
+    }
+
+    private func arrow(_ by: Int, _ symbol: String, _ label: String) -> some View {
+        Button { flip(by) } label: {
+            Image(systemName: symbol)
+                .font(.system(size: 13, weight: .bold))
+                .foregroundStyle(.white)
+                .frame(width: 30, height: 30)
+                .background(.black.opacity(0.45), in: Circle())
+                .overlay(Circle().strokeBorder(.white.opacity(0.15), lineWidth: 0.5))
+                .frame(width: 44, height: 44)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(label)
+    }
+
     private func footer(_ w: AgentSession) -> some View {
         HStack(spacing: 0) {
-            Button { flip(-1) } label: {
-                Image(systemName: "chevron.left").frame(width: 34, height: 24)
-            }
-            .accessibilityLabel("Previous worker")
             Spacer(minLength: 0)
             if let i = picker.index {
                 Text("\(i + 1)/\(picker.count)").font(.system(size: 9)).monospacedDigit().foregroundStyle(.secondary)
@@ -450,14 +488,8 @@ struct FloatingSessions: View {
             }
             StatusBadge(status: w.status).scaleEffect(0.85)
             Spacer(minLength: 0)
-            Button { flip(1) } label: {
-                Image(systemName: "chevron.right").frame(width: 34, height: 24)
-            }
-            .accessibilityLabel("Next worker")
         }
-        .buttonStyle(.plain)
-        .font(.caption.weight(.semibold))
-        .disabled(picker.count < 2)
+        .frame(height: 24)
         .padding(.horizontal, 2).padding(.vertical, 2)
     }
 

@@ -120,10 +120,13 @@ final class FloatingTests: XCTestCase {
     private let card = CGSize(width: 200, height: 150)
     private let area = CGSize(width: 400, height: 600)
 
-    func testReleasedInsideStaysWhereItIs() {
-        let (c, side) = FloatLayout.settle(predicted: CGPoint(x: 200, y: 300), size: card, area: area)
-        XCTAssertEqual(side, .none)
-        XCTAssertEqual(c, CGPoint(x: 200, y: 300))
+    func testReleasedInsideSnapsToTheNearerSide() {
+        let (r, rs) = FloatLayout.settle(predicted: CGPoint(x: 210, y: 300), size: card, area: area)
+        XCTAssertEqual(rs, .none)
+        XCTAssertEqual(r, CGPoint(x: 400 - 8 - 100, y: 300), "right of center: the right edge")
+        let (l, ls) = FloatLayout.settle(predicted: CGPoint(x: 150, y: 250), size: card, area: area)
+        XCTAssertEqual(ls, .none)
+        XCTAssertEqual(l, CGPoint(x: 8 + 100, y: 250), "left of center: the left edge")
     }
 
     func testClampedInsideTheArea() {

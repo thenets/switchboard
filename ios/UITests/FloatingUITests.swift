@@ -18,23 +18,38 @@ final class FloatingUITests: XCTestCase {
         XCTAssertGreaterThan(card.frame.midX, screen.midX, "starts on the right")
         shot("1-card")
 
-        // 1. Drag it anywhere: to the middle of the screen.
-        card.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.08))
-            .press(forDuration: 0.1, thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.55)),
-                   withVelocity: .slow, thenHoldForDuration: 0.3)
+        // 1. Drag from the middle of the card (its screen), let go left of
+        // center: it moves, does not open, and snaps to the left edge.
+        card.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+            .press(forDuration: 0.05, thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.35, dy: 0.55)),
+                   withVelocity: .slow, thenHoldForDuration: 0.2)
         sleep(1)
-        XCTAssertEqual(card.frame.midX, screen.midX, accuracy: 30, "moved to the middle")
-        // Grabbed 8 % down the card: its center lands that far below the drop point.
-        XCTAssertEqual(card.frame.midY, screen.height * 0.55 + card.frame.height * 0.42, accuracy: 30)
+        XCTAssertFalse(app.buttons["Chat"].exists, "a drag must never open the terminal")
+        XCTAssertEqual(card.frame.minX, 8, accuracy: 4, "snapped to the left edge")
+        XCTAssertEqual(card.frame.midY, screen.height * 0.55, accuracy: 30)
         shot("2-moved")
+        // And from the middle again to the right of center: the right edge.
+        card.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+            .press(forDuration: 0.05, thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.6, dy: 0.45)),
+                   withVelocity: .slow, thenHoldForDuration: 0.2)
+        sleep(1)
+        XCTAssertFalse(app.buttons["Chat"].exists, "a drag must never open the terminal")
+        XCTAssertEqual(card.frame.maxX, screen.maxX - 8, accuracy: 4, "snapped to the right edge")
 
-        // 2. Flip: the next worker comes to the front.
+        // 2. The arrows: halfway down each side, with a finger-sized target.
+        let next = app.buttons["Next worker"].firstMatch, prev = app.buttons["Previous worker"].firstMatch
+        XCTAssertEqual(next.frame.midY, card.frame.midY, accuracy: 6, "next arrow at the vertical center")
+        XCTAssertEqual(prev.frame.midY, card.frame.midY, accuracy: 6, "previous arrow at the vertical center")
+        XCTAssertGreaterThan(next.frame.midX, card.frame.maxX - 40, "next arrow on the right side")
+        XCTAssertLessThan(prev.frame.midX, card.frame.minX + 40, "previous arrow on the left side")
+        XCTAssertGreaterThanOrEqual(next.frame.width, 44)
+        XCTAssertGreaterThanOrEqual(next.frame.height, 44)
         let first = title.label
-        app.buttons["Next worker"].firstMatch.tap()
+        next.tap()
         sleep(1)
         XCTAssertNotEqual(title.label, first, "flipped to another worker")
         shot("3-flipped")
-        app.buttons["Previous worker"].firstMatch.tap()
+        prev.tap()
         sleep(1)
         XCTAssertEqual(title.label, first, "and back")
 
