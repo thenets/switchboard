@@ -44,7 +44,7 @@ private struct GlassFallback<S: InsettableShape>: View {
 
 extension View {
     /// Liquid Glass in `shape` on a chrome control, pressed with the native
-    /// interactive glass (`motion.press`). Use with `.buttonStyle(GlassPress())`.
+    /// interactive glass (`motion.press`). Use with `.buttonStyle(ChromePress())`.
     @ViewBuilder
     func chromeGlass<S: InsettableShape>(_ shape: S, interactive: Bool = true) -> some View {
         if #available(iOS 26, *) {
@@ -61,7 +61,7 @@ extension View {
 
 /// The press of a glass control (`motion.press`): on iOS 26 the
 /// interactive glass grows and lightens by itself; before it, drawn by hand.
-struct GlassPress: ButtonStyle {
+struct ChromePress: ButtonStyle {
     func makeBody(configuration: Configuration) -> some View {
         if #available(iOS 26, *) {
             configuration.label.contentShape(Rectangle())
@@ -263,7 +263,7 @@ struct TopBar: View {
                     .frame(width: Theme.sizeTopBarButton, height: Theme.sizeTopBarButton)
                     .chromeGlass(Circle())
             }
-            .buttonStyle(GlassPress())
+            .buttonStyle(ChromePress())
             .accessibilityLabel("Back to Everything")
             .accessibilityIdentifier("topBarBack")
         } else {
@@ -272,7 +272,7 @@ struct TopBar: View {
                     .frame(width: Theme.sizeTopBarButton, height: Theme.sizeTopBarButton)
                     .chromeGlass(Circle())
             }
-            .buttonStyle(GlassPress())
+            .buttonStyle(ChromePress())
             .accessibilityLabel("Channels")
         }
     }
@@ -297,7 +297,7 @@ struct TopBar: View {
                     .frame(width: Theme.sizeLogoButton, height: Theme.sizeLogoButton)
                     .chromeGlass(Circle())
             }
-            .buttonStyle(GlassPress())
+            .buttonStyle(ChromePress())
             .matchedTransitionSource(id: ChromeZoom.logo, in: zoom)
             .accessibilityLabel("Switchboard")
             // Its centre sits 2 pt lower than the side buttons'.
@@ -431,7 +431,7 @@ struct VoiceRow: View {
                     .contentShape(Capsule())
                     .composerGlass(Capsule(), interactive: true, id: .field)
                 }
-                .buttonStyle(GlassPress())
+                .buttonStyle(ChromePress())
                 .accessibilityLabel("Voice mode is active")
                 .accessibilityHint("Shows the conversation")
                 .accessibilityIdentifier("voiceRow")
@@ -443,7 +443,7 @@ struct VoiceRow: View {
                             .frame(width: Theme.sizeComposer, height: Theme.sizeComposer)
                             .composerGlass(Circle(), interactive: true, id: .mic)
                     }
-                    .buttonStyle(GlassPress())
+                    .buttonStyle(ChromePress())
                     .accessibilityLabel(muted ? "Unmute" : "Mute")
                     .accessibilityIdentifier("voiceRowMute")
 
@@ -454,7 +454,7 @@ struct VoiceRow: View {
                             .frame(width: Theme.sizeComposer, height: Theme.sizeComposer)
                             .composerGlass(Circle(), interactive: true, id: .end)
                     }
-                    .buttonStyle(GlassPress())
+                    .buttonStyle(ChromePress())
                     .accessibilityLabel("End voice conversation")
                     .accessibilityIdentifier("voiceRowEnd")
                 }
@@ -572,7 +572,7 @@ struct TabBar: View {
                     .frame(width: Theme.sizeLaptopButton, height: Theme.sizeLaptopButton)
                     .chromeGlass(Circle())
             }
-            .buttonStyle(GlassPress())
+            .buttonStyle(ChromePress())
             .accessibilityLabel("Sessions")
         }
         .padding(.horizontal, Theme.marginScreen)

@@ -326,6 +326,7 @@ struct ChatScreen: View {
 
     @Environment(\.openRoute) private var open
     @Environment(\.openChannel) private var openChannel
+    @Environment(\.openPageSliding) private var openSliding
     @State private var mainID: String?
     @State private var lines: [ChatLine] = []
     @State private var workers: [AgentSession] = []
@@ -390,6 +391,7 @@ struct ChatScreen: View {
                 } action: { _, now in
                     withAnimation(Motion.fade) { atBottom = now }
                 }
+                .scrollClipDisabled()
                 .onChange(of: lines.count) {
                     // New lines appear in one frame while pinned (chat.md §6.8).
                     if atBottom { withAnimation(Motion.instant) { proxy.scrollTo("bottom", anchor: .bottom) } }
@@ -433,7 +435,7 @@ struct ChatScreen: View {
                 // The sheet goes first, then the page slides up (video2-motion.md §6.2).
                 Task {
                     try? await Task.sleep(for: .milliseconds(230))
-                    open(Route(id: d.session))
+                    openSliding(d.session)
                 }
             }
         }

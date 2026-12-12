@@ -341,7 +341,7 @@ struct SidebarView: View {
                     .frame(width: Theme.sizeTopBarButton, height: Theme.sizeTopBarButton)
                     .chromeGlass(Circle())
             }
-            .buttonStyle(GlassPress())
+            .buttonStyle(ChromePress())
             .accessibilityLabel("Offers")
             .padding(.leading, Theme.marginScreen)
             .padding(.bottom, 4)
@@ -895,7 +895,7 @@ struct AccessSheet: View {
                     .frame(width: Theme.sizeSheetButton, height: Theme.sizeSheetButton)
                     .chromeGlass(Circle())
             }
-            .buttonStyle(GlassPress())
+            .buttonStyle(ChromePress())
             .accessibilityLabel("Back")
             .padding(.leading, 17.7)
             .padding(.top, 9)

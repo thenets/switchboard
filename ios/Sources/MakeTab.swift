@@ -192,6 +192,7 @@ struct MakeTab: View {
                     }
                 }
                 .scrollIndicators(.hidden)
+                .scrollClipDisabled()
                 if loaded {
                     Button {
                         withAnimation(Motion.list.animation) { heroHidden = false }
