@@ -223,6 +223,10 @@ func (s *Server) Handler() http.Handler {
 	handle("GET /channels", read, func(w http.ResponseWriter, r *http.Request) {
 		reply(w, s.Channels(callerOf(r)), nil)
 	})
+	// Candidate project folders for a new channel (folders.go).
+	handle("GET /folders", read, func(w http.ResponseWriter, r *http.Request) {
+		reply(w, s.Folders(), nil)
+	})
 	handle("GET /channels/{id}", read, func(w http.ResponseWriter, r *http.Request) {
 		v, err := s.ChannelInfo(r.PathValue("id"), callerOf(r))
 		reply(w, v, err)
