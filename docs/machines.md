@@ -90,13 +90,11 @@ an `IdentityFile` is named. Clients show these as ready-to-add choices: "lab
 — luiz192.168.50.20". Choosing one fills the form, and the user can still
 edit everything.
 
-Whose config: the phone has none, so it's the server's. Today that is the
-Mac's `~/.ssh/config`. After the isolation move the server runs in a
-container that doesn't see `~/.ssh` (isolation.md 2.2). There, the Mac CLI
-(`switchboard machines suggest`) reads the Mac's config and sends only the
-host, user and port lines to the server. Mounting `~/.ssh/config` read-only
-into the container would also work, but it shows the container more than
-it needs. Open question 1.
+Whose config: the phone has none, so it's the server's: `~/.ssh/config` of
+the user the server runs as, where SSH itself would look. Luiz: the server
+"must never know if it is running inside the container or in the host". So
+there is no special case: if there is no config there, there are simply no
+suggestions, and the user types the target.
 
 Reading the config is for **suggestions only**. The connection itself still
 uses the server's own options (§3), so a `ProxyCommand`, `Match exec` or an
@@ -128,10 +126,24 @@ agent forward in the config never runs from the server.
    itself, nothing hidden, symlinks and Windows junctions resolved.
 7. **Save**: the machine is listed with its state (§7) and its warnings.
 
-Remove asks first. It stops using the machine, but leaves its running
-sessions, sb-node and its files alone, and says so. The CLI and the app
-offer a separate, explicit "also remove sb-node and its data from the
-machine" (open question 2).
+**Removing a machine** (Luiz's flow):
+
+1. Switchboard stops using it: no new sessions, no more syncing.
+2. It asks: "Also stop all sessions on lab and uninstall Switchboard's
+   layer there?" On **No**, everything on the machine is left running and in
+   place. On **Yes**, sb-node stops each session (as **Stop** does), then
+   removes its binaries and socket from the machine.
+3. Only after a Yes, it asks: "Keep the session logs on lab, or delete
+   them?" Keep leaves `sessions/` in the folder; Delete removes the whole
+   Switchboard folder (and, on Windows, its scheduled task, §9).
+4. The machine's configuration is removed from the server entirely: its
+   record, pinned host key, acknowledged warnings and the sessions' machine
+   entries. Sessions already pulled into the server's history stay there,
+   marked "machine removed".
+
+If the machine is offline at step 2, the server says it can't reach it,
+so nothing there can be stopped or removed now, and offers to remove only
+the configuration.
 
 ### 2.3 The CLI
 
@@ -141,7 +153,7 @@ switchboard machines add lab --host 192.168.50.20 --user luiz [--port 22] [--key
 switchboard machines trust lab            # shows the fingerprint, asks y/N
 switchboard machines ls                   # name, address, state, agents, warnings
 switchboard machines check lab            # connect, update sb-node, probe again
-switchboard machines rm lab [--purge]
+switchboard machines rm lab [--stop-sessions --uninstall [--delete-logs]]   # asks when flags are missing
 ```
 
 `add` prints the same warnings as the app, each one once, then the public
@@ -154,7 +166,7 @@ been acknowledged.
 - `GET /machines`
 - `POST /machines` (add)
 - `POST /machines/{name}` (edit)
-- `DELETE /machines/{name}[?purge=1]`
+- `DELETE /machines/{name}?uninstall=0|1&logs=keep|delete`
 - `POST /machines/{name}/trust` (sends the fingerprint it is trusting)
 - `POST /machines/{name}/check`
 - `POST /machines/{name}/ack` (acknowledge a warning)
@@ -181,9 +193,9 @@ well."
   running agent, or a hardware key that needs a touch (`*_sk`), fails the
   connection test with that reason and a hint to choose a custom key. On
   Luiz's Mac this matters: its SSH config offers a hardware key by default.
-- **Server in a container**: the container's user has no `~/.ssh` of its
-  own, so there the user gives a custom key (mounted or copied into the
-  server's state by the deployer). The add flow says so.
+- **No default key found**: then the add flow asks for a custom key. The
+  server doesn't care why there is none (a fresh user, a container): it
+  only looks where SSH would.
 - **Connection options the server always sets**, whatever the config says:
   - `BatchMode=yes`, so it never prompts;
   - `ForwardAgent=no`, so the server's agent never reaches a machine;
@@ -403,6 +415,7 @@ except W8 until the new key is trusted.
 | W11 | the key is the server user's everyday key | "This is the key you use yourself: any machine you add can be reached with it by the server. A key made for Switchboard is easier to revoke." |
 | W12 | the SSH server also takes passwords | "This machine also accepts passwords over SSH. Keys only is safer." |
 | W13 | Linux: processes are killed at logout (`KillUserProcesses=yes`, no linger) | "Sessions here would stop when the SSH connection drops. Turn on lingering for `<user>` (see the guide)." |
+| W14 | Windows: neither the scheduled task nor the detached start worked | "Sessions here will stop if the SSH connection drops." |
 
 A check that can't tell says "can't tell", never "safe".
 
@@ -417,13 +430,29 @@ A check that can't tell says "can't tell", never "safe".
   the server sends no POSIX shell to Windows. After detection, every
   command is `sb-node.exe <subcommand>`, and copying uses SFTP, which
   Windows' sshd enables by default.
-- **Keeping the daemon alive**: Win32 OpenSSH can end a session's child
-  processes when the connection closes. sb-node starts its daemon outside
-  the SSH session's job: it re-launches itself detached and asks to break
-  away from the job. If the job forbids that, it uses a per-user scheduled
-  task that it creates and names `Switchboard sb-node`. The scheduled task
-  is the one change outside its folder, so the add flow says so (open
-  question 3).
+- **Keeping the daemon alive (decided; Luiz left the choice to us).**
+  Windows' OpenSSH puts everything a connection starts into a job that is
+  closed when the connection ends, so a plain background process dies with
+  the SSH connection. The decision:
+  1. **A per-user scheduled task**, `Switchboard sb-node`, registered by
+     sb-node for the SSH user on first connect. It is set to run "whether
+     the user is logged on or not" without storing a password (the S4U
+     logon type), with no trigger of its own. The server starts it on
+     demand (`schtasks /run`) whenever the daemon isn't running. The Task
+     Scheduler starts it outside the SSH connection's job, so it survives
+     disconnects, logoffs and server restarts. It needs no admin rights
+     and no password. It reaches the network normally; only Windows file
+     shares, which need the user's password, are out of its reach.
+  2. **Fallback**: if the task can't be registered (a policy forbids it, or
+     the account lacks the "log on as a batch job" right), sb-node starts
+     detached and asks to break away from the job. Where Windows allows
+     that, it survives; where it doesn't, the machine shows W14.
+  - **Why**: the task is the documented way to run a per-user background
+    program on Windows that outlives a login. It needs no service install
+    (which requires admin) and no password stored anywhere.
+  - Removing the machine with **Yes** deletes the task too (§2.2).
+  - [To verify in the manual check: S4U registration as a standard user on
+    Windows 10 and 11.]
 - **ConPTY** needs Windows 10 1809 or newer, or Server 2019. Older
   versions get "too old for Switchboard sessions".
 - **Paths**: drive letters, `\` separators and case-insensitive names. Root
@@ -464,7 +493,8 @@ Built only after Luiz reviews this doc. No real machine is touched.
     pulled back;
   - the journal cap;
   - a channel cloned, merged and deleted on a;
-  - remove without purge, and the sessions keep running.
+  - remove with No: the sessions keep running; remove with Yes and
+    Delete: the folder is gone and the config too.
 - The containers stand in for machines only in tests: real sessions never
   run in a container on a machine.
 - Windows and macOS remotes can't be containers. They get a manual check
@@ -483,20 +513,18 @@ Built only after Luiz reviews this doc. No real machine is touched.
 
 ## 12. Open questions for Luiz
 
-1. **SSH config when the server runs in a container**: should the Mac CLI
-   send host suggestions (the default here), or should the container get
-   `~/.ssh/config` read-only?
-2. **Removing a machine**: is keeping sb-node and its journal on the
-   machine, unless you ask to purge, the right default?
-3. **Windows**: is a per-user scheduled task acceptable when Windows won't
-   let the daemon outlive the SSH connection? It is the one thing sb-node
-   would create outside its folder.
-4. **Linux lingering**: on distros that kill processes at logout, sessions
-   need lingering on for the user, which takes the user's own command with
-   sudo. Is a warning with a docs link (W13) enough?
+1. **Linux lingering**: on some Linux systems (systemd with
+   `KillUserProcesses=yes`, Debian and Ubuntu default to no), every program a
+   user started is stopped when that user's last login ends, including when
+   the SSH connection drops. sb-node and its sessions would be stopped too.
+   The fix is "lingering" for that user (`loginctl enable-linger <user>`),
+   which on most systems needs sudo, so the user runs it. Is a warning with
+   a docs link (W13) enough, or should sb-node also try turning it on for
+   its own user (which works without sudo on some systems)?
 
 Answered and folded in: purpose, transport, credentials, adding (CLI and
-API, SSH config suggestions), harness guidance, offline behaviour, the thin
-layer and how it's copied, which OSes (Linux, macOS, Windows), the machine
-selector, keys, the main session seeing machines, no containers on
-machines, and where the server runs.
+API, SSH config suggestions where SSH looks, nothing special for
+containers), harness guidance, offline behaviour, the thin layer and how
+it's copied, which OSes (Linux, macOS, Windows), the machine selector,
+keys, the main session seeing machines, no containers on machines, where
+the server runs, removing a machine, and keeping sb-node alive on Windows.
