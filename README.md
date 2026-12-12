@@ -126,7 +126,7 @@ recognizer); test voice on a device. `SB_VOICE_FILE=<audio file>` in the
 launch environment sends a recording through the same path as the mic.
 
 ```sh
-bin/switchboard serve --lan        # loopback + this Mac's LAN/Tailscale IPs
+bin/switchboard serve --lan        # loopback + this Mac's LAN/Tailscale IPs (never the Docker VM bridge)
 make ios-install IOS_TEAM_ID=<team> IOS_DEVICE=<iPhone name or id>
 ```
 

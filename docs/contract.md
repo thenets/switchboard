@@ -492,7 +492,9 @@ above. A second signal quits at once.
   `200` with `{"ok": true, ...}` when every check passes, `503` with
   `"ok": false` otherwise. Body: `{"ok", "version", "build", "uptime_s",
   "checks": [{"name", "ok", "detail", "value"}]}`. Checks: `listeners`
-  (every `--addr` still serves), `serving` (false while stopping),
+  (every `--addr` still serves and none is on a public address; the
+  detail and `value` list each listener with its class: loopback, lan,
+  tailnet), `serving` (false while stopping),
   `registry` (loaded, and the server's lock free within 2 s),
   `state_files` (any loaded from their last good copy; informative),
   `tick` (the watcher loop finished a pass in the last 30 s), `tmux`

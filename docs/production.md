@@ -21,6 +21,10 @@ Pending:
    - 3. Retention: terminal logs and `events.jsonl` rotated by size,
      ended sessions removed after 14 days, their tasks archived. Built
      ("Step 3: retention", below).
+   - 5. Network reach and request limits: listeners chosen by interface
+     class and followed as addresses come and go, a per-request check of
+     the client's address, body caps and timeouts. Built ("Step 5:
+     network reach and limits", below).
 2. **Releases** through dist.thenets.org: signed tarballs, with Build =
    `git rev-list --count HEAD` (`internal/version.Build`). Built ("Step 6:
    releases on dist.thenets.org", below).
@@ -78,7 +82,7 @@ ok. The checks, and why each:
 
 | Check | Fails when | Why |
 |---|---|---|
-| `listeners` | an `--addr` stopped serving | the phone can't reach it |
+| `listeners` | an `--addr` stopped serving, or a listener is on a public address (step 5); the detail lists each listener with its class | the phone can't reach it; the internet could |
 | `serving` | the server is stopping | an updater must not commit then |
 | `registry` | not loaded, or the server's lock is held over 2 s | a deadlock hangs every route |
 | `state_files` | never; says which files came back from their last good copy | the registry agent's recovery, made visible |
@@ -492,7 +496,8 @@ token. Exit 1 when a must-have is missing.
 | `watchdog` (macOS, once the service is installed) | no | its plist missing (fix: `switchboard install --lan`) or not loaded (fix: `launchctl bootstrap user/<uid> <plist>`) |
 | `linger` (Linux) | no | lingering off |
 | `health` | yes, when something answers | `/health` not ok, or the port is taken by something that is not a working server; a version other than this binary's is a warning |
-| `listen` | no | the port is held by a server the service did not start (fix: `switchboard install --lan --takeover`); otherwise it lists the addresses `--lan` would add |
+| `listen` | no | the port is held by a server the service did not start (fix: `switchboard install --lan --takeover`); otherwise it lists, with their class, the addresses `--lan` would listen on now and the ones it never serves (docker-vm, public) |
+| `listeners` (a server answers) | no | what the running server listens on, with each class (step 5); a warning if one is on a public address, or on the Docker VM's network (an older build) (fix: `switchboard install --lan`) |
 | `version`, `logs` | | shown: this binary's version, the log's path and size |
 
 ### Code
@@ -553,12 +558,8 @@ token. Exit 1 when a must-have is missing.
 
 ### Known gaps
 
-- `--lan` reads the machine's private addresses once, at start. If the
-  service starts at login before Wi-Fi or Tailscale has an address, it
-  listens on loopback (and whatever was up) until it is restarted:
-  `launchctl kickstart -k gui/$(id -u)/org.thenets.switchboard`. doctor's
-  `listen` line shows what `--lan` would listen on now; `switchboard
-  health`'s `listeners` line shows what it does.
+- `--lan` read the machine's private addresses once, at start. Fixed in
+  step 5: the listeners follow the interfaces (every 5 s).
 - The older `fmt.Fprintf(os.Stderr, …)` lines in internal/server are
   bridged into the log as plain messages, not yet slog records with
   fields.
@@ -964,6 +965,204 @@ version in `go.mod` (`GO_VERSION` in the workflow: keep the two in step).
   test, and `make machines-test`, which CI does not run), and the
   launchd/plutil checks, which run on macOS only. `make ci` on this Mac
   runs them.
+
+## Step 5: network reach and limits
+
+The owner's decision: the server is reachable from **this Mac
+(loopback)**, **the home LAN/Wi-Fi** and **the tailnet** (Tailscale/
+Headscale), and from nothing else: not **the Docker VM's network**
+(Colima's vmnet bridge, `bridge100`, 192.168.64.1/24) and not **the
+internet** (a public address, port forwarding, IPv6). Before this step
+`serve --lan` listened on 127.0.0.1, 192.168.50.16, 192.168.64.1 and
+100.80.0.7, read once at start, and answered anyone who reached them.
+
+### How the containers reach the server
+
+Measured on this Mac before anything was blocked (Colima, VZ, Lima's
+user-mode network):
+
+- The Docker VM has one interface, `eth0` 192.168.5.1/24, default route
+  via 192.168.5.2, which is `host.docker.internal` (`ip addr`, `ip route`
+  and `/etc/hosts` in `colima ssh`). The VM has no address on 192.168.64.0/24.
+- 192.168.5.2 is Lima's gvisor network: its host agent, `limactl`, opens
+  the connection **on the Mac's 127.0.0.1**. A listener on
+  127.0.0.1:7391 only, reached from the VM (`curl
+  http://192.168.5.2:7391`) and from a container on the default bridge
+  (`docker run … switchboard-main:1 node -e 'http.get(…192.168.5.2:7391…)'`),
+  saw the peer `127.0.0.1` each time. On the live server, `lsof
+  -iTCP:7317` showed the main session's connection as `limactl
+  127.0.0.1:59151->127.0.0.1:7317`.
+- So the containers use the loopback listener, never the vmnet bridge.
+  Nothing on 192.168.64.0/24 talks to the server; that listener had no
+  user. The sandbox firewall (`internal/host/sandbox.go`) is unchanged:
+  only the main session's network (`sbc0`) may open 192.168.5.2:7317.
+
+(Since they arrive on loopback, a container on `sbc0` gets `GET /health`
+without a token, as `docs/contract.md` already says of proxied loopback:
+it holds no secrets. Every other route still needs the main role's
+token.)
+
+### Choosing the listeners
+
+`internal/server/netclass.go` classifies each address of each interface
+that is up:
+
+| Class | What | Served with `--lan` |
+|---|---|---|
+| `loopback` | 127/8, ::1 | the `--addr` (default 127.0.0.1:7317), always |
+| `lan` | RFC 1918, IPv6 ULA, link-local, on any other interface | IPv4, not link-local |
+| `tailnet` | 100.64.0.0/10 or fd7a:115c:a1e0::/48 **on a tunnel** (`utun*`, `tailscale*`) | IPv4 |
+| `docker-vm` | any address on a VM/container bridge: `bridge100`+, `vmenet*`, `vmnet*`; Linux `docker*`, `br-*`, `veth*`, `virbr*`, `cni*`, `podman*`, `lxcbr*`, `lxdbr*` | never |
+| `public` | anything else, including CGNAT on a non-tunnel interface (a phone hotspot) and IPv6 global addresses | never |
+
+IPv6 is not served (as before): the clients use IPv4, and this Mac
+cannot reach its own tailnet IPv6 address to test it.
+
+`ListenerSet` (`internal/server/listeners.go`) listens on the `--addr`
+addresses (fixed: an error there stops serve, as before) and, with
+`--lan`, re-reads the interfaces every 5 s: a new LAN or tailnet address
+gets a listener, a gone one's listener is shut (5 s grace), a listen that
+fails (the address not ready yet) is logged once and retried. So the
+service started at login before Wi-Fi or Tailscale has an address picks
+them up when they come. The TLS certificate still names the addresses of
+the start; clients pin the key, not the names (`internal/tlsx`), so a
+later address needs no new certificate. `POST /pair`'s `urls` are the
+listeners now (LAN first, then tailnet).
+
+### The second check, per request
+
+`Guard` (`netclass.go`) wraps the whole API. A request is answered only
+if the client's address is loopback, in a tailnet range (100.64.0.0/10,
+fd7a:115c:a1e0::/48), or in a private LAN range (RFC 1918, fc00::/7,
+link-local) that is **not** one of the Docker VM's subnets. An
+IPv4-mapped IPv6 address (`::ffff:a.b.c.d`) counts as its IPv4 address.
+Anything else gets **403** and `Connection: close`, and a warning in the
+log, at most once a minute per source address. The VM's subnets are the
+ones on the `docker-vm` interfaces at the last re-read (192.168.64.0/24
+and the bridge's ULA /64 here; link-local prefixes are left out, since
+fe80::/64 is on every interface).
+
+This is on top of the listeners: a public address is never listened on,
+but a packet from the internet could still reach a LAN listener through
+port forwarding, or a VM on the bridge could route to the Wi-Fi address.
+
+### Limits
+
+`internal/server/limits.go`:
+
+- **Bodies.** 256 KiB on every route; `POST /diag` 1 MiB (`diag.MaxBody`).
+  A `Content-Length` over the cap gets 413 before the token is looked
+  at; a chunked body is cut by `http.MaxBytesReader`, and the JSON
+  decoder's error becomes 413. No route takes uploads.
+- **Timeouts** (`server.DefaultTimeouts`): `ReadHeaderTimeout` 10 s,
+  `ReadTimeout` 60 s (headers and body), `IdleTimeout` 2 min,
+  `WriteTimeout` 15 min as a backstop. Per request, a write deadline of
+  2 min for a GET and 10 min for the rest (a machine's check waits 90 s;
+  a remote git operation up to 5 min).
+- **Streaming routes** (`GET /events`, `GET /sessions/{id}/stream`): both
+  the read and the write deadline are cleared when they start
+  (`http.ResponseController`). The read one matters too: over HTTP/1 the
+  server's background read would hit `ReadTimeout` and cancel the
+  request's context, ending the stream.
+- **`MaxHeaderBytes`** 64 KiB (431 over it).
+
+### Health and doctor
+
+- `GET /health`'s `listeners` check lists every listener with its class
+  (`127.0.0.1:7317 (loopback), 192.168.50.16:7317 (lan), 100.80.0.7:7317
+  (tailnet)`); its `value` is the list as `{addr, class, fixed, up}`. It
+  fails when a fixed listener stopped or one is on a public address.
+- `switchboard doctor`'s `listen` line shows what `--lan` would listen on
+  now, with classes, and what it never serves (`192.168.64.1:7317
+  (docker-vm)`). A new `listeners` line shows what the running server
+  listens on; a warning for a public address, or for the Docker VM's
+  network (an older build still running).
+
+### Headscale ACL (outside this repo; to add by hand)
+
+The tailnet half of the decision lives in Headscale's policy, not here:
+only the owner's own devices should reach this Mac's port. A rule of
+this shape, with this Mac tagged (or named by its host entry) and the
+owner's user in place of `luiz@`:
+
+```json
+{
+  "acls": [
+    { "action": "accept", "src": ["luiz@"], "dst": ["tag:switchboard-mac:7317"] }
+  ]
+}
+```
+
+with `"tagOwners": {"tag:switchboard-mac": ["luiz@"]}` and the Mac
+tagged `tag:switchboard-mac` (or a `hosts` entry for 100.80.0.7 in
+`dst`). Since Headscale denies what no rule accepts, no other user or
+tagged node then reaches tcp/7317; check that no broader rule (an
+`"*:*"` accept) still lets them in. This repo does not change the ACLs.
+
+### Code
+
+- `internal/server/netclass.go`: `NetClass`, `Interfaces`, `ClassifyLocal`,
+  `Classify`, `Servable`, `VMNets`, `RemoteAllowed`, `Guard`.
+- `internal/server/listeners.go`: `ListenerSet` (start, follow, close),
+  `RemoteURLs`, the `listeners` check.
+- `internal/server/limits.go`: `Limits`, `Timeouts`, `NewHTTPServer`, the
+  per-route wrapper (`api.go`'s `handle` goes through it; `decode` answers
+  413).
+- `cmd/switchboard/main.go`: serve builds the guard and the set;
+  `server.Config.RemoteURLs` is a function now.
+- `internal/doctor`: `Env.Addrs` (classified) replaces `LANAddrs`;
+  `HealthReport.Listeners`; the `listeners` check.
+- Removed: `server.LANAddrs` and cmd's `listenersCheck`.
+
+### Tests
+
+- `netclass_test.go`: the classes of addresses on loopback, Wi-Fi,
+  utun, vmnet and Linux bridges (CGNAT off a tunnel is public, IPv6
+  global is public); this Mac's snapshot (served: Wi-Fi IPv4 and the
+  tailnet IPv4; the VM nets: 192.168.64.0/24 and the bridge's ULA);
+  `RemoteAllowed` as a table (loopback, LAN, tailnet, zones, IPv4-mapped
+  for all four classes, the VM subnet refused, internet v4/v6, 0.0.0.0,
+  garbage); the guard's 403, one log line per source per minute (fake
+  clock), and the VM subnet allowed again once its bridge is gone.
+- `listeners_test.go` (fake interfaces, real loopback sockets): start
+  with loopback only, Wi-Fi and Tailscale come later, a listen that fails
+  is retried, a gone address's listener stops accepting, the guard's VM
+  nets follow, the fixed listener stays; without `--lan` only loopback;
+  a fixed listener's failure is reported to serve, a LAN one's is
+  retried; the check flags public and stopped listeners.
+- `limits_test.go`: 413 for a 300 KiB body (with Content-Length and
+  chunked, on an owner route and on the public `/pair/claim`), 200 KiB
+  passes, `/diag` takes 700 KiB and refuses over 1 MiB; on a real server
+  with short timeouts: slow headers are dropped, a stalled body is
+  answered or dropped within the read timeout, big headers get 431; the
+  per-request write deadline cuts a slow answer (HTTP/1 and HTTP/2);
+  `GET /events` survives past the read, write and per-request deadlines
+  and still delivers an event (HTTP/1 and HTTP/2). The last two fail with
+  the exemption or the deadline taken out.
+- `internal/doctor`: the `listen` and `listeners` lines on this Mac's
+  shape, the public and docker-vm warnings, no line without a report.
+
+Live, on a test server (`serve --addr 127.0.0.1:7391 --lan --no-sandbox`,
+scratch state and tmux socket): listeners 127.0.0.1, 192.168.50.16 and
+100.80.0.7, not 192.168.64.1; `/health` 200 on loopback, 401 (token
+needed) on the LAN and tailnet addresses; 403 from source 192.168.64.1
+(`curl --interface 192.168.64.1`), logged once; 200 from the Colima VM
+and from a container through 192.168.5.2; 413 for a 400 KB body.
+
+### Rollout
+
+1. `make build`, then `bin/switchboard install --lan` (it stops and
+   reloads the service; no new flag).
+2. `bin/switchboard health`: the `listeners` line should read
+   `127.0.0.1:7317 (loopback), 192.168.50.16:7317 (lan), 100.80.0.7:7317
+   (tailnet)`, without 192.168.64.1. `bin/switchboard doctor`: `listen`
+   and `listeners` with their classes, no warning.
+3. The main session (a container) keeps working: it sends through
+   192.168.5.2:7317, which arrives on loopback. `switchboard logs | grep
+   refused` should stay empty in normal use.
+4. The iPhone keeps its URLs (192.168.50.16 and 100.80.0.7); no re-pair.
+5. Add the Headscale ACL above.
+6. Rollback: install the previous build. Nothing on disk changed.
 
 ## Step 6: releases on dist.thenets.org
 

@@ -108,6 +108,12 @@ What remains:
     the LAN, the VM bridge and Tailscale [V] (`lsof -iTCP:7317`:
     `127.0.0.1`, `192.168.50.16`, `192.168.64.1`, `100.80.0.7`). Anyone on
     the Wi-Fi can reach the TLS port (they still need a token).
+    *Since production step 5 (docs/production.md): `--lan` listens on
+    loopback, the LAN and the tailnet only, never the VM bridge
+    (192.168.64.1) or a public address, follows the interfaces as they
+    change, and answers 403 to a client outside those ranges. The
+    containers are unaffected: they arrive on loopback through Lima's
+    host agent.*
 
 ---
 
@@ -590,7 +596,9 @@ In order of value:
    Code on the Mac), `dist`, and a list in the settings for the rest
    (`infra`, `personal`, `career`, `cv`…). Simplest form: a denylist in
    `CheckProjectDir`; "confirm" can come with phase 4.
-4. **Stop listening on the Wi-Fi.** Replace `--lan` with `--addr
+4. **Stop listening on the Wi-Fi.** (Not taken: the owner kept the LAN;
+   production step 5 drops the VM bridge and public addresses instead.)
+   Replace `--lan` with `--addr
    127.0.0.1:7317 --addr 100.80.0.7:7317`: the iPhone uses the tailnet
    address; nothing listens on `192.168.50.16` or `192.168.64.1` (section 1
    point 10).
