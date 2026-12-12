@@ -4,19 +4,24 @@ import Foundation
 /// recording (session-native.md §1), in the normalized item format of
 /// docs/native-sessions.md §3.3, so the native page can be built and
 /// checked before the backend sends it. The unit tests decode it too.
+/// SB_SAMPLE_NATIVE=recorded: a real opencode session as the server folded
+/// it (internal/native/testdata, cut while a helper and a background job
+/// run), on the session page and the floating card (with SB_SAMPLE_FLOAT=1).
 /// `{{ago:N}}` is replaced by the time N seconds before now.
 enum NativeSample {
-    static let enabled = ProcessInfo.processInfo.environment["SB_SAMPLE_NATIVE"] == "1"
+    private static let env = ProcessInfo.processInfo.environment["SB_SAMPLE_NATIVE"]
+    static let enabled = env == "1" || env == "recorded"
+    static let recorded = env == "recorded"
 
-    static func transcript(now: Date = Date()) -> NativeTranscript {
-        let data = Data(json(now: now).utf8)
+    static func transcript(now: Date = Date(), recorded: Bool = NativeSample.recorded) -> NativeTranscript {
+        let data = Data(json(now: now, recorded: recorded).utf8)
         guard let snap = try? JSONDecoder().decode(NativeSnapshot.self, from: data) else { return NativeTranscript() }
         return NativeTranscript(snapshot: snap)
     }
 
-    static func json(now: Date = Date()) -> String {
+    static func json(now: Date = Date(), recorded: Bool = NativeSample.recorded) -> String {
         let f = ISO8601DateFormatter()
-        var out = template
+        var out = recorded ? recordedTemplate : template
         while let r = out.range(of: #"\{\{ago:(\d+)\}\}"#, options: .regularExpression) {
             let n = Double(out[r].dropFirst(6).dropLast(2)) ?? 0
             out.replaceSubrange(r, with: f.string(from: now.addingTimeInterval(-n)))
@@ -70,6 +75,283 @@ enum NativeSample {
         {"id": "b1", "type": "background", "kind": "shell", "status": "done", "command": "npm run dev", "title": "npm run dev", "exit": 0,
          "started": "{{ago:1200}}", "ended": "{{ago:600}}", "output_tail": "ready in 412 ms"}
       ]
+    }
+    """#
+
+    /// A real opencode 2.5.1 run through sb-relay, folded by the server
+    /// (`internal/native/testdata/opencode-session.jsonl`, first 104 lines):
+    /// a read, a shell command, an approved edit, a background loop still
+    /// running, a helper running `wc -c`, a failed `cat`.
+    static let recordedTemplate = #"""
+    {
+     "seq": 73,
+     "items": [
+      {
+       "id": "u-msg_269f2e03d0014EIE5DtPhhiSdf",
+       "origin": "terminal",
+       "started": "{{ago:61}}",
+       "status": "done",
+       "text": "Run the shell command `wc -l notes.txt`, then use your edit tool to change beta to BETA in notes.txt. Reply with one short sentence.",
+       "type": "user_message"
+      },
+      {
+       "duration": 0.5,
+       "ended": "{{ago:59}}",
+       "id": "r-msg_269f2e0640017NgFUTietc0411-0",
+       "started": "{{ago:59}}",
+       "status": "done",
+       "text": "Let me look at the working directory.",
+       "type": "thinking"
+      },
+      {
+       "command": "wc -l notes.txt",
+       "ended": "{{ago:59}}",
+       "exit": 0,
+       "id": "c-call_32875ed46bb34b6cbad67266",
+       "input": {
+        "command": "wc -l notes.txt",
+        "workdir": "/work"
+       },
+       "output": {
+        "text": "2 notes.txt\n",
+        "truncated": false
+       },
+       "started": "{{ago:59}}",
+       "status": "done",
+       "title": "wc -l notes.txt",
+       "tool": {
+        "kind": "shell",
+        "name": "shell"
+       },
+       "type": "tool_call"
+      },
+      {
+       "ended": "{{ago:59}}",
+       "id": "c-call_ff26d6c68d9c4c6aadec41f5",
+       "input": {
+        "path": "/work/notes.txt"
+       },
+       "output": {
+        "text": "Read file /work/notes.txt, lines 1-2\n1: alpha\n2: beta",
+        "truncated": false
+       },
+       "started": "{{ago:59}}",
+       "status": "done",
+       "title": "notes.txt",
+       "tool": {
+        "kind": "read",
+        "name": "read"
+       },
+       "type": "tool_call"
+      },
+      {
+       "ended": "{{ago:32}}",
+       "files": [
+        {
+         "additions": 1,
+         "deletions": 1,
+         "patch": "Index: notes.txt\n===================================================================\n--- notes.txt\n+++ notes.txt\n@@ -1,2 +1,2 @@\n alpha\n-beta\n+BETA\n",
+         "path": "notes.txt",
+         "status": "modified"
+        }
+       ],
+       "id": "c-call_7be5edace1374f9c9a642a08",
+       "input": {
+        "newString": "BETA",
+        "oldString": "beta",
+        "path": "/work/notes.txt"
+       },
+       "lines_added": 1,
+       "lines_removed": 1,
+       "output": {
+        "text": "Edited notes.txt (1 replacement)",
+        "truncated": false
+       },
+       "started": "{{ago:58}}",
+       "status": "done",
+       "title": "notes.txt",
+       "tool": {
+        "kind": "edit",
+        "name": "edit"
+       },
+       "type": "tool_call"
+      },
+      {
+       "answer": "once",
+       "call": "c-call_7be5edace1374f9c9a642a08",
+       "ended": "{{ago:32}}",
+       "files": [
+        {
+         "additions": 1,
+         "deletions": 1,
+         "patch": "Index: notes.txt\n===================================================================\n--- notes.txt\n+++ notes.txt\n@@ -1,2 +1,2 @@\n alpha\n-beta\n+BETA\n",
+         "path": "notes.txt",
+         "status": "modified"
+        }
+       ],
+       "id": "p-per_269f2ecad0010tmSB534HXhETW",
+       "request": "per_269f2ecad0010tmSB534HXhETW",
+       "started": "{{ago:58}}",
+       "status": "done",
+       "title": "Edit notes.txt",
+       "action": "edit",
+       "type": "permission"
+      },
+      {
+       "ended": "{{ago:31}}",
+       "id": "x-msg_269f34f550019FiRRGV22XpAsd-0",
+       "started": "{{ago:31}}",
+       "status": "done",
+       "text": "`notes.txt` has 2 lines, and `beta` is now `BETA`.",
+       "type": "assistant_text"
+      },
+      {
+       "duration": 29.5,
+       "ended": "{{ago:31}}",
+       "id": "e-evt_269f35356001fDOSh2j8H0YN9t",
+       "outcome": "done",
+       "started": "{{ago:61}}",
+       "status": "done",
+       "type": "turn"
+      },
+      {
+       "id": "u-msg_269f3a6ad001vwUJkZcJUPJdVA",
+       "origin": "terminal",
+       "started": "{{ago:10}}",
+       "status": "done",
+       "text": "Three things, in this order. 1) Start the shell command `for i in 1 2 3; do echo tick $i; sleep 2; done` in the background (do not wait for it). 2) Use your subagent tool to have a helper run `wc -c notes.txt` and report the number. 3) Run `cat missing-file.txt` (it will fail, that is fine). Then reply with one short sentence.",
+       "type": "user_message"
+      },
+      {
+       "duration": 2.3,
+       "ended": "{{ago:7}}",
+       "id": "r-msg_269f3a6c3001v1gjMGJXrOBGEN-0",
+       "started": "{{ago:9}}",
+       "status": "done",
+       "text": "Do these in order: start background command, then subagent, then cat missing-file. Steps 1 and 2 are independent-ish but order matters: background first, then spawn subagent. Let me do shell background, then subagent. Actually I should do them sequentially per \"in this order\", but I can make calls in one block. Better sequential.\n\nStep 1: shell with background true.\nStep 2: subagent.\nStep 3: cat.\n\nLet me do step 1 and step 2 in same block? The instruction says in this order. Launching background command then subagent — if in same block they run concurrently, but background returns immediately anyway. Safer to do step 1, then step 2, then step 3. But subagent runs in background and returns immediately too. Then step 3. I could combine step 1 and 2 since both return immediately. But to respect ordering, do sequentially.",
+       "type": "thinking"
+      },
+      {
+       "background": true,
+       "command": "for i in 1 2 3; do echo tick $i; sleep 2; done",
+       "ended": "{{ago:7}}",
+       "id": "c-call_7d393b5f7513414588f1b4ae",
+       "input": {
+        "background": true,
+        "command": "for i in 1 2 3; do echo tick $i; sleep 2; done",
+        "workdir": "/work"
+       },
+       "output": {
+        "text": "Command moved to the background (shell ID: sh_269f3b37f001387emrcR0nT38K).\nPID: 73\nOutput is streaming to: /home/node/.local/share/opencode/shell/bc7447dce6aa45fd13129230dddc6abeb62cb974/sh_269f3b37f001387emrcR0nT38K.out\nYou will be notified automatically when the command finishes. The notification will include the command's output. Unless the user explicitly asks otherwise, DO NOT poll for completion, even if you need the final result to continue. Repeatedly sleeping and reading or searching the output file is polling, not useful work. You may read the current output if it lets you do useful work now, but do not repeatedly check it while waiting for the command to finish. Keep working on anything that does not depend on the result. If you have nothing else to do, end your response; you will be resumed automatically when the command finishes.",
+        "truncated": false
+       },
+       "started": "{{ago:7}}",
+       "status": "done",
+       "title": "for i in 1 2 3; do echo tick $i; sleep 2; done",
+       "tool": {
+        "kind": "shell",
+        "name": "shell"
+       },
+       "type": "tool_call"
+      },
+      {
+       "can_stop": true,
+       "command": "for i in 1 2 3; do echo tick $i; sleep 2; done",
+       "id": "b-sh_269f3b37f001387emrcR0nT38K",
+       "kind": "shell",
+       "started": "{{ago:7}}",
+       "status": "running",
+       "title": "for i in 1 2 3; do echo tick $i; sleep 2; done",
+       "type": "background"
+      },
+      {
+       "ended": "{{ago:5}}",
+       "id": "c-call_811f43f74e354b71b63412a2",
+       "input": {
+        "agent": "general",
+        "description": "Run wc -c notes.txt",
+        "prompt": "Run the shell command `wc -c notes.txt` in the working directory /work and report the exact numeric output (byte count) back to me. Do nothing else."
+       },
+       "output": {
+        "text": "The subagent is working in the background (sessionID: ses_d960c461fffenmMKXYLzeyFI6N). You will receive a <background-result kind=\"subagent\"> message when it goes idle, and again after each later round of work.\nDO NOT sleep, poll, proactively check on its progress, or duplicate this subagent's work.\nWork on non-overlapping tasks, or briefly tell the user what you launched and end your response.\nTo send it follow-ups or change its instructions while it runs, call subagent again with this sessionID.",
+        "truncated": false
+       },
+       "started": "{{ago:6}}",
+       "status": "done",
+       "subagent": "a-ses_d960c461fffenmMKXYLzeyFI6N",
+       "title": "Run wc -c notes.txt",
+       "tool": {
+        "kind": "subagent",
+        "name": "subagent"
+       },
+       "type": "tool_call"
+      },
+      {
+       "agent": "general",
+       "id": "a-ses_d960c461fffenmMKXYLzeyFI6N",
+       "now": [
+        "Running wc -c notes.txt"
+       ],
+       "prompt": "Run the shell command `wc -c notes.txt` in the working directory /work and report the exact numeric output (byte count) back to me. Do nothing else.",
+       "started": "{{ago:5}}",
+       "status": "running",
+       "steps": 1,
+       "summary": {},
+       "title": "Run wc -c notes.txt",
+       "type": "subagent"
+      },
+      {
+       "command": "cat missing-file.txt",
+       "ended": "{{ago:4}}",
+       "exit": 1,
+       "failed": true,
+       "id": "c-call_0e66b4aaa0e445f38818fe85",
+       "input": {
+        "command": "cat missing-file.txt",
+        "workdir": "/work"
+       },
+       "output": {
+        "text": "cat: missing-file.txt: No such file or directory\n\nExit code: 1",
+        "truncated": false
+       },
+       "started": "{{ago:4}}",
+       "status": "failed",
+       "title": "cat missing-file.txt",
+       "tool": {
+        "kind": "shell",
+        "name": "shell"
+       },
+       "type": "tool_call"
+      },
+      {
+       "command": "wc -c notes.txt",
+       "id": "c-call_b520eeb71c624fa6b4ebbd77",
+       "input": {
+        "command": "wc -c notes.txt",
+        "workdir": "/work"
+       },
+       "parent": "a-ses_d960c461fffenmMKXYLzeyFI6N",
+       "started": "{{ago:4}}",
+       "status": "running",
+       "title": "wc -c notes.txt",
+       "tool": {
+        "kind": "shell",
+        "name": "shell"
+       },
+       "type": "tool_call"
+      }
+     ],
+     "state": {
+      "status": "busy",
+      "busy": true,
+      "running": 2,
+      "online": true,
+      "activity": "Running wc -c notes.txt",
+      "harness": "opencode",
+      "harness_session": "ses_d960d69c8ffeoHHO3EewMYrHo7",
+      "since": "{{ago:10}}",
+      "host": "mymac"
+     }
     }
     """#
 }

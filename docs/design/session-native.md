@@ -876,3 +876,52 @@ better"**, where the video is silent. Code: `ios/Sources/NativeSession.swift` (m
 - **Session (host) Details** opens from the host link with the segmented control;
   until the machines feature lands, "Work here" lists this server's live sessions in
   the same folder's host (this server), and "Switchboard's access" shows a short note.
+
+---
+
+## 10. Decisions with the opencode backend (structured sessions)
+
+Taken when the first real backend landed (`docs/native-sessions.md` §10), where the
+video is silent. Code: `NativeSession.swift`, `NativeSessionView.swift`,
+`Floating.swift` (`CardPreview`), `SessionsSheet.swift` (`SessionPage`).
+
+- **When the native view shows.** `AgentSession.mode == "structured"` (the session
+  list carries it now, so no extra `GET /sessions/{id}` per poll). A structured
+  session never falls back to the terminal on the page or on the floating card;
+  its terminal (opencode's own TUI, attached to the same session) stays one tap away
+  under More → Open terminal.
+- **Live updates.** The page reads `GET /sessions/{id}/items` once, then follows
+  `GET /sessions/{id}/stream?after=<seq>` (SSE, one op per `data:` line). A
+  `reset` op, or a dropped stream, refetches the snapshot and resubscribes after
+  2 s; while no stream is connected the page keeps its 2 s poll. The stream is the
+  only source of the transcript while it is up; the poll still refreshes the
+  session (status, prompt) and its tasks.
+- **Edits.** A finished edit or write reads "Edited notes.txt" with its line counts
+  after it, `+1` in `diffAdd` and `−1` in `danger` (`toolLabel`, the same row as
+  §3.5; the pencil icon). Its sheet's title is the tool's name ("Edit"); under the
+  title, one **Changes** block per file: the file's path as the section label
+  (`callout`, `textSecondary`), then the unified diff in the §3.10 code block, added
+  lines `diffAdd`, removed lines `danger`, `@@` hunk lines `textTertiary`, the
+  `Index:`/`===`/`---`/`+++` header dropped. The tool's Output follows.
+- **Reads, searches, other tools** keep the §3.5 row ("Read notes.txt", "Searched …",
+  "Used <tool>") and open the generic sheet (Output only).
+- **Approvals (permission requests).** The bottom `PromptCard` stays the place to
+  answer (the server's prompt/approve flow, now backed by opencode's permission
+  reply). In the transcript the request is one row with the hand icon
+  (`hand.raised`, `iconSecondary`): "Waiting for you · Edit notes.txt" under
+  `motion.shimmer` while open, then "Allowed · Edit notes.txt" (answered once or
+  always) or "Denied · Edit notes.txt" in `textSecondary`. Tapping it opens the tool
+  sheet titled "Approval" with the command (for a shell request) or the Changes
+  block (for an edit).
+- **A subagent's tool call is not a row:** the helpers card (§3.7) stands for it.
+- **Agent notices** ("After *for i in 1 2 3…* finished", when a background job's
+  result reaches the agent) are the §9 notice line, `footnote` `textTertiary`.
+- **Floating card preview (chat.md §3.12).** For a structured session the card shows
+  the rendered session, never the terminal, at the card's `micro` scale: Luiz's last
+  message as the small bubble, then what followed it in order (the agent's prose,
+  and each tool call as one line "Ran wc -l notes.txt", "Edited notes.txt",
+  "Helper: Run wc -c notes.txt", in `textSecondary`), then **the live status line**
+  from the session state's `activity` ("Running wc -l notes.txt", "Thinking…",
+  "Waiting for you: Edit notes.txt") under `motion.shimmer` while the session works.
+  It reads `GET /sessions/{id}/items?tail=24` on the card's existing refresh. A
+  terminal session's card is unchanged (its tasks, else the terminal).

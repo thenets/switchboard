@@ -69,6 +69,9 @@ func (s *Server) machineOnline(machine string) bool {
 
 // decorate fills in a session copy's stale mark for the API.
 func (s *Server) decorate(sess *Session) {
+	if sess.Mode == "" {
+		sess.Mode = ModeTerminal // from before modes existed
+	}
 	if sess.Machine == "" || s.cfg.Machines == nil || !sess.live() || sess.MachineRemoved {
 		return
 	}

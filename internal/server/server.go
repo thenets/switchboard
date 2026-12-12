@@ -27,6 +27,7 @@ import (
 	"switchboard/internal/auth"
 	"switchboard/internal/host"
 	"switchboard/internal/machines"
+	"switchboard/internal/native"
 )
 
 // StandingInstruction goes in front of the first message a session gets.
@@ -151,6 +152,9 @@ type Server struct {
 	titling    map[string]bool   // sessions with a title check in flight, under mu
 	lastScreen map[string]string // a machine session's last screen, shown while it's stale; under mu
 	launches   sync.WaitGroup    // the dispatcher's launches in flight
+	// Structured sessions' journals and adapters (structured.go), under mu.
+	journals map[string]*native.Journal
+	folders  map[string]*native.OpenCode
 }
 
 // New loads the registry and reconciles it with the terminals that are
@@ -182,7 +186,8 @@ func New(cfg Config) (*Server, error) {
 		return nil, fmt.Errorf("registry: %w", err)
 	}
 	s := &Server{cfg: cfg, reg: reg, subs: map[chan Event]struct{}{},
-		sizes: map[string]*termSize{}, resizedAt: map[string]time.Time{}, chanStatus: map[string]string{}, titling: map[string]bool{}, lastScreen: map[string]string{}}
+		sizes: map[string]*termSize{}, resizedAt: map[string]time.Time{}, chanStatus: map[string]string{}, titling: map[string]bool{}, lastScreen: map[string]string{},
+		journals: map[string]*native.Journal{}, folders: map[string]*native.OpenCode{}}
 
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -220,6 +225,9 @@ func New(cfg Config) (*Server, error) {
 			_ = cfg.Host.Restore(sess.Terminal)
 			// Re-read everything from the screen; a pending prompt is asked again.
 			sess.Status, sess.Prompt, sess.PromptTxt = SessStarting, "", ""
+			if sess.structured() {
+				s.restoreStructuredLocked(sess) // from its journal instead
+			}
 			s.emit(Event{Type: "session.reattached", Session: sess.ID})
 		}
 	}
@@ -251,6 +259,9 @@ type Settings struct {
 	// VoiceCleanup: spoken messages go through the cleanup (cleanup.go)
 	// first. On unless set false; always set in what Settings returns.
 	VoiceCleanup *bool `json:"voice_cleanup,omitempty"`
+	// StructuredSessions: new sessions of agents with a [structured] key
+	// file table run structured (structured.go). On unless set false.
+	StructuredSessions *bool `json:"structured_sessions,omitempty"`
 }
 
 // Settings returns the current settings.
@@ -270,6 +281,8 @@ func (s *Server) settingsLocked() Settings {
 	}
 	on := st.VoiceCleanup == nil || *st.VoiceCleanup
 	st.VoiceCleanup = &on
+	structured := st.StructuredSessions == nil || *st.StructuredSessions
+	st.StructuredSessions = &structured
 	return st
 }
 
@@ -294,6 +307,10 @@ func (s *Server) SetSettings(in Settings) (Settings, error) {
 	if in.VoiceCleanup != nil {
 		on := *in.VoiceCleanup
 		st.VoiceCleanup = &on
+	}
+	if in.StructuredSessions != nil {
+		on := *in.StructuredSessions
+		st.StructuredSessions = &on
 	}
 	s.reg.Settings = st
 	cleanup := "on"
@@ -452,6 +469,9 @@ func (s *Server) started(sess *Session) {
 		where += " (container " + sess.Container + ")"
 	}
 	s.emit(Event{Type: "session.started", Session: sess.ID, Text: where})
+	if sess.Mode != "" {
+		s.emit(Event{Type: "session.mode", Session: sess.ID, Status: sess.Mode, Text: sess.ModeNote})
+	}
 }
 
 // launch opens the session's terminal. It fills in the session's container,
@@ -485,9 +505,13 @@ func (s *Server) launch(sess *Session, def *agent.Def) error {
 			env[k] = v
 		}
 	}
+	s.chooseMode(sess, def)
 	argv := make([]string, len(def.Command))
 	for i, a := range def.Command {
 		argv[i] = strings.ReplaceAll(a, ExePlaceholder, s.cfg.Exe)
+	}
+	if sess.structured() {
+		argv = relayCommand(def)
 	}
 	cwd := sess.Dir
 	if def.Container != nil {
@@ -497,6 +521,11 @@ func (s *Server) launch(sess *Session, def *agent.Def) error {
 		sess.Outbox = filepath.Join(filepath.Dir(sess.Log), "outbox")
 		if err := os.MkdirAll(sess.Outbox, 0o700); err != nil {
 			return err
+		}
+		if sess.structured() {
+			// The relay (uid 1000 in the container) creates raw.jsonl here
+			// and reads the server's in.jsonl.
+			_ = os.WriteFile(filepath.Join(sess.Outbox, "in.jsonl"), nil, 0o644)
 		}
 		spec := host.RunSpec{Name: sess.Container, Image: def.Container.Image, ProjectDir: sess.Dir,
 			OutboxDir: sess.Outbox, Env: map[string]string{"SWITCHBOARD_SESSION": id}, Cmd: argv}
@@ -556,6 +585,23 @@ func (s *Server) mainSpec(sess *Session, spec *host.RunSpec) error {
 // Send queues a message for a session. The watcher delivers it when the
 // session is idle.
 func (s *Server) Send(ref, text string) (Task, error) { return s.send(ref, text, nil) }
+
+// SendFrom is Send with the sender named (OriginMain for the main
+// session): a structured session's page shows who it came from.
+func (s *Server) SendFrom(ref, text, origin string) (Task, error) {
+	t, err := s.send(ref, text, nil)
+	if err == nil && t.Channel == "" && origin != "" {
+		s.mu.Lock()
+		for _, rt := range s.reg.Tasks {
+			if rt.ID == t.ID && rt.Status == TaskQueued {
+				rt.Origin = origin
+				t.Origin = origin
+			}
+		}
+		s.mu.Unlock()
+	}
+	return t, err
+}
 
 // SendSpoken is Send for words Luiz said: the cleanup fixes misheard words
 // first (cleanup.go), outside the lock, and the task keeps what was heard.
@@ -731,6 +777,10 @@ func (s *Server) AnswerPrompt(ref string, allow bool, expect string) (string, er
 	if sess.PendingStart {
 		return "start", s.answerStartLocked(sess, allow) // unlocks
 	}
+	if sess.structured() {
+		defer s.mu.Unlock()
+		return s.answerStructuredLocked(sess, allow)
+	}
 	p := s.cfg.Agents[sess.Agent].PromptByName(sess.Prompt)
 	if p == nil {
 		s.mu.Unlock()
@@ -788,6 +838,10 @@ func (s *Server) Interrupt(ref string) error {
 	if err != nil {
 		s.mu.Unlock()
 		return err
+	}
+	if sess.structured() {
+		defer s.mu.Unlock()
+		return s.interruptStructuredLocked(sess)
 	}
 	terminal, keys, h := sess.Terminal, s.cfg.Agents[sess.Agent].Keys.Interrupt, s.hostFor(sess)
 	s.emit(Event{Type: "session.interrupted", Session: sess.ID})
@@ -940,6 +994,19 @@ func (s *Server) Subscribe() (<-chan Event, func()) {
 func (s *Server) Run(ctx context.Context) {
 	tick := time.NewTicker(s.cfg.Poll)
 	defer tick.Stop()
+	// Structured sessions' streams, read often: text arrives token by token.
+	go func() {
+		pump := time.NewTicker(150 * time.Millisecond)
+		defer pump.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-pump.C:
+				s.Pump()
+			}
+		}
+	}()
 	for {
 		s.Tick()
 		select {
@@ -1025,6 +1092,10 @@ func (s *Server) Tick() {
 			s.endSession(sess, SessLost, "", TaskLost, "terminal disappeared")
 		case exited:
 			s.endSession(sess, SessExited, code, TaskFailed, "agent exited")
+		case sess.structured():
+			s.readOutboxLocked(sess)
+			s.pumpLocked(sess)
+			s.observeStructuredLocked(sess)
 		default:
 			s.readOutboxLocked(sess)
 			if d := s.observeLocked(sess, screen); d != nil {

@@ -86,6 +86,19 @@ struct NativeItem: Decodable, Identifiable, Equatable, Sendable {
     var lines_added: Int?
     var lines_removed: Int?
     var created: Bool?
+    /// The call asked to run in the background (its job is a `background` item).
+    var background: Bool?
+    /// edit, write, and a permission for one: the files and their diffs.
+    var files: [FileChange]?
+
+    // permission
+    /// What it asks to do: edit, bash, ...
+    var action: String?
+    var request: String?
+    /// once, always, reject (set when answered).
+    var answer: String?
+    /// The tool call it holds up.
+    var call: String?
 
     // group
     var members: [String]?
@@ -121,6 +134,16 @@ struct NativeItem: Decodable, Identifiable, Equatable, Sendable {
         var command: String?
         var description: String?
         var path: String?
+    }
+
+    struct FileChange: Decodable, Equatable, Sendable {
+        var path: String?
+        /// added, modified, deleted.
+        var status: String?
+        var additions: Int?
+        var deletions: Int?
+        /// A unified diff.
+        var patch: String?
     }
 
     struct Output: Decodable, Equatable, Sendable {
@@ -260,6 +283,20 @@ extension NativeItem {
         return title ?? tool?.title ?? input?.path ?? toolName
     }
 
+    /// A permission's row: "Waiting for you · Edit notes.txt", "Allowed · …", "Denied · …".
+    var permissionText: String {
+        let what = title ?? action ?? "a request"
+        if status == "waiting" || (answer == nil && status != "done") { return "Waiting for you · \(what)" }
+        return answer == "reject" ? "Denied · \(what)" : "Allowed · \(what)"
+    }
+
+    /// The lines an edit added and removed: its own counts, else its files'.
+    var diffCounts: (added: Int, removed: Int) {
+        let a = lines_added ?? files?.reduce(0) { $0 + ($1.additions ?? 0) } ?? 0
+        let r = lines_removed ?? files?.reduce(0) { $0 + ($1.deletions ?? 0) } ?? 0
+        return (a, r)
+    }
+
     /// A helper's name for its rows: its title, else the task it was given.
     var helperTitle: String { title ?? input?.description ?? agent ?? "Helper" }
 }
@@ -374,13 +411,15 @@ enum NativeRow: Identifiable, Equatable, Sendable {
     case helpers(id: String, batch: [NativeItem])
     case helperMessage(NativeItem, helper: NativeItem?)
     case background(NativeItem)
+    /// An approval the agent asked for (session-native.md §10).
+    case permission(NativeItem)
     case notice(NativeItem)
     case error(NativeItem)
     case turn(NativeItem)
 
     var id: String {
         switch self {
-        case .inbound(let i), .text(let i), .thinking(let i), .tool(let i), .background(let i),
+        case .inbound(let i), .text(let i), .thinking(let i), .tool(let i), .background(let i), .permission(let i),
              .notice(let i), .error(let i), .turn(let i), .helperMessage(let i, _):
             i.id
         case .group(let id, _, _), .helpers(let id, _):
@@ -410,6 +449,8 @@ enum NativeRow: Identifiable, Equatable, Sendable {
         }
 
         for item in all where item.parent == nil && !grouped.contains(item.id) {
+            // The helpers card stands for a subagent's call (§10).
+            if item.type == "tool_call" && item.toolKind == "subagent" { continue }
             if item.type != "subagent" { flushHelpers() }
             // A running or failed command breaks a run: it shows on its own.
             if item.isShell && !item.isFailed && !item.isRunning {
@@ -423,6 +464,7 @@ enum NativeRow: Identifiable, Equatable, Sendable {
                 if !(item.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { out.append(.text(item)) }
             case "thinking": out.append(.thinking(item))
             case "tool_call": out.append(.tool(item))
+            case "permission": out.append(.permission(item))
             case "group":
                 let members = (item.members ?? []).compactMap { byID[$0] }
                 out.append(.group(id: item.id, members: members, summary: item.summary ?? .of(members)))
@@ -473,6 +515,26 @@ enum NativeFormat {
         if let d = f.date(from: s) { return d }
         f.formatOptions = [.withInternetDateTime]
         return f.date(from: s)
+    }
+
+    /// One line of a unified diff, for the Changes block (session-native.md §10).
+    enum DiffLine: Equatable { case added(String), removed(String), hunk(String), context(String) }
+
+    /// A unified diff's lines without its `Index:`, `===`, `---` and `+++` header.
+    static func diffLines(_ patch: String) -> [DiffLine] {
+        var out: [DiffLine] = []
+        var inHunk = false
+        for raw in patch.split(separator: "\n", omittingEmptySubsequences: false) {
+            let l = String(raw)
+            if l.hasPrefix("@@") { inHunk = true; out.append(.hunk(l)); continue }
+            if !inHunk { continue }
+            if l.hasPrefix("+") { out.append(.added(l)) }
+            else if l.hasPrefix("-") { out.append(.removed(l)) }
+            else if l.hasPrefix("\\") { continue }
+            else { out.append(.context(l)) }
+        }
+        while case .context(let l)? = out.last, l.isEmpty { out.removeLast() }
+        return out
     }
 
     /// One shell token class for the Bash sheet's Command block.
@@ -539,11 +601,26 @@ private struct SessionModeField: Decodable { let mode: String? }
 extension API {
     /// The session's native transcript, or nil when it runs in a terminal
     /// (no `mode: structured`, or a server without the items endpoint).
-    func nativeTranscript(session: String) async -> NativeTranscript? {
-        guard let m: SessionModeField = try? await call("GET", "/sessions/\(session)"), m.mode == "structured",
-              let snap: NativeSnapshot = try? await call("GET", "/sessions/\(session)/items")
-        else { return nil }
+    /// `known`: the caller already knows the mode (the session list has it).
+    func nativeTranscript(session: String, known: Bool = false) async -> NativeTranscript? {
+        if !known {
+            guard let m: SessionModeField = try? await call("GET", "/sessions/\(session)"), m.mode == "structured"
+            else { return nil }
+        }
+        guard let snap: NativeSnapshot = try? await call("GET", "/sessions/\(session)/items") else { return nil }
         return NativeTranscript(snapshot: snap)
+    }
+
+    /// The last `tail` top-level items, for the floating card.
+    func nativeTail(session: String, tail: Int) async throws -> NativeTranscript {
+        let snap: NativeSnapshot = try await call("GET", "/sessions/\(session)/items?tail=\(tail)")
+        return NativeTranscript(snapshot: snap)
+    }
+
+    /// The session's stream ops after `seq`, until the connection drops.
+    /// A `reset` op means the server can't replay from there: refetch.
+    func nativeStream(session: String, after seq: Int64) -> AsyncThrowingStream<NativeOp, Error> {
+        conn.stream("/sessions/\(session)/stream?after=\(seq)", token: token, as: NativeOp.self)
     }
     // interrupt(session:) lives in ChatScreen.swift.
 }

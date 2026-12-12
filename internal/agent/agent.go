@@ -39,6 +39,31 @@ type Container struct {
 	Role string `toml:"role"`
 }
 
+// Structured is a key file's [structured] table.
+type Structured struct {
+	// Adapter folds the harness's events into items: "opencode" (the only
+	// one so far). An unknown adapter leaves the agent in its terminal.
+	Adapter string `toml:"adapter"`
+	// Command runs the relay inside the container (it starts the harness).
+	Command []string `toml:"command"`
+	// Ask: actions the harness asks Luiz about (edit, bash, webfetch);
+	// empty: the container is the boundary and nothing is asked.
+	Ask []string `toml:"ask"`
+	// Enabled = false keeps new sessions in the terminal (default true).
+	Enabled *bool `toml:"enabled"`
+}
+
+// Adapters the server knows.
+var adapters = map[string]bool{"opencode": true}
+
+// StructuredOn says whether new sessions of d run structured: a known
+// adapter, a relay command, a container, and not turned off.
+func (d *Def) StructuredOn() bool {
+	st := d.Structured
+	return st != nil && adapters[st.Adapter] && len(st.Command) > 0 && d.Container != nil &&
+		(st.Enabled == nil || *st.Enabled)
+}
+
 // IsMain says whether d is the main session's agent.
 func (d *Def) IsMain() bool { return d.Container != nil && d.Container.Role == "main" }
 
@@ -67,6 +92,9 @@ type Def struct {
 	Container *Container `toml:"container"`
 	// Standing is standing_instruction (default true).
 	Standing *bool `toml:"standing_instruction"`
+	// Structured, when set, runs the agent's structured mode through a
+	// relay instead of its terminal UI (docs/native-sessions.md §3.2).
+	Structured *Structured `toml:"structured"`
 
 	busyRe, readyRe *regexp.Regexp
 }

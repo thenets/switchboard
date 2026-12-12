@@ -10,7 +10,17 @@ name = "opencode"
 command = ["opencode"]
 
 [container]
-image = "switchboard-opencode:2.5.1"
+image = "switchboard-opencode:2.5.1-relay1"   # -relay1: carries sb-relay
+
+# Structured mode (docs/native-sessions.md): sb-relay runs `opencode serve`
+# in the container and relays its event stream, so the phone shows the
+# session natively. The terminal shows opencode's TUI on the same session.
+# enabled = false (in a key file of your own) keeps new sessions in the
+# terminal; the server setting structured_sessions does it for all agents.
+[structured]
+adapter = "opencode"
+command = ["sb-relay", "opencode"]
+ask = []            # e.g. ["edit"]: opencode asks before editing, with the diff
 
 [keys]
 submit = ["Enter"]
