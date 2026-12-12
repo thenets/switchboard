@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
@@ -316,5 +317,56 @@ func TestMachinesAPIRights(t *testing.T) {
 	_, body := call(mainTok, "GET", "/machines", nil)
 	if strings.Contains(body, "10.0.0.2") || strings.Contains(body, `"key"`) || !strings.Contains(body, `"roots"`) {
 		t.Fatalf("the main role sees more than name, state, agents and roots: %s", body)
+	}
+}
+
+// A delivery cut short because the machine went away doesn't fail the
+// task: it goes back to the queue and is delivered once the machine is back.
+func TestMachineDeliveryCutShortWaits(t *testing.T) {
+	s, _, hub := newMachineServer(t, t.TempDir())
+	sess, err := s.StartSessionOn("fake", "/home/dev/work/api", "", "lab", luiz)
+	if err != nil {
+		t.Fatal(err)
+	}
+	hub.h.set(sess.Terminal, "> ")
+	s.Tick()
+	task, err := s.Send(sess.ID, "do it")
+	if err != nil {
+		t.Fatal(err)
+	}
+	hub.h.mu.Lock()
+	hub.h.failIO = fmt.Errorf("lab: no answer from sb-node (%w)", machines.ErrUnreachable)
+	hub.h.mu.Unlock()
+	s.Tick()
+	s.mu.Lock()
+	tk := s.findTaskLocked(task.ID)
+	status, note, primed := tk.Status, tk.Note, sess.Primed
+	s.mu.Unlock()
+	if status != TaskQueued || note != "waiting for lab" || primed {
+		t.Fatalf("after a cut-short delivery: %s %q primed=%v", status, note, primed)
+	}
+	hub.h.mu.Lock()
+	hub.h.failIO = nil
+	hub.h.mu.Unlock()
+	s.Tick()
+	s.mu.Lock()
+	status = s.findTaskLocked(task.ID).Status
+	s.mu.Unlock()
+	if status != TaskRunning || len(hub.h.pasted) != 1 || !strings.Contains(hub.h.pasted[0], "sb-node speak") {
+		t.Fatalf("not delivered once back: %s %q", status, hub.h.pasted)
+	}
+
+	// Any other error still fails it.
+	task2, _ := s.Send(sess.ID, "next")
+	hub.h.mu.Lock()
+	hub.h.failIO = errors.New("bad terminal")
+	hub.h.mu.Unlock()
+	s.MachineRecords("lab", sess.Terminal, []node.Record{{Seq: 1, Kind: node.KindSpeak, Text: "done"}})
+	s.Tick()
+	s.mu.Lock()
+	status = s.findTaskLocked(task2.ID).Status
+	s.mu.Unlock()
+	if status != TaskFailed {
+		t.Fatalf("a real typing error: %s", status)
 	}
 }

@@ -137,8 +137,11 @@ func (m *Manager) Stop() {
 	m.mu.Unlock()
 	for _, c := range cs {
 		c.halt()
-		if c.tr != nil {
-			c.tr.Close()
+		c.mu.Lock()
+		tr := c.tr
+		c.mu.Unlock()
+		if tr != nil {
+			tr.Close()
 		}
 	}
 }
@@ -484,22 +487,39 @@ func (m *Manager) Edit(name string, req EditRequest) (View, error) {
 	m.mu.Lock()
 	m.all[name] = &next
 	err := m.st.save(m.all)
-	c := m.conns[name]
 	m.mu.Unlock()
 	if err != nil {
 		return View{}, err
 	}
-	if c != nil { // reconnect with the new settings
+	m.reconnect(name)
+	return m.Get(name)
+}
+
+// reconnect drops the machine's connection (its ControlMaster too, so
+// the next one checks the host key again) and makes a new one. Sessions
+// there keep running; they are stale for the moment it takes.
+func (m *Manager) reconnect(name string) {
+	m.mu.Lock()
+	c := m.conns[name]
+	delete(m.conns, name)
+	m.mu.Unlock()
+	copies := 0
+	if c != nil {
 		c.halt()
-		if c.tr != nil {
-			c.tr.Close()
+		c.mu.Lock()
+		tr := c.tr
+		copies = c.copies
+		c.mu.Unlock()
+		if tr != nil {
+			tr.Close()
 		}
-		m.mu.Lock()
-		delete(m.conns, name)
-		m.mu.Unlock()
 	}
 	m.connect(name)
-	return m.Get(name)
+	if n := m.conn(name); n != nil { // the count is per server run, not per connection
+		n.mu.Lock()
+		n.copies += copies
+		n.mu.Unlock()
+	}
 }
 
 // Trust pins the host key the user checked (W7), or the new one after a
@@ -542,15 +562,9 @@ func (m *Manager) Check(name string, timeout time.Duration) (View, error) {
 	if !m.Known(name) {
 		return View{}, fmt.Errorf("no machine %q", name)
 	}
-	c := m.conn(name)
-	if c == nil {
-		m.connect(name)
-		c = m.conn(name)
-	}
 	before := time.Now()
-	if c != nil {
-		c.kick()
-	}
+	m.reconnect(name)
+	c := m.conn(name)
 	deadline := time.Now().Add(timeout)
 	for time.Now().Before(deadline) {
 		time.Sleep(200 * time.Millisecond)
@@ -562,6 +576,9 @@ func (m *Manager) Check(name string, timeout time.Duration) (View, error) {
 		switch st {
 		case StateOnline:
 			if mm.Probe != nil && mm.Probe.Time.After(before) {
+				return m.Get(name)
+			}
+			if time.Since(before) > 2*time.Minute {
 				return m.Get(name)
 			}
 		case StateConnecting:
@@ -624,8 +641,11 @@ func (m *Manager) Remove(name string, uninstall, deleteLogs bool) error {
 	}
 	if c != nil {
 		c.halt()
-		if c.tr != nil {
-			c.tr.Close()
+		c.mu.Lock()
+		tr := c.tr
+		c.mu.Unlock()
+		if tr != nil {
+			tr.Close()
 		}
 	}
 	m.mu.Lock()
@@ -746,7 +766,7 @@ func (m *Manager) link(name, session string) (*link, error) {
 		if !m.Known(name) {
 			return nil, fmt.Errorf("no machine %q", name)
 		}
-		return nil, fmt.Errorf("%s is not connected", name)
+		return nil, fmt.Errorf("%s is not connected: %w", name, errLost)
 	}
 	return c.linkFor(session)
 }

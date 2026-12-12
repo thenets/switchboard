@@ -7,6 +7,7 @@ package server
 
 import (
 	"fmt"
+	"log"
 	"os"
 	"strings"
 	"time"
@@ -294,5 +295,38 @@ func (s *Server) markWaitingLocked(sess *Session) {
 			t.Note = note
 			s.emit(Event{Type: "task.waiting", Session: sess.ID, Task: t.ID, Status: t.Status, Text: note})
 		}
+	}
+}
+
+// deliveryLostLocked handles a delivery cut short because the machine
+// can't be reached. Nothing typed: the task goes back to the queue and
+// waits for the machine. Typed but not submitted (or a resubmit): it
+// stays running and the submit key is pressed again once the machine is
+// back and the agent still hasn't started.
+func (s *Server) deliveryLostLocked(d dispatch, err error) {
+	for _, t := range s.reg.Tasks {
+		if t.ID != d.task || !t.open() {
+			continue
+		}
+		if d.text != "" && !d.pasted {
+			t.Status, t.Started = TaskQueued, nil
+			t.Note = "waiting for " + d.machine
+			for _, sess := range s.reg.Sessions {
+				if sess.ID != t.Session {
+					continue
+				}
+				if d.primed {
+					sess.Primed = false
+				}
+				if sess.Status == SessBusy {
+					sess.Status = SessIdle
+				}
+			}
+			s.emit(Event{Type: "task.waiting", Session: t.Session, Task: t.ID, Status: t.Status, Text: t.Note})
+		} else {
+			t.lastSubmit = time.Time{}
+		}
+		log.Printf("switchboard: task %s on %s: delivery cut short, it waits: %v", t.ID, d.machine, err)
+		return
 	}
 }

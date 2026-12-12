@@ -921,6 +921,9 @@ type dispatch struct {
 	task, terminal, text string
 	submit               []string
 	host                 Host
+	machine              string
+	pasted               bool // the text reached the terminal
+	primed               bool // the text carries the standing instruction
 }
 
 // Tick checks every live session once: reads its screen, updates statuses,
@@ -1007,6 +1010,7 @@ func (s *Server) Tick() {
 		if d.text != "" {
 			err = d.host.Paste(d.terminal, d.text)
 			if err == nil {
+				d.pasted = true
 				time.Sleep(s.cfg.PasteDelay)
 			}
 		}
@@ -1015,6 +1019,13 @@ func (s *Server) Tick() {
 		}
 		if err != nil {
 			s.mu.Lock()
+			if d.machine != "" && errors.Is(err, machines.ErrUnreachable) {
+				// The machine went away mid-delivery: the task waits (§7).
+				s.deliveryLostLocked(d, err)
+				s.saveLocked()
+				s.mu.Unlock()
+				continue
+			}
 			for _, t := range s.reg.Tasks {
 				if t.ID == d.task && t.open() {
 					s.finishLocked(t, TaskFailed, "", "could not type into the terminal: "+err.Error())
@@ -1089,7 +1100,7 @@ func (s *Server) observeLocked(sess *Session, screen string) *dispatch {
 				t.resubmits++
 				t.lastSubmit = time.Now()
 				s.emit(Event{Type: "task.resubmitted", Session: sess.ID, Task: t.ID})
-				return &dispatch{task: t.ID, terminal: sess.Terminal, submit: def.Keys.Submit, host: s.hostFor(sess)}
+				return &dispatch{task: t.ID, terminal: sess.Terminal, submit: def.Keys.Submit, host: s.hostFor(sess), machine: sess.Machine}
 			}
 			startedLongAgo := t.Started != nil && time.Since(*t.Started) > 20*time.Second
 			gaveUp := t.resubmits >= maxResubmits
@@ -1109,6 +1120,7 @@ func (s *Server) observeLocked(sess *Session, screen string) *dispatch {
 			t.Status, t.Started, t.lastSubmit = TaskRunning, &now, now
 			sess.ActiveAt = now
 			text := s.channelInstructionsLocked(t) + pasteText(t)
+			primed := false
 			if strings.HasPrefix(t.Note, "waiting for ") {
 				t.Note = ""
 			}
@@ -1122,12 +1134,13 @@ func (s *Server) observeLocked(sess *Session, screen string) *dispatch {
 				}
 				text = StandingInstruction(exe) + "\n\n" + text
 				sess.Primed = true
+				primed = true
 			}
 			// Assume busy until the screen says otherwise, so the next queued
 			// task is not delivered on top of this one.
 			sess.Status = SessBusy
 			s.emit(Event{Type: "task.status", Session: sess.ID, Task: t.ID, Status: TaskRunning})
-			return &dispatch{task: t.ID, terminal: sess.Terminal, text: text, submit: def.Keys.Submit, host: s.hostFor(sess)}
+			return &dispatch{task: t.ID, terminal: sess.Terminal, text: text, submit: def.Keys.Submit, host: s.hostFor(sess), machine: sess.Machine, primed: primed}
 		}
 	}
 	return nil

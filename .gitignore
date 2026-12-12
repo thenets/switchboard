@@ -7,3 +7,4 @@ inbox/
 .build-ios/
 # sb-node builds (make sb-node)
 share/
+test/machines/.build/

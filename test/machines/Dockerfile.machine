@@ -1,0 +1,13 @@
+# A stand-in "remote machine" for the machines tests (docs/machines.md §10):
+# Debian, sshd with keys only, git, sudo. entrypoint.sh makes it machine a
+# (user dev, the fake harness, no sudo) or machine b (root, no harness).
+FROM debian:bookworm-slim
+RUN apt-get update && apt-get install -y --no-install-recommends \
+      openssh-server git sudo procps ca-certificates coreutils \
+    && rm -rf /var/lib/apt/lists/* && mkdir -p /run/sshd
+COPY sshd_config /etc/ssh/sshd_config.d/10-switchboard-test.conf
+COPY fake-agent /opt/sb/fake-agent
+COPY entrypoint.sh /entrypoint.sh
+RUN chmod 755 /entrypoint.sh /opt/sb/fake-agent
+EXPOSE 22
+ENTRYPOINT ["/entrypoint.sh"]

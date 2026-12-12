@@ -49,6 +49,11 @@ type Sink interface {
 
 var errLost = errors.New("connection lost")
 
+// ErrUnreachable is in every error that only says the machine can't be
+// reached right now (not connected, connection lost, no answer). The
+// server makes such work wait instead of failing it (§7).
+var ErrUnreachable = errLost
+
 // conn keeps one machine connected: it detects, copies sb-node, attaches
 // every daemon there and follows their records, and reconnects forever.
 type conn struct {
@@ -493,10 +498,16 @@ func (c *conn) follow(cur *link, tr Transport, bin string, seqs map[string]uint6
 			if orphans != nil {
 				all := c.m.seqs(c.name)
 				for id := range orphans {
-					orphans[id] = all[id]
+					if seq, wanted := all[id]; wanted {
+						orphans[id] = seq
+					} else {
+						delete(orphans, id) // the server has all of it
+					}
 				}
-				if _, err := c.attach(tr, bin, orphans, true); err == nil {
-					c.reportGone(orphans)
+				if len(orphans) > 0 {
+					if _, err := c.attach(tr, bin, orphans, true); err == nil {
+						c.reportGone(orphans)
+					}
 				}
 			}
 		}
@@ -519,7 +530,7 @@ func (c *conn) linkFor(session string) (*link, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if c.state != StateOnline {
-		return nil, fmt.Errorf("%s is not connected (%s)", c.name, c.state)
+		return nil, fmt.Errorf("%s is not connected (%s): %w", c.name, c.state, errLost)
 	}
 	if l := c.owner[session]; l != nil && session != "" {
 		return l, nil
@@ -529,7 +540,7 @@ func (c *conn) linkFor(session string) (*link, error) {
 			return l, nil
 		}
 	}
-	return nil, fmt.Errorf("%s is not connected", c.name)
+	return nil, fmt.Errorf("%s is not connected: %w", c.name, errLost)
 }
 
 // ---- one attached daemon ----
@@ -728,7 +739,7 @@ func (l *link) request(m *node.Msg, timeout time.Duration) (*node.Msg, error) {
 		l.mu.Lock()
 		delete(l.waits, id)
 		l.mu.Unlock()
-		return nil, fmt.Errorf("%s: no answer from sb-node", l.c.name)
+		return nil, fmt.Errorf("%s: no answer from sb-node (%w)", l.c.name, errLost)
 	}
 }
 

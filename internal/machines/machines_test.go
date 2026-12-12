@@ -300,12 +300,12 @@ func TestConnectCopyProbeAndSessionRoundTrip(t *testing.T) {
 	// The connection drops: the machine goes stale, comes back, resyncs,
 	// and nothing is stored twice.
 	dropAll()
-	waitFor(t, "lost", func() bool { return sk.has(func() bool { return strings.Contains(strings.Join(sk.events, "\n"), "lost: lab: connection lost") }) })
-	if _, err := h.Capture("sb-s1"); err == nil {
-		// it may have reconnected already; that's fine
-	}
-	_ = exec.Command("sh", "-c", "true").Run()
-	waitFor(t, "back", func() bool { return sk.has(func() bool { return strings.Contains(strings.Join(sk.events, "\n"), "back: lab: back, resynced") }) })
+	waitFor(t, "lost", func() bool {
+		return sk.has(func() bool { return strings.Contains(strings.Join(sk.events, "\n"), "lost: lab: connection lost") })
+	})
+	waitFor(t, "back", func() bool {
+		return sk.has(func() bool { return strings.Contains(strings.Join(sk.events, "\n"), "back: lab: back, resynced") })
+	})
 	if err := h.Keys("sb-s1", "Enter"); err != nil {
 		t.Fatal(err)
 	}
