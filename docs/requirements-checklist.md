@@ -159,3 +159,15 @@ Source: `inbox/ScreenRecording_12-12-2026 04-30-56_1.MP4`. It is being mapped in
 | P7 | auth.json and machines.json have a schema | Done | `auth.Schema`, `machines.Schema` (machines.json becomes an object: rollback to a pre-schema binary needs `machines.json.schema-0`) |
 | P8 | A save never drops fields this binary does not know | Done | `fsutil.Extras`; `TestExtrasRoundTrip`, `TestRegistryUnknownFieldsSurviveSaves` |
 | P9 | State directory tightened to 0700 at start | Done | `secureStateDir` in `server.New`; `TestSecureDir`, `TestServerTightensStateDir` |
+
+## Production: version, health and a graceful stop (`docs/production.md` step 1a)
+
+| # | Item | Status | Evidence / gap |
+|---|---|---|---|
+| P10 | One version package: `Version` (X.Y.Z at a clean tag, else `dev-<describe>`), `Build` (`git rev-list --count HEAD`), `Commit`; stamped by the Makefile into the server, sb-node, sb-relay and the containers/main CLI; `node.Version` follows it | Done | `internal/version`, `Makefile` (`LDFLAGS`, `make version`); `TestDefaults`, `TestStampedVersionsAreSafe`, `TestVersionStamped` (builds with ldflags: `version --json`, `sb-node version`) |
+| P11 | Compatibility numbers in one place: `api`, `node_proto`/`min_node_proto`, `relay_proto`, `registry_schema` | Done | `internal/version` constants (`node.Proto`/`MinProto` and the relay label check use them), `server.RegistrySchema`; `TestVersionRoute` |
+| P12 | `GET /version` for any paired role (owner, main, agent), with version, build, commit, Go, start time, uptime, the protocol numbers, and empty `channel` and `update` | Done | `internal/server/lifecycle.go`; `TestVersionRoute` (3 roles, 401 without a token); contract.md "Version and health" |
+| P13 | `GET /health`: no token on loopback, a token of any role elsewhere; checks listeners, registry (and its lock), state files, last tick age, tmux, docker (sandbox on), goroutines, fds, disk; 503 when not ok; slow checks probed in the background | Done | `lifecycle.go`, `health_unix.go`, `Tmux.Ping`, `Sandbox.Ping`; `TestHealthOKAndStaleTick`, `TestHealthProbes` |
+| P14 | `switchboard version [--json]` and `switchboard health [--json]` (exit 0/1) | Done | `cmd/switchboard/lifecycle.go`; `TestVersionStamped`, `TestServeStopsGracefully` |
+| P15 | Graceful stop on SIGTERM/SIGINT: `server.restarting` to SSE clients and their streams closed, listeners stopped, in-flight requests and the watcher pass (a paste and its Enter) finished, final registry save, exit 0, within 15 s; sessions never touched | Done | `Server.Shutdown`, `Run` waits for its pump and launches; `TestGracefulShutdown` (paste held mid-shutdown), `TestBeginShutdownTwiceAndLateClient`, `TestServeStopsGracefully` (real tmux: the terminal outlives SIGTERM and is reattached) |
+| P16 | The app treats `server.restarting` as "reconnecting soon" | Done (no app change) | `CallLine.events()` reconnects 1 s after a stream ends (doubling to 10 s) and resyncs; the session stream reconnects after 2 s; contract.md "Events" |

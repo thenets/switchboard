@@ -82,6 +82,16 @@ docs/channels.md (now with `channel.renamed` and `channel.withdrawn`).
 The `request.*` events carry the request's id in `request`, and no
 channel, so the main session gets them.
 
+- `server.restarting` (no session, no channel; every client gets it,
+  whatever its `?session=` filter or role): the server is stopping
+  gracefully (SIGTERM or SIGINT) and will be back soon. It is the last
+  event on the stream, which then ends. Clients reconnect with their
+  usual backoff; the app does (`CallLine.events()`: 1 s, doubling to
+  10 s) and needs nothing new for it. It is in `events.jsonl` too.
+  `GET /sessions/{id}/stream` is ended the same way, with a
+  `: server.restarting` comment instead of an op, so no op decoder trips
+  on it; the app reconnects from its last seq.
+
 - `voice.end` (session: the main session, task: the goodbye's task, status
   `goodbye`): Luiz said goodbye in a voice conversation and the server
   answered it ("Voice goodbye" below). Text: `Luiz said goodbye by voice
@@ -421,6 +431,47 @@ each live session's terminal: gone → `lost` (its open tasks `lost`), exited �
 `exited`, alive → re-read from the screen, so a pending prompt is asked again
 from scratch. Queued tasks stay queued and are delivered once the session is
 idle.
+
+Stopping (SIGTERM or SIGINT; docs/production.md, step 1a) is graceful, within
+15 s: `GET /health` turns 503, SSE clients get `server.restarting` and
+are let go, the listeners stop taking connections and the requests in
+flight finish, the watcher loop finishes its pass (a message being typed
+is typed whole, Enter included), the registry is saved one last time,
+and the process exits 0. No session is touched: tmux, Docker and the
+machines' sb-node keep them, and the next start reattaches them as
+above. A second signal quits at once.
+
+## Version and health
+
+- `GET /version` (any paired role: owner, main, an agent's token):
+  `{"version", "build", "commit", "go", "os", "arch", "started",
+  "uptime_s", "api", "node_proto", "min_node_proto", "relay_proto",
+  "registry_schema", "channel", "update"}`. `version` is `X.Y.Z` for a
+  release or `dev-<git describe>`; `build` is `git rev-list --count
+  HEAD` (0 unstamped); `started` is the process's start. The protocol
+  numbers live in `internal/version` (`api` is this API's version, bumped
+  on a breaking change), `registry_schema` is
+  `internal/server.RegistrySchema`. `channel` (`""`) and `update`
+  (`null`) are for the release channel and the self-updater, later.
+- `GET /health`: no token from this machine's loopback (a local updater
+  or monitor has none; Docker Desktop may proxy a container's
+  connection from loopback too, so treat the answer as public: it holds
+  no secrets); from anywhere else, any paired role's token, else 401.
+  `200` with `{"ok": true, ...}` when every check passes, `503` with
+  `"ok": false` otherwise. Body: `{"ok", "version", "build", "uptime_s",
+  "checks": [{"name", "ok", "detail", "value"}]}`. Checks: `listeners`
+  (every `--addr` still serves), `serving` (false while stopping),
+  `registry` (loaded, and the server's lock free within 2 s),
+  `state_files` (any loaded from their last good copy; informative),
+  `tick` (the watcher loop finished a pass in the last 30 s), `tmux`
+  (the tmux server answers, or none is running yet), `docker` (only with
+  the sandbox on), `goroutines` (under 10000), `fds` (under 90% of the
+  open-files limit) and `disk` (256 MiB free on the state folder's
+  volume). `tmux` and `docker` are probed in the background every 15 s
+  (5 s timeout), so the route never waits on them; a probe with no
+  answer for 60 s fails.
+- CLI: `switchboard version [--json]` (this binary, no server needed),
+  `switchboard health [--json]` (exit 0 well, 1 not or unreachable).
 
 ## Not yet
 
