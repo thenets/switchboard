@@ -354,9 +354,10 @@ never touches the Docker VM's firewall.
   - no room (queued, backoff), idle stop, a stop while launching;
   - archive, delete refused while dirty or unmerged, merge, delete;
   - a restart in the middle of a queue, with a session still launching.
-- **Swift:** decoding, and a channel UI test against the live server
-  (create a channel on `switchboard-demo`, send, see busy and then done,
-  stop, archive).
+- **Swift:** decoding (`ChannelsTests`), and a channel UI test
+  (`ChannelsUITests`, `make ios-uitest-channels`) against a test server
+  (`serve --no-sandbox` with its own state, port and tmux socket): send,
+  see busy and then done, stop, archive, unarchive.
 - **Live:**
   - a real channel on `switchboard-demo` with opencode: a task runs in the
     clone, and git works in the container;
