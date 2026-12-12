@@ -596,7 +596,7 @@ struct SessionPage: View {
             .scrollDismissesKeyboard(.interactively)
             .defaultScrollAnchor(.bottom)
             .onScrollGeometryChange(for: Bool.self) { g in
-                g.contentOffset.y + g.containerSize.height >= g.contentSize.height - 40
+                g.visibleRect.maxY >= g.contentSize.height - 40 // see ChatScreen's ScrollPin
             } action: { _, now in
                 withAnimation(Motion.fade) { atBottom = now }
             }

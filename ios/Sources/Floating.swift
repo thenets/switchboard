@@ -284,15 +284,15 @@ enum CardPreview: Equatable, Sendable {
             let list = items(native: t)
             return list.isEmpty ? .empty : .prose(list)
         }
-        if let tasks = try? await api.chatTasks(session: worker.id) {
-            let items = items(tasks: tasks, worker: worker)
-            if items.contains(where: { $0.kind != .user }) { return .prose(items) }
+        // Never the terminal either (Luiz: the card shows rendered content,
+        // not a terminal emulator): its tasks, else what it is asking, else
+        // a plain status line.
+        var list = (try? await api.chatTasks(session: worker.id)).map { items(tasks: $0, worker: worker) } ?? []
+        if list.isEmpty || worker.status == "busy" || worker.status == "waiting" {
+            list.append(PreviewItem(kind: .status, text: worker.status == "waiting" ? "Waiting for you"
+                                    : worker.status == "busy" ? "Working…" : "Idle"))
         }
-        do {
-            return .terminal(TerminalText.tail(try await api.screen(session: worker.id), count: rows))
-        } catch {
-            return .unreadable
-        }
+        return .prose(list)
     }
 }
 

@@ -398,8 +398,11 @@ struct ChatScreen: View {
                 .scrollIndicators(.hidden)
                 .defaultScrollAnchor(.bottom)
                 .onScrollGeometryChange(for: ScrollPin.self) { g in
+                    // visibleRect, not offset + containerSize: the header's top
+                    // inset (130 pt) is outside containerSize but inside the
+                    // offset, which left the arrow up at the very end.
                     ScrollPin(height: g.containerSize.height, content: g.contentSize.height,
-                              bottom: g.contentOffset.y + g.containerSize.height >= g.contentSize.height - 40)
+                              bottom: g.visibleRect.maxY >= g.contentSize.height - 40)
                 } action: { old, now in
                     // Pinned, and the view or its content changed size (the
                     // voice row opening, a card or reply arriving): stay at
