@@ -1,0 +1,24 @@
+#!/bin/bash
+# A tiny stand-in for a coding agent: a "> " prompt, a BUSY... marker while
+# it works, and a spoken reply through sb-node ($SWITCHBOARD_SPEAK).
+#   "slow"   prints 40 numbered lines over 10 s
+#   "flood"  waits 3 s, then prints about 4 MB
+#   "commit" commits a file in its folder
+git config --global user.name fake >/dev/null 2>&1
+git config --global user.email fake@example.invalid >/dev/null 2>&1
+echo "fake agent ready"
+while true; do
+  printf '> '
+  IFS= read -r line || exit 0
+  line=${line#"[voice] "}  # how the server marks a message from Luiz
+  [ -z "$line" ] && continue
+  echo "BUSY..."
+  case "$line" in
+    *slow*) for i in $(seq 1 40); do echo "output line $i"; sleep 0.25; done ;;
+    *flood*) sleep 3; head -c 3000000 /dev/urandom | base64 ;;
+    *commit*) echo "change $(date +%s%N)" >> work.txt && git add work.txt && git commit -qm "fake work" ;;
+  esac
+  echo "BUSY..."
+  sleep 1
+  $SWITCHBOARD_SPEAK "done: $line"
+done

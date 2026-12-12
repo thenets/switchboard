@@ -6,3 +6,6 @@ ios/Sources/Info.plist
 inbox/
 .build-ios/
 .claude/worktrees/
+# sb-node builds (make sb-node)
+share/
+test/machines/.build/

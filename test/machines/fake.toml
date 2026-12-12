@@ -1,0 +1,12 @@
+# The fake harness of the machines tests (test/machines/fake-agent).
+name = "fake"
+command = ["fake-agent"]
+standing_instruction = false
+
+[keys]
+submit = ["Enter"]
+interrupt = ["C-c"]
+
+[screen]
+busy = "(?s)BUSY\\.\\.\\.\\s*\\z"
+ready = "(?s)(^|\\n)>\\s*\\z"

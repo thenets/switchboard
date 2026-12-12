@@ -54,16 +54,20 @@ func cmdChannel(args []string) error {
 		folder := fs.String("folder", ".", "the project folder")
 		topic := fs.String("topic", "", "what the channel is for")
 		agentName := fs.String("agent", "opencode", "the worker agent")
+		machine := fs.String("machine", "", "a remote machine (the folder is on it)")
 		pos := parse(fs, args)
-		if err := need(pos, 1, "channel new NAME --folder DIR [--topic T] [--agent A]"); err != nil {
+		if err := need(pos, 1, "channel new NAME --folder DIR [--topic T] [--agent A] [--machine M]"); err != nil {
 			return err
 		}
-		abs, err := filepath.Abs(*folder)
-		if err != nil {
-			return err
+		abs := *folder
+		if *machine == "" {
+			var err error
+			if abs, err = filepath.Abs(*folder); err != nil {
+				return err
+			}
 		}
 		var ch server.Channel
-		if err := c.Do("POST", "/channels", map[string]string{"name": pos[0], "folder": abs, "topic": *topic, "agent": *agentName}, &ch); err != nil {
+		if err := c.Do("POST", "/channels", map[string]string{"name": pos[0], "folder": abs, "topic": *topic, "agent": *agentName, "machine": *machine}, &ch); err != nil {
 			return err
 		}
 		switch {

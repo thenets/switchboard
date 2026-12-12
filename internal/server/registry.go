@@ -67,6 +67,20 @@ type Session struct {
 	Launching bool      `json:"launching,omitempty"`
 	Created   time.Time `json:"created"`
 	Updated   time.Time `json:"updated"`
+	// Machine is the remote machine it runs on ("" = this server,
+	// docs/machines.md). NodeSeq is the last journal record stored from
+	// it, and NodeLogBytes the log's size right after that record: a log
+	// longer than that after a crash is cut back, so records land exactly
+	// once. NodeDone: its end was stored, nothing more will come.
+	Machine        string `json:"machine,omitempty"`
+	NodeSeq        uint64 `json:"node_seq,omitempty"`
+	NodeLogBytes   int64  `json:"node_log_bytes,omitempty"`
+	NodeDone       bool   `json:"node_done,omitempty"`
+	MachineRemoved bool   `json:"machine_removed,omitempty"`
+	// Stale and LastHeard are filled in on the way out, never stored: its
+	// machine is unreachable, and when it was last heard from.
+	Stale     bool       `json:"stale,omitempty"`
+	LastHeard *time.Time `json:"last_heard,omitempty"`
 	// ActiveAt is its last activity: started, set to work, waiting on
 	// Luiz, a task ended, stopped. The app shows "Stopped 12 min ago".
 	ActiveAt time.Time `json:"active_at"`
@@ -109,6 +123,9 @@ type Task struct {
 	sawBusy    bool      // the session was seen working on it
 	resubmits  int       // times its submit key was pressed again
 	lastSubmit time.Time // the last time it was
+	// submitLost: its text reached a machine's session but the submit
+	// key may not have; pressed once the machine answers again.
+	submitLost bool
 	idleSince  time.Time // when the session went idle while it ran
 }
 

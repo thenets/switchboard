@@ -1,0 +1,9 @@
+# The runner's SSH config: only for suggestions (the server never reads it
+# to connect).
+Host sb-a
+  HostName sb-machine-a
+  User dev
+  IdentityFile /itest/keys/id_ed25519
+
+Host *.example
+  User nobody

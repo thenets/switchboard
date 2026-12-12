@@ -1,11 +1,39 @@
-.PHONY: build test agent-images
+.PHONY: build test agent-images sb-node machines-test
 
-build:
-	go build -o bin/switchboard ./cmd/switchboard
+# The build version names sb-node's folder on remote machines
+# (docs/machines.md §5.3): the server and the sb-node it carries share it.
+VERSION ?= $(shell git describe --always --dirty 2>/dev/null || echo dev)
+LDFLAGS = -X switchboard/internal/node.Version=$(VERSION)
+
+build: sb-node
+	go build -ldflags "$(LDFLAGS)" -o bin/switchboard ./cmd/switchboard
 
 test:
 	go vet ./...
 	go test ./...
+
+# sb-node for every machine the server can reach: 3 OSes x 2 CPUs, static,
+# with a SHA-256 list the server checks before copying one.
+SB_NODE_DIR ?= share/switchboard/sb-node
+SB_NODE_TARGETS = linux-amd64 linux-arm64 darwin-amd64 darwin-arm64 windows-amd64 windows-arm64
+sb-node:
+	mkdir -p $(SB_NODE_DIR)
+	@for t in $(SB_NODE_TARGETS); do \
+		os=$${t%-*}; arch=$${t#*-}; ext=; [ $$os = windows ] && ext=.exe; \
+		echo "sb-node $$t"; \
+		CGO_ENABLED=0 GOOS=$$os GOARCH=$$arch go build -trimpath -ldflags "$(LDFLAGS)" \
+			-o $(SB_NODE_DIR)/$$t/sb-node$$ext ./cmd/sb-node || exit 1; \
+	done
+	echo "$(VERSION)" > $(SB_NODE_DIR)/VERSION
+	cd $(SB_NODE_DIR) && shasum -a 256 */sb-node* > SHA256SUMS
+
+# machines-test: the remote-machines scenarios (docs/machines.md §10)
+# against two throwaway machine containers on a private Docker network,
+# driven from a third container. Nothing is published to this Mac or the
+# LAN, and the live server is never touched. The containers are removed
+# afterwards; the images stay.
+machines-test:
+	test/machines/run.sh
 
 # Images for sandboxed agents (their key files name the tag).
 OPENCODE_VERSION ?= 2.5.1

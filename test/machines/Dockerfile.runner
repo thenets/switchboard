@@ -1,0 +1,16 @@
+# Drives the machines tests from inside the private network: a scratch
+# switchboard server on 127.0.0.1:7417 (inside this container), the CLI,
+# and the docker CLI to cut the network or restart a machine.
+FROM docker:cli AS dockercli
+FROM debian:bookworm-slim
+RUN apt-get update && apt-get install -y --no-install-recommends \
+      openssh-client git tmux ca-certificates procps \
+    && rm -rf /var/lib/apt/lists/*
+COPY --from=dockercli /usr/local/bin/docker /usr/local/bin/docker
+COPY itest /itest
+RUN mkdir -p /root/.ssh && chmod 700 /root/.ssh \
+    && cp /itest/keys/default_ed25519 /root/.ssh/id_ed25519 \
+    && cp /itest/keys/default_ed25519.pub /root/.ssh/id_ed25519.pub \
+    && cp /itest/ssh_config /root/.ssh/config && chmod 600 /root/.ssh/*
+WORKDIR /itest
+ENTRYPOINT ["/itest/machines.test", "-test.v", "-test.timeout", "30m"]

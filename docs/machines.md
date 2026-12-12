@@ -1,6 +1,8 @@
 # Remote machines over SSH
 
-Status: **design only, waiting for Luiz's review. Nothing here is built.**
+Status: **phase 1 built** (server, sb-node, CLI, API, test setup). Not
+built yet: the iPhone app screens and Windows machines. §13 lists what
+changed from this design while building it, and why.
 
 ## 0. What Luiz decided
 
@@ -488,9 +490,10 @@ macOS needs Remote Login on (System Settings > Sharing). Folders under
 Documents, Desktop or Downloads may hit macOS privacy prompts that nobody
 can answer over SSH. The guide says to use other roots.
 
-## 10. The test setup (described, not built)
+## 10. The test setup
 
-Built only after Luiz reviews this doc. No real machine is touched.
+`make machines-test` (test/machines/run.sh, Go tests under the `machines`
+build tag in internal/machines/itest). No real machine is touched.
 
 - **Two machine containers** on a private Docker network, with nothing
   published to the Mac or the LAN:
@@ -553,3 +556,62 @@ None: every question is answered. Answered and folded in:
 - removing a machine;
 - keeping sb-node alive on Windows;
 - fixes that need the user (§8.1).
+
+## 13. What changed while building phase 1
+
+Each is the closest behaviour to the design above, with the reason.
+
+- **One socket per daemon version**: `run/sb-node-<version>.sock`, not a
+  single `run/sb-node.sock`. §5.3 has an old and a new daemon running side
+  by side during an upgrade, and two daemons can't listen on one path. A
+  new daemon asks older ones to retire; a retired daemon exits once it has
+  no live sessions and every journal record is confirmed.
+- **Busy and waiting are read from the screen on the server**, as for
+  local sessions (the agent's busy/ready patterns), not from status records
+  in the journal. sb-node has no agent definitions, and the screen it keeps
+  is what the server reads. The journal carries output, replies, the exit
+  (with its code and reason) and lost-history notes. Native-session events
+  are not in the journal yet (phase 2, with native sessions).
+- **Channel clones on a machine** live in
+  `<root>/.switchboard-channels/<repo>-<name>`, inside the root the repo is
+  in, so folder checks keep the "inside a root" rule. sb-node runs clone,
+  merge and remove with the same git safety flags (the code moved to
+  internal/gitsafe, shared by both).
+- **Remote sessions have no "attach in a terminal"** and their scrollback
+  history (beyond the live screen and the log) is empty. The log of
+  everything the session printed is kept on the server as for local ones.
+- **The main session's machine list** is the read-only `GET /machines`
+  with its own token (name, state, agents, roots, no addresses or keys),
+  plus `machine.lost` / `machine.back` events in its stream. The main
+  container image was not rebuilt, so no new tool was added to it yet.
+- **Machine restarts are detected by boot identity**: Linux's boot_id plus
+  the start time of PID 1 (so a restarted container counts as a restarted
+  machine), macOS's boot time. A daemon gone without a reboot marks its
+  sessions "ended: Switchboard's layer on lab stopped".
+- **The probe runs on every connect**, not only when adding, so the
+  warnings and the agent list stay current. `switchboard machines check`
+  forces a fresh connection and probe.
+- **Keys the server can't use unattended are refused at add**: a
+  hardware-backed key (`*_sk`) or one with a passphrase and no agent
+  holding it, with the reason. SSH runs with `BatchMode=yes`, so such a key
+  could never connect.
+- **W13** (sessions killed at logout) is read from `loginctl show-user`
+  (Linger), logind's KillUserProcesses (busctl, then logind.conf). If none
+  answers, it is listed as "can't tell".
+- **The test machines run a fake harness**, a small script that prints a
+  prompt, works for a while and answers with `$SWITCHBOARD_SPEAK`, instead
+  of opencode: no network and no model account are needed in the test
+  containers, and every scenario is deterministic. The scratch server and
+  the tests run in a third container on the same internal network, so
+  nothing listens on this computer at all.
+- **A delivery cut short by a lost machine waits, and is never typed
+  twice.** A paste to a machine carries the task's ID as a once-key:
+  sb-node acknowledges a repeat without typing it again, so a task put back
+  in the queue after an unanswered paste (the text may or may not have got
+  there) is safe to deliver again. Text that got there without its submit
+  key gets the key once the machine answers again, unless the agent is
+  already working. Older daemons ignore the key (no protocol bump: the
+  field is optional).
+- **Windows**: sb-node builds for Windows, but its daemon answers "Windows
+  machines are not supported yet"; the server shows such a machine as
+  "unsupported". ConPTY, the scheduled task and W14 are phase 2.

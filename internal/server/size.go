@@ -35,7 +35,7 @@ func (s *Server) Resize(ref string, cols, rows int) (int, int, error) {
 		s.mu.Unlock()
 		return 0, 0, fmt.Errorf("session %s has no terminal", sess.ID)
 	}
-	id, term, minCols := sess.ID, sess.Terminal, 80
+	id, term, minCols, h := sess.ID, sess.Terminal, 80, s.hostFor(sess)
 	if def := s.cfg.Agents[sess.Agent]; def != nil {
 		minCols = def.Screen.MinCols
 	}
@@ -47,7 +47,7 @@ func (s *Server) Resize(ref string, cols, rows int) (int, int, error) {
 		if _, leased := s.sizes[id]; leased {
 			delete(s.sizes, id)
 			s.markResized(id)
-			if err := s.cfg.Host.Restore(term); err != nil {
+			if err := h.Restore(term); err != nil {
 				return 0, 0, err
 			}
 		}
@@ -57,7 +57,7 @@ func (s *Server) Resize(ref string, cols, rows int) (int, int, error) {
 	rows = clamp(rows, 20, 100)
 	if cur := s.sizes[id]; cur == nil || cur.cols != cols || cur.rows != rows {
 		// Only a change of size touches tmux: a renewal must not redraw.
-		if err := s.cfg.Host.Resize(term, cols, rows); err != nil {
+		if err := h.Resize(term, cols, rows); err != nil {
 			return 0, 0, err
 		}
 		s.markResized(id)
@@ -78,12 +78,13 @@ func (s *Server) expireSizes() {
 		delete(s.sizes, id)
 		s.mu.Lock()
 		term := ""
+		var h Host
 		if sess, err := s.findLocked(id); err == nil && sess.live() {
-			term = sess.Terminal
+			term, h = sess.Terminal, s.hostFor(sess)
 		}
 		s.mu.Unlock()
 		if term != "" {
-			_ = s.cfg.Host.Restore(term)
+			_ = h.Restore(term)
 			s.markResized(id)
 		}
 	}
