@@ -298,6 +298,7 @@ width and the lower position.
 | Tap the voice button | Starts a voice conversation (6.6) |
 | Tap mic during a conversation | Mutes (not shown; implied by the button) |
 | Tap × during a conversation | Ends it; the "Conversation ended · Ns" row replaces the orb (6.11) |
+| Say "bye" during a conversation | Switchboard says a short goodbye about what is still running, then ends it exactly as × does (not in the video; docs/voice-call.md "Ending with goodbye") |
 | Tap 👍 / 👎 | Rates the conversation (not shown) |
 | Tap × on the ended row | Dismisses it (not shown) |
 | Sheet: drag the grabber/header up | Large detent (94.35 s); down: back to medium (97.2 s), with a small overshoot |

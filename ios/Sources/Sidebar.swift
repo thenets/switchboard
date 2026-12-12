@@ -870,6 +870,7 @@ struct AccessSheet: View {
                     }
                     .padding(.top, 12)
                 }
+                ProfileAccessRow(api: api) // name and "call me" (ProfileScreen.swift)
                 Color.clear.frame(height: 30)
             }
         }

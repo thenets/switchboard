@@ -243,3 +243,93 @@ final class CallTests: XCTestCase {
         XCTAssertFalse(CallController.isEndPhrase("end the build call"))
     }
 }
+
+// Ending with a spoken goodbye: the server answers "ok bye" with a closing
+// line and `voice.end`; the call says the line, then ends as the × does.
+@MainActor
+final class GoodbyeCallTests: XCTestCase {
+    var ear: FakeEar!
+    var mouth: FakeMouth!
+    var line: FakeLine!
+    var call: CallController!
+
+    override func setUp() async throws {
+        ear = FakeEar()
+        mouth = FakeMouth()
+        line = FakeLine()
+        call = CallController(ear: ear, mouth: mouth, line: line)
+    }
+
+    override func tearDown() async throws {
+        call.end()
+    }
+
+    func until(_ what: String, _ cond: @escaping @MainActor () -> Bool) async {
+        for _ in 0..<400 {
+            if cond() { return }
+            try? await Task.sleep(for: .milliseconds(5))
+        }
+        XCTFail("timed out waiting for: \(what) (phase \(call.phase), said \(mouth.said), sent \(line.sent))")
+    }
+
+    func testGoodbyeSaysTheLineThenEnds() async {
+        var ended = 0
+        call.onEnd = { ended += 1 }
+        call.start()
+        await until("listening") { [self] in ear.parkedNow }
+        ear.say("ok bye")
+        await until("sent") { [self] in line.sent == ["ok bye"] }
+        // What the server sends back, in its order.
+        line.push(.reply(task: "t1", text: "Okay, bye Luiz. Vita is still working."))
+        line.push(.taskClosed(task: "t1", status: "done", note: "Okay, bye Luiz. Vita is still working.", spoken: false))
+        line.push(.goodbye(task: "t1"))
+        await until("ended") { [self] in call.phase == .ended }
+        XCTAssertEqual(mouth.said, ["Okay, bye Luiz. Vita is still working."], "the line is heard, and nothing after it")
+        XCTAssertEqual(ended, 1)
+        XCTAssertFalse(ear.parkedNow, "the microphone does not open again")
+        XCTAssertEqual(line.sent, ["ok bye"])
+    }
+
+    func testGoodbyeWhileTheMicrophoneWaitsTakesTheTurn() async {
+        call.start()
+        await until("listening") { [self] in ear.parkedNow }
+        // The line and the end arrive before the send's answer is seen.
+        line.push(.reply(task: "t9", text: "All quiet. Bye Luiz, talk soon."))
+        line.push(.goodbye(task: "t9"))
+        await until("ended") { [self] in call.phase == .ended }
+        XCTAssertEqual(mouth.said, ["All quiet. Bye Luiz, talk soon."])
+        XCTAssertEqual(ear.listens, 1, "no new turn after the goodbye")
+    }
+
+    func testOtherRepliesQueuedBeforeTheLineAreSaidFirst() async {
+        call.start()
+        await until("listening") { [self] in ear.parkedNow }
+        ear.hear("ok")
+        line.push(.reply(task: "u1", text: "Vita finished."))
+        line.push(.reply(task: "t2", text: "Okay, bye Luiz."))
+        line.push(.goodbye(task: "t2"))
+        try? await Task.sleep(for: .milliseconds(30))
+        XCTAssertTrue(ear.parkedNow, "a goodbye doesn't cut Luiz off mid-sentence")
+        ear.say("ok bye")
+        await until("ended") { [self] in call.phase == .ended }
+        XCTAssertEqual(mouth.said, ["Vita finished.", "Okay, bye Luiz."])
+    }
+
+    func testTheEndEventMapsToGoodbye() {
+        let e = ServerEvent(seq: 1, type: "voice.end", session: "m", task: "t1", status: "goodbye", text: "Luiz said goodbye")
+        XCTAssertEqual(ServerLine.mainEvents(e), [.goodbye(task: "t1")])
+        let speak = ServerEvent(seq: 2, type: "speak", session: "m", task: "t1", status: nil, text: "Bye Luiz.")
+        XCTAssertEqual(ServerLine.mainEvents(speak), [.reply(task: "t1", text: "Bye Luiz.")])
+        let other = ServerEvent(seq: 3, type: "voice.approved", session: "m", task: "t2", status: "allow", text: "x")
+        XCTAssertEqual(ServerLine.mainEvents(other), [])
+    }
+
+    func testAConversationTurnAsksForTheGoodbyeRule() throws {
+        let body = try JSONEncoder().encode(MessageBody(text: "bye", voice: true, conversation: true))
+        let json = try XCTUnwrap(JSONSerialization.jsonObject(with: body) as? [String: Any])
+        XCTAssertEqual(json["conversation"] as? Bool, true)
+        let typed = try JSONEncoder().encode(MessageBody(text: "bye", voice: nil))
+        let plain = try XCTUnwrap(JSONSerialization.jsonObject(with: typed) as? [String: Any])
+        XCTAssertNil(plain["conversation"], "typed and dictated messages never ask for it")
+    }
+}
