@@ -112,6 +112,10 @@ Work:
   task TASK                                one task
   cancel TASK                              end a queued or running task
   events [SESSION]                         follow events as JSON lines
+  diag [--client NAME] [--since 10m] [--conv ID] [--follow] [--utc]
+                                           the voice diagnostics timeline: the
+                                           iPhone's events and the server's,
+                                           merged by time (docs/diagnostics.md)
 
 Channels (docs/channels.md):
   channels [--archived]                    list channels: status and summary
@@ -201,6 +205,8 @@ func main() {
 		err = cmdTask(args)
 	case "events":
 		err = cmdEvents(args)
+	case "diag":
+		err = cmdDiag(args)
 	case "speak":
 		err = cmdSpeak(args)
 	case "pair":

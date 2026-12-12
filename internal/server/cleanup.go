@@ -163,14 +163,17 @@ func (s *Server) cleanVoice(in *CleanupInput) string {
 	took := time.Since(start).Round(time.Millisecond)
 	if r.err != nil {
 		log.Printf("switchboard: voice cleanup: fallback after %v: %v", took, r.err) // never holds the key
+		s.dlog("srv.cleanup", map[string]any{"result": "fallback", "ms": took.Milliseconds(), "err": r.err.Error()})
 		return text
 	}
 	out, n := applyFixes(text, parseFixes(r.answer))
 	if n == 0 {
 		log.Printf("switchboard: voice cleanup: unchanged in %v", took)
+		s.dlog("srv.cleanup", map[string]any{"result": "unchanged", "ms": took.Milliseconds()})
 		return text
 	}
 	log.Printf("switchboard: voice cleanup: changed (%d fixes) in %v", n, took)
+	s.dlog("srv.cleanup", map[string]any{"result": "changed", "fixes": n, "ms": took.Milliseconds()})
 	return out
 }
 

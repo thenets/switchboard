@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"switchboard/internal/auth"
+	"switchboard/internal/diag"
 	"switchboard/internal/machines"
 )
 
@@ -209,7 +210,16 @@ func (s *Server) Handler() http.Handler {
 		if callerOf(r).Role == auth.Main {
 			send = func(ref, text string) (Task, error) { return s.SendFrom(ref, text, OriginMain) }
 		}
+		started := time.Now()
 		t, err := send(r.PathValue("id"), in.Text)
+		if in.Voice {
+			f := map[string]any{"session": r.PathValue("id"), "task": t.ID, "voice": in.Voice, "conversation": in.Conversation,
+				"interrupted": in.Interrupted, "client": callerOf(r).Name, "ms": time.Since(started).Milliseconds()}
+			if err != nil {
+				f["err"] = err.Error()
+			}
+			s.dlog("srv.msg.in", diag.With(f, "text", in.Text))
+		}
 		reply(w, t, err)
 	})
 	answer := func(allow bool) http.HandlerFunc {
@@ -483,6 +493,7 @@ func (s *Server) Handler() http.Handler {
 		reply(w, map[string]string{"task": task}, err)
 	})
 	handle("GET /events", read, s.serveEvents)
+	handle("POST /diag", owner, s.serveDiag)
 
 	// Remote machines (machines.go, docs/machines.md §2.4): Luiz alone
 	// adds, changes and removes them; the main session may read their
@@ -698,6 +709,11 @@ func (s *Server) serveEvents(w http.ResponseWriter, r *http.Request) {
 	main := callerOf(r).Role != auth.Owner
 	ch, cancel := s.Subscribe()
 	defer cancel()
+	who, since := callerOf(r).Name, time.Now()
+	s.dlog("srv.sse.connect", map[string]any{"client": who, "role": string(callerOf(r).Role), "session": session})
+	defer func() {
+		s.dlog("srv.sse.disconnect", map[string]any{"client": who, "session": session, "secs": time.Since(since).Seconds()})
+	}()
 	w.Header().Set("Content-Type", "text/event-stream")
 	w.Header().Set("Cache-Control", "no-cache")
 	fmt.Fprint(w, ": connected\n\n")

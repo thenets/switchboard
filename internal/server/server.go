@@ -25,6 +25,7 @@ import (
 
 	"switchboard/internal/agent"
 	"switchboard/internal/auth"
+	"switchboard/internal/diag"
 	"switchboard/internal/host"
 	"switchboard/internal/machines"
 	"switchboard/internal/native"
@@ -155,6 +156,9 @@ type Server struct {
 	// Structured sessions' journals and adapters (structured.go), under mu.
 	journals map[string]*native.Journal
 	folders  map[string]*native.OpenCode
+	// diag keeps voice diagnostics, the app's (POST /diag) and the
+	// server's own (diag.go, docs/diagnostics.md).
+	diag *diag.Store
 }
 
 // New loads the registry and reconciles it with the terminals that are
@@ -187,7 +191,8 @@ func New(cfg Config) (*Server, error) {
 	}
 	s := &Server{cfg: cfg, reg: reg, subs: map[chan Event]struct{}{},
 		sizes: map[string]*termSize{}, resizedAt: map[string]time.Time{}, chanStatus: map[string]string{}, titling: map[string]bool{}, lastScreen: map[string]string{},
-		journals: map[string]*native.Journal{}, folders: map[string]*native.OpenCode{}}
+		journals: map[string]*native.Journal{}, folders: map[string]*native.OpenCode{},
+		diag: diag.NewStore(filepath.Join(cfg.StateDir, "diag"))}
 
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -633,12 +638,15 @@ func (s *Server) sendSpoken(ref, text string, conversation, interrupted bool) (T
 	// Luiz instead (stop.go): decided from his words, before any model.
 	// It comes first: when its rule matches, it wins.
 	if t, consumed := s.voiceApproval(ref, text); consumed {
+		s.dlog("srv.voice.approval", map[string]any{"session": ref, "task": t.ID})
 		return t, nil
 	}
 	// A short goodbye in a conversation ends it, with a line about what
 	// is still going on (goodbye.go). Also from his words alone.
 	if conversation {
-		if t, consumed := s.voiceGoodbye(ref, text); consumed {
+		t, consumed := s.voiceGoodbye(ref, text)
+		s.dlog("srv.voice.goodbye", map[string]any{"session": ref, "task": t.ID, "goodbye": consumed})
+		if consumed {
 			return t, nil
 		}
 	}
@@ -1132,7 +1140,10 @@ func (s *Server) Tick() {
 			}
 			if err == nil {
 				d.pasted = true
+				s.dlog("srv.pasted", map[string]any{"terminal": d.terminal, "task": d.task, "machine": d.machine, "len": len([]rune(d.text))})
 				time.Sleep(s.cfg.PasteDelay)
+			} else {
+				s.dlog("srv.paste.fail", map[string]any{"terminal": d.terminal, "task": d.task, "err": err.Error()})
 			}
 		}
 		if err == nil {
@@ -1360,8 +1371,10 @@ func (s *Server) emit(e Event) {
 		select {
 		case ch <- e:
 		default: // slow subscriber: drop rather than block the server
+			s.dlog("srv.sse.drop", map[string]any{"type": e.Type, "session": e.Session, "task": e.Task})
 		}
 	}
+	s.diagEventLocked(e)
 }
 
 func (s *Server) saveLocked() {
