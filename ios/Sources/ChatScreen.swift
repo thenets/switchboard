@@ -336,6 +336,9 @@ struct ChatScreen: View {
     @State private var asks: [AgentSession] = []
     /// Workers main asked to close, each its own confirmation (§7.5 item 10).
     @State private var stops: [AgentSession] = []
+    /// main's other requests (close, delete or stop a channel, cancel a
+    /// task, remove a schedule), each its own confirmation.
+    @State private var actions: [ActionRequest] = []
     /// Channels main asked to create (under "ask"), waiting for his yes.
     @State private var pendingChannels: [Channel] = []
     @State private var loaded = false
@@ -361,7 +364,7 @@ struct ChatScreen: View {
             ScrollViewReader { proxy in
                 ScrollView {
                     VStack(alignment: .leading, spacing: 0) {
-                        if loaded && lines.isEmpty && asks.isEmpty && stops.isEmpty && pendingChannels.isEmpty {
+                        if loaded && lines.isEmpty && asks.isEmpty && stops.isEmpty && actions.isEmpty && pendingChannels.isEmpty {
                             Text("Nothing here yet.")
                                 .typeStyle(Typography.callout)
                                 .foregroundStyle(Theme.textSecondary)
@@ -377,6 +380,9 @@ struct ChatScreen: View {
                         }
                         ForEach(stops) { s in
                             stopAskRows(s).padding(.top, Theme.gapMessages)
+                        }
+                        ForEach(actions) { r in
+                            actionAskRows(r).padding(.top, Theme.gapMessages)
                         }
                         ForEach(pendingChannels) { c in
                             channelAskRows(c).padding(.top, Theme.gapMessages)
@@ -533,6 +539,21 @@ struct ChatScreen: View {
         .accessibilityIdentifier("stopAsk-\(s.id)")
     }
 
+    /// Another request of main's ("Close #docs?", "Delete #old?"): the
+    /// same card as a stop request, Allow / Not now.
+    @ViewBuilder private func actionAskRows(_ r: ActionRequest) -> some View {
+        VStack(alignment: .leading, spacing: 0) {
+            NeedsRow(title: ActionRequests.title(r)) {}
+            ReplyCard(text: ActionRequests.card(r)).padding(.top, Theme.space8)
+            QuickReplies(options: [(StopRequests.allow, true), (StopRequests.notNow, false)], busy: answering) { allow in
+                await answerAction(r.id, allow)
+            }
+            .padding(.top, Theme.space16)
+        }
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("actionAsk-\(r.id)")
+    }
+
     /// A channel main asked to create: the same needs row, card and
     /// quick replies as any other question (TN-484 approval under "ask").
     @ViewBuilder private func channelAskRows(_ c: Channel) -> some View {
@@ -565,6 +586,7 @@ struct ChatScreen: View {
                 workers = all.filter { $0.isLive && $0.agent != "main" && $0.channel == nil }
                 asks = []
                 stops = []
+                actions = []
                 pendingChannels = []
             } else if let channel = current {
                 let tasks = try await api.chatChannelTasks(channel.id)
@@ -574,15 +596,17 @@ struct ChatScreen: View {
                     && !($0.status == "waiting" && $0.prompt == "start") }
                 asks = []
                 stops = []
+                actions = []
                 pendingChannels = []
             } else {
                 let main = all.first { $0.agent == "main" && $0.isLive } ?? all.first { $0.agent == "main" }
                 mainID = main?.id
                 sessions = ChatSessions(byID: byID)
-                guard let main else { lines = []; stops = []; loaded = true; return }
+                guard let main else { lines = []; stops = []; actions = []; loaded = true; return }
                 async let t = api.chatTasks(session: main.id)
                 async let r = api.chatChannelTasks("all")
                 async let c = api.channels()
+                async let q = api.actionRequests()
                 let routed = ((try? await r) ?? []).filter { $0.origin == "main" }
                 let chans = (try? await c) ?? []
                 let names = Dictionary(chans.map { ($0.id, $0.name) }, uniquingKeysWith: { a, _ in a })
@@ -594,6 +618,7 @@ struct ChatScreen: View {
                 asks = all.filter { $0.id != main.id && $0.status == "waiting" && $0.prompt == "start" }
                     + (main.status == "waiting" ? [main] : [])
                 stops = StopRequests.pending(all)
+                actions = ActionRequests.pending((try? await q) ?? [])
             }
             if ChatDemo.floating {
                 workers = ChatDemo.floatWorkers + workers
@@ -602,6 +627,18 @@ struct ChatScreen: View {
             error = nil
         } catch {
             self.error = error.localizedDescription
+        }
+    }
+
+    private func answerAction(_ id: String, _ allow: Bool) async {
+        answering = true
+        defer { answering = false }
+        do {
+            try await api.answerRequest(id, allow: allow)
+            await load()
+        } catch {
+            self.error = error.localizedDescription
+            await load()
         }
     }
 

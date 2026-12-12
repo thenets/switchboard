@@ -33,3 +33,63 @@ enum StopRequests {
         return s.dir.isEmpty ? reason : "\(reason)\n\nFolder: `\(s.folder)`"
     }
 }
+
+/// The main session's other requests (docs/contract.md, "What the main
+/// session can do"): close, delete or stop a channel, cancel a task,
+/// remove a schedule. Each is its own confirmation, like a stop request:
+/// one card, Allow / Not now, answered with `/requests/{id}/approve|deny`.
+/// The server writes each card's question and what approving does.
+struct ActionRequest: Decodable, Identifiable, Hashable, Sendable {
+    let id: String
+    let kind: String
+    let target: String
+    let label: String
+    let title: String
+    let detail: String?
+    let why: String?
+    let asked: String?
+}
+
+enum ActionRequests {
+    /// GET /requests lists stop requests too ("session.stop"); their cards
+    /// come from the sessions (StopRequests), so they are left out here.
+    static let stopKind = "session.stop"
+
+    /// The requests to show as cards, oldest first: the order main asked in.
+    static func pending(_ all: [ActionRequest]) -> [ActionRequest] {
+        all.filter { $0.kind != stopKind }
+            .enumerated()
+            .sorted { a, b in
+                let x = ServerTime.parse(a.element.asked), y = ServerTime.parse(b.element.asked)
+                if let x, let y, x != y { return x < y }
+                return a.offset < b.offset
+            }
+            .map(\.element)
+    }
+
+    /// "Close #docs?"; the server's question, or one made from the label.
+    static func title(_ r: ActionRequest) -> String {
+        r.title.isEmpty ? "\(r.label)?" : r.title
+    }
+
+    /// The card under the title: main's reason, then what approving does.
+    static func card(_ r: ActionRequest) -> String {
+        let why = r.why?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let reason = why.isEmpty ? "The main session asks for this." : why
+        let detail = r.detail?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        return detail.isEmpty ? reason : "\(reason)\n\n\(detail)"
+    }
+}
+
+extension API {
+    /// What waits for Luiz's yes (GET /requests). A server without the
+    /// route answers an error; callers treat that as none.
+    func actionRequests() async throws -> [ActionRequest] {
+        try await call("GET", "/requests")
+    }
+
+    /// Allow or Not now on one request.
+    func answerRequest(_ id: String, allow: Bool) async throws {
+        let _: ActionRequest = try await call("POST", "/requests/\(id)/\(allow ? "approve" : "deny")")
+    }
+}
