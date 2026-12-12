@@ -12,8 +12,13 @@ struct SessionsView: View {
     @State private var unauthorized = false
     @State private var confirmUnpair = false
     @State private var showEnded = false
-    // SB_OPEN=<session id> in the launch environment opens that session.
-    @State private var path: [String] = ProcessInfo.processInfo.environment["SB_OPEN"].map { [$0] } ?? []
+    // SB_OPEN=<session id> in the launch environment opens that session;
+    // a path such as `main-id,worker-id:terminal` opens screens in turn.
+    @State private var path: [Route] = (ProcessInfo.processInfo.environment["SB_OPEN"] ?? "")
+        .split(separator: ",").map { item in
+            let parts = item.split(separator: ":")
+            return Route(id: String(parts[0]), terminal: parts.dropFirst().first == "terminal")
+        }
 
     var body: some View {
         NavigationStack(path: $path) {
@@ -30,12 +35,12 @@ struct SessionsView: View {
                 }
                 if let main = mainSession {
                     Section("Main session") {
-                        NavigationLink(value: main.id) { SessionRow(session: main) }
+                        NavigationLink(value: Route(id: main.id)) { SessionRow(session: main) }
                     }
                 }
                 Section {
                     ForEach(live) { s in
-                        NavigationLink(value: s.id) { SessionRow(session: s) }
+                        NavigationLink(value: Route(id: s.id)) { SessionRow(session: s) }
                     }
                 } header: {
                     if !live.isEmpty { Text("Workers") }
@@ -47,7 +52,7 @@ struct SessionsView: View {
                 if !ended.isEmpty {
                     Section(isExpanded: $showEnded) {
                         ForEach(ended) { s in
-                            NavigationLink(value: s.id) { SessionRow(session: s) }
+                            NavigationLink(value: Route(id: s.id)) { SessionRow(session: s) }
                         }
                     } header: {
                         Text("Ended (\(ended.count))")
@@ -56,8 +61,12 @@ struct SessionsView: View {
             }
             .listStyle(.sidebar)
             .navigationTitle("Switchboard")
-            .navigationDestination(for: String.self) { id in
-                SessionView(api: api, sessionID: id)
+            .navigationDestination(for: Route.self) { r in
+                if r.terminal {
+                    TerminalView(api: api, sessionID: r.id)
+                } else {
+                    SessionView(api: api, sessionID: r.id)
+                }
             }
             .toolbar {
                 Menu {

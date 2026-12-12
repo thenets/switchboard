@@ -9,6 +9,9 @@ struct SessionView: View {
     /// Worker starts waiting for Luiz. Shown on the main session's screen
     /// too: that is where he is when the main session asks for one.
     @State private var pendingStarts: [AgentSession] = []
+    /// Live workers, floating over the main session's screen.
+    @State private var workers: [AgentSession] = []
+    @FocusState private var typing: Bool
     @State private var tasks: [AgentTask] = []
     @State private var draft = ""
     @State private var error: String?
@@ -39,6 +42,12 @@ struct SessionView: View {
                     .padding()
                 }
                 .onChange(of: tasks) { proxy.scrollTo("bottom") }
+            }
+            .overlay {
+                // Out of the way while he types or talks.
+                if session?.agent == "main" && !typing && voice.state == .idle {
+                    FloatingSessions(api: api, workers: workers)
+                }
             }
 
             if let session, session.status == "waiting" {
@@ -112,6 +121,7 @@ struct SessionView: View {
                     .background(.red.opacity(0.12), in: RoundedRectangle(cornerRadius: 18))
             } else {
                 TextField("Ask the agent…", text: $draft, axis: .vertical)
+                    .focused($typing)
                     .lineLimit(1...5)
                     .padding(10)
                     .background(.quaternary, in: RoundedRectangle(cornerRadius: 18))
@@ -149,6 +159,8 @@ struct SessionView: View {
             let all = try await s
             session = all.first { $0.id == sessionID }
             pendingStarts = all.filter { $0.id != sessionID && $0.status == "waiting" && $0.prompt == "start" }
+            // Pending starts have no terminal yet; they have their cards below.
+            workers = all.filter { $0.isLive && $0.agent != "main" && !($0.status == "waiting" && $0.prompt == "start") }
             tasks = try await t
             error = nil
             readNewReplies()

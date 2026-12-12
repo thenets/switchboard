@@ -57,6 +57,12 @@ struct API: Sendable {
         return (list ?? []).reversed()
     }
 
+    /// What the session's terminal shows now (plain text, 200×50).
+    func screen(session: String) async throws -> String {
+        let r: [String: String] = try await call("GET", "/sessions/\(session)/screen")
+        return r["screen"] ?? ""
+    }
+
     func send(session: String, text: String) async throws {
         _ = try await sendTask(session: session, text: text)
     }
