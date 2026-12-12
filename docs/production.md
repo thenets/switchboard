@@ -11,6 +11,10 @@ Pending:
      stop. Built (below).
    - State durability and schema. Built ("Step 1: State durability and
      schema", below).
+   - 2a. Running as a service (`switchboard install`, `uninstall`),
+     `switchboard doctor`, and the server log outside the state folder,
+     rotated, with `switchboard logs`. Built ("Step 2: service, install,
+     logs", below).
    - 2b. `switchboard backup` and `switchboard restore`, and the
      pre-update snapshot for the updater. Built ("Step 2: backup and
      restore", below).
@@ -249,6 +253,262 @@ snapshot and better.
 
 The server makes the state directory mode 0700 at start when it is looser,
 and says so on stderr. State files are written 0600.
+
+## Step 2: service, install, logs
+
+Before this the server was started by hand, `nohup ./bin/switchboard
+serve --lan >> ~/.local/state/switchboard/serve.log`: nothing restarted
+it after a crash or a reboot, and its log grew forever inside the state
+folder. Now a service manager runs it, and it keeps its own log.
+
+### The service
+
+`switchboard install` renders a service file from the templates in
+`internal/service/templates/`, writes it and loads it.
+
+| | macOS | Linux |
+|---|---|---|
+| Kind | LaunchAgent (per user, in the GUI session) | systemd user unit |
+| File | `~/Library/LaunchAgents/org.thenets.switchboard.plist` | `~/.config/systemd/user/switchboard.service` |
+| Loaded with | `launchctl bootstrap gui/<uid> <plist>` | `systemctl --user daemon-reload`, `systemctl --user enable --now switchboard.service` |
+| Restart | `KeepAlive` true, `RunAtLoad` true, `ThrottleInterval` 10 s (the crash backoff) | `Restart=always`, `RestartSec=10`, `WantedBy=default.target` |
+| Sessions survive a stop | `AbandonProcessGroup` true: tmux and the docker CLI are not killed with the job | `KillMode=process`: only serve gets the signal |
+| Stop | SIGTERM, SIGKILL after `ExitTimeOut` 30 s (serve stops within 15 s) | SIGTERM, `TimeoutStopSec=30` |
+| PATH | `/opt/homebrew/bin:/opt/homebrew/sbin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin` (tmux, docker, colima) | Linuxbrew, then the system's |
+| stdout, stderr | `~/Library/Logs/Switchboard/crash.log` | the journal (`journalctl --user -u switchboard`) |
+| Starts | at login, not at boot | at login; at boot only with lingering on |
+
+`XDG_CONFIG_HOME`, `XDG_STATE_HOME` and `XDG_DATA_HOME` are copied into
+the service's environment when they are set in the shell that runs
+install, so the service finds the same state.
+
+**The binary.** By default install copies the binary (this one, or
+`--binary PATH`) to `~/.local/share/switchboard/versions/<version>/bin/switchboard`,
+with the sb-node builds that ship beside it
+(`share/switchboard/sb-node`, which `make build` makes) under
+`versions/<version>/share/switchboard/sb-node`, and points the symlink
+`~/.local/share/switchboard/current` at `versions/<version>`. The
+service file names `~/.local/share/switchboard/current/bin/switchboard`,
+so step 3's updater swaps the symlink and restarts the job, and never
+rewrites the service file. The copy is written to a new file and renamed,
+so a running copy of the same version is not disturbed. `--no-copy` runs
+`--binary` where it is instead. serve resolves its own path through the
+symlink, so host agents' `switchboard speak` names the version folder:
+keep an old version's folder while sessions started under it live.
+
+**A server started by hand.** Install checks the loopback port (7317,
+or the first `--addr`) before it changes anything:
+
+- the service is already loaded (a reinstall or an upgrade): it is
+  stopped with `launchctl bootout` / `systemctl --user stop` after the
+  new files are written, install waits up to 30 s for the port, and
+  loads the new one;
+- something else holds the port: install refuses and names it (pid and
+  command, from `lsof` and `ps`) with the command to stop it, `kill
+  -TERM <pid>`. With `--takeover` it sends that SIGTERM itself (only to a
+  process whose command line says switchboard), waits for the port and
+  loads the service. The stop is serve's graceful one: sessions keep
+  running, and the service's serve reattaches them.
+
+`switchboard uninstall` (or `install --uninstall`) stops and unloads the
+service and removes its file. It never touches the state folder, the logs,
+the installed versions or the sessions; it prints the `rm -rf` for the
+versions folder, and does not run it.
+
+Both take `--dry-run`: the checks run (they only look), and the steps are
+printed instead of done:
+
+```
+$ switchboard install --lan --dry-run
+switchboard would:
+  1. copy /Users/luiz/projects/switchboard/bin/switchboard to /Users/luiz/.local/share/switchboard/versions/<version>/bin/switchboard
+  2. copy the sb-node builds /Users/luiz/projects/switchboard/share/switchboard/sb-node to /Users/luiz/.local/share/switchboard/versions/<version>/share/switchboard/sb-node
+  3. point /Users/luiz/.local/share/switchboard/current at versions/<version>
+  4. make the log folder /Users/luiz/Library/Logs/Switchboard
+  5. write /Users/luiz/Library/LaunchAgents/org.thenets.switchboard.plist
+  6. stop the server started by hand, pid <pid> (./bin/switchboard serve --lan), with SIGTERM (graceful; sessions keep running)
+  7. wait up to 30s for 127.0.0.1:7317 to be free
+  8. load it: launchctl bootstrap gui/501 /Users/luiz/Library/LaunchAgents/org.thenets.switchboard.plist
+```
+
+(Steps 6 and 7 are `--takeover`'s; without it, a server started by hand
+makes install stop before doing anything, with the command to run. A dry
+run shows both: the refusal, then the plan as `--takeover` would run it.)
+
+**Colima.** On the Mac, Docker runs in Colima's VM, which is not up yet
+when the LaunchAgent starts at login. serve does not wait to start: it
+tries the sandbox (the Docker networks and the VM's firewall) at once,
+and, if Docker does not answer, again in the background after 5 s,
+doubling to once a minute, until it works. Meanwhile it serves, `/health`'s
+`docker` check fails with the reason, and container sessions refuse to
+start with it (they try the sandbox again themselves). Colima itself
+starts at login only through its own LaunchAgent: `brew services start
+colima` (doctor checks it). Neither starts at boot: a LaunchAgent runs in
+the user's login session, so after a reboot nothing runs until Luiz logs
+in.
+
+**Linux: lingering.** A user unit stops at logout and starts at login.
+To keep it running and start it at boot, lingering must be on. Install
+and doctor print the command (docs/machines.md §8.1) and never run it:
+
+```
+sudo loginctl enable-linger luiz
+```
+
+### The log
+
+serve writes its own log, outside the state folder:
+
+- macOS: `~/Library/Logs/Switchboard/server.log` (Console.app lists it);
+- Linux: `$XDG_STATE_HOME/switchboard/log/server.log`
+  (`~/.local/state/switchboard/log/server.log`). This one is a folder
+  inside the state folder; backups take named files only, so it is never
+  in one.
+- `serve --log FILE` for another file, `--log -` for stderr (the tests
+  use it).
+
+It rotates by size: 10 MiB, then `server.log.1` … `server.log.5`, the
+oldest dropped (60 MiB at most). Files are 0600, the folder 0700. A
+manual `serve` prints one line on the terminal, where the log is.
+
+Lines are log/slog's text format, one record per line:
+
+```
+time=2026-12-12T10:48:04.380-03:00 level=INFO msg=listening url=https://127.0.0.1:7317
+time=2026-12-12T10:48:04.391-03:00 level=WARN msg="sandbox not ready; waiting for Docker (container sessions can't start until then)" err="..."
+```
+
+serve's own lines (start, listening, ready, the sandbox, the stop, the
+machines manager) are slog records with fields. The rest of the server
+still writes lines its older way, and they reach the same file as
+`level=INFO msg="..."` records (WARN when the line says warning or
+recovered): the `log.Printf` lines (titles, voice cleanup, goodbyes, the
+state recovery, machine deliveries) through slog's default logger, and the
+`fmt.Fprintf(os.Stderr, …)` lines (registry migrations and saves, the
+state folder's mode, structured items) through a pipe that serve puts in
+place of `os.Stderr`. Converting those to fields is left for later.
+
+What bypasses `os.Stderr` (a Go panic, a fatal runtime error, written to
+fd 2) goes to the service's stdout and stderr: `crash.log` on macOS, the
+journal on Linux. It is small, and is where to look when the service
+keeps restarting.
+
+`switchboard logs` prints the last 50 lines; `-n N` another count, `-f`
+follows (through rotations) until Ctrl-C, `--log FILE` another file.
+
+### switchboard doctor
+
+Checks what the server needs, and prints each problem with its
+consequence and, on a line of its own, the command that fixes it
+(docs/machines.md §8.1: ready to copy, never run). It only looks: it
+never reads the API key (only whether the file exists, its size and
+mode), never opens the TLS key, and asks `/health` on loopback without a
+token. Exit 1 when a must-have is missing.
+
+| Check | Must-have | Problem when |
+|---|---|---|
+| `tmux`, `git`, `docker` (the CLI), `colima` (macOS) | yes | not in PATH, or does not run |
+| `docker-daemon` | no | `docker version` gets no server (fix: `colima start`) |
+| `colima-login` (macOS) | no | Colima has no LaunchAgent (fix: `brew services start colima`) |
+| `images` | no | a container agent's image is not built (fix: `make -C <repo> agent-images`) |
+| `api-key` | no | `~/.config/switchboard/anthropic-api-key` missing, empty, or readable by others |
+| `tls-key` | yes, when it exists | `tls-key.pem` readable by others |
+| `state-dir` | yes, when it exists | not a folder (looser than 0700 is a warning: serve tightens it) |
+| `disk` | yes | under 256 MiB free on the state folder's volume (under 2 GiB: a warning) |
+| `service` | no | not installed (fix: `switchboard install --lan --dry-run`), not loaded, or not running (fix: `launchctl kickstart -k gui/<uid>/org.thenets.switchboard`) |
+| `linger` (Linux) | no | lingering off |
+| `health` | yes, when something answers | `/health` not ok, or the port is taken by something that is not a working server; a version other than this binary's is a warning |
+| `listen` | no | the port is held by a server the service did not start (fix: `switchboard install --lan --takeover`); otherwise it lists the addresses `--lan` would add |
+| `version`, `logs` | | shown: this binary's version, the log's path and size |
+
+### Code
+
+- `internal/service`: the templates (embedded), `RenderLaunchd`,
+  `RenderSystemd`, `PlanInstall`, `PlanUninstall`. A plan is a list of
+  steps, printed (`--dry-run`) or executed; every command goes through a
+  `Runner` and every probe through `System`, so tests run none.
+- `internal/logx`: the log's path, the rotating file, the slog handler,
+  the stderr line bridge, `Tail` and `Follow`.
+- `internal/doctor`: the checks, over an `Env` of functions.
+- `cmd/switchboard/service.go`: the commands, serve's log set-up and the
+  wait for Docker.
+
+### Tests
+
+- `internal/service`: both service files against golden files
+  (`testdata/*.golden`; `go test ./internal/service -update` rewrites
+  them), with XML and systemd escaping, and `plutil -lint` on the plist on
+  macOS; the `--dry-run` output for macOS and Linux against golden files,
+  and that a dry run runs no load/unload command and writes nothing;
+  install on macOS into a temporary home (the copy, the sb-node builds,
+  the `current` symlink, the plist, the log folder 0700,
+  `launchctl bootstrap gui/501 …`), an upgrade over a loaded service
+  (bootout, then bootstrap), `--no-copy`, a busy port (refused with `kill
+  -TERM <pid>`; with `--takeover` SIGTERM after the files are written and
+  before the load), a stranger on the port (never signalled), a port that
+  never frees (30 s, no load), Linux (unit, `systemctl --user enable
+  --now`, the linger command shown and not run), uninstall on both (the
+  state, the logs kept; `rm -rf` shown, not run), and a version string
+  that would escape `versions/`. Every command goes to a fake runner:
+  nothing is loaded on the machine running the tests.
+- `internal/doctor`: a healthy Mac (no problems), missing tmux (a
+  must-have, exit 1, the fix on its own line), Linux fixes and lingering,
+  a server started by hand (install `--takeover` suggested), a stranger on
+  the port, the service loaded but stopped, unhealthy and stale-version
+  servers, Docker down and Colima not at login, missing images, the API
+  key missing or readable by others (never opened), loose state folder and
+  TLS key modes, low disk. All on fakes.
+- `internal/logx`: the paths per OS, rotation (which lines end up in which
+  file, sizes, 0600/0700, a write that does not fit an existing file),
+  concurrent writers (no torn lines), the text format and the dropped
+  prefix, the stderr line bridge, `Tail` on large, empty and unterminated
+  files, `Follow` across rotations.
+- `cmd/switchboard/service_test.go`: serve's slog, `log.Printf` and
+  `fmt.Fprintln(os.Stderr)` lines all reach the file, and stderr is given
+  back; the default path under a temporary `$HOME`; the wait for Docker
+  (ready on the third try; a stop ends it); the stamped binary's `serve`
+  writes its default log under a temporary home and `switchboard logs -n
+  1` reads it back.
+- The scratch servers of `cmd/switchboard/lifecycle_test.go` and the
+  machines itest run with `--log -`, so their output stays in the test.
+
+### Known gaps
+
+- `--lan` reads the machine's private addresses once, at start. If the
+  service starts at login before Wi-Fi or Tailscale has an address, it
+  listens on loopback (and whatever was up) until it is restarted:
+  `launchctl kickstart -k gui/$(id -u)/org.thenets.switchboard`. doctor's
+  `listen` line shows what `--lan` would listen on now; `switchboard
+  health`'s `listeners` line shows what it does.
+- The older `fmt.Fprintf(os.Stderr, …)` lines in internal/server are
+  bridged into the log as plain messages, not yet slog records with
+  fields.
+
+### Rollout on this Mac
+
+Nothing was installed by the build. In order:
+
+1. `make build`.
+2. `bin/switchboard doctor`: fix what it says is missing (it says which
+   commands).
+3. `bin/switchboard install --lan --dry-run`: read the plan. With the
+   server running by hand it first names it (pid and command) and the
+   `kill -TERM` that would stop it, then shows the plan as `--takeover`
+   would run it.
+4. `bin/switchboard install --lan --takeover`: copies the binary and the
+   sb-node builds under `~/.local/share/switchboard`, writes the
+   LaunchAgent, stops the hand-started server with SIGTERM (graceful;
+   sessions keep running), and loads the service, which reattaches them.
+5. `bin/switchboard health`, `bin/switchboard doctor`, `bin/switchboard
+   logs`.
+6. If Colima has no LaunchAgent yet: `brew services start colima`.
+7. The old log, `~/.local/state/switchboard/serve.log`, is no longer
+   written: read it or delete it.
+
+After the next `make build`, `bin/switchboard install --lan` again
+installs the new version (it stops and reloads the service itself). To go
+back to running by hand: `bin/switchboard uninstall`, then start it as
+before.
 
 ## Step 2: backup and restore
 

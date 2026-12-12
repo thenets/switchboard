@@ -172,6 +172,21 @@ Source: `inbox/ScreenRecording_12-12-2026 04-30-56_1.MP4`. It is being mapped in
 | P15 | Graceful stop on SIGTERM/SIGINT: `server.restarting` to SSE clients and their streams closed, listeners stopped, in-flight requests and the watcher pass (a paste and its Enter) finished, final registry save, exit 0, within 15 s; sessions never touched | Done | `Server.Shutdown`, `Run` waits for its pump and launches; `TestGracefulShutdown` (paste held mid-shutdown), `TestBeginShutdownTwiceAndLateClient`, `TestServeStopsGracefully` (real tmux: the terminal outlives SIGTERM and is reattached) |
 | P16 | The app treats `server.restarting` as "reconnecting soon" | Done (no app change) | `CallLine.events()` reconnects 1 s after a stream ends (doubling to 10 s) and resyncs; the session stream reconnects after 2 s; contract.md "Events" |
 
+## Production: service, install, logs (`docs/production.md` step 2)
+| # | Item | Status | Evidence / gap |
+|---|---|---|---|
+| SV1 | LaunchAgent from a template: KeepAlive, RunAtLoad, ThrottleInterval (crash backoff), AbandonProcessGroup (tmux and docker survive), serve's flags, Homebrew PATH, stdout/stderr to a crash log | Done | `internal/service/templates/launchd.plist.tmpl`; `TestRenderLaunchdGolden` (golden file, `plutil -lint`) |
+| SV2 | systemd user unit: Restart=always, KillMode=process, WantedBy=default.target; the `loginctl enable-linger` command shown, never run | Done | `templates/systemd.service.tmpl`; `TestRenderSystemdGolden`, `TestInstallLinux` |
+| SV3 | `switchboard install [--lan] [--addr] [--binary] [--no-copy] [--log] [--dry-run] [--takeover]`: copies the binary and sb-node to `~/.local/share/switchboard/versions/<v>`, points `current` at it, writes and loads the service | Done | `service.PlanInstall`, `cmd/switchboard/service.go`; `TestInstallDarwin` (fake launchctl), `TestInstallDryRunGolden`, `TestInstallNoCopy` |
+| SV4 | A server started by hand: port busy refused with `kill -TERM <pid>`, or stopped with SIGTERM under `--takeover` (switchboard only), wait for the port, then load | Done | `TestInstallBusyPort`, `TestInstallTakeoverRefusesOthers`, `TestInstallWaitTimesOut` |
+| SV5 | `switchboard uninstall` (or `install --uninstall`): unload and remove, state, logs, versions and sessions kept | Done | `service.PlanUninstall`; `TestUninstall`, `TestUninstallNothingInstalled` |
+| SV6 | serve waits for Docker (Colima) with a backoff instead of failing; /health reports it; Colima at login documented and checked | Done | `prepareSandbox` (5 s doubling to 1 min); `TestPrepareSandboxWaitsForDocker`; doctor `colima-login` |
+| SV7 | `switchboard doctor`: tmux, git, docker, colima, images, API key (exists/size/mode only), TLS key, state dir mode, service, health, version, disk, listen addresses; fixes as commands to copy; exit 1 on a missing must-have | Done | `internal/doctor`; 10 tests on fakes (missing tmux, busy port, stranger on the port, Docker down, …) |
+| SV8 | Server log outside the state dir (`~/Library/Logs/Switchboard/server.log`; Linux `$XDG_STATE_HOME/switchboard/log/`), `--log FILE`, `-` for stderr, rotated 10 MB × 5 | Done | `internal/logx`; `TestRotatingRotatesAndKeeps`, `TestServeDefaultLogAndLogsCommand` |
+| SV9 | log/slog text handler; every existing log line routed into it | Partial | serve's own lines and the machines manager are slog records; `log.Printf` lines go through slog's default; the `fmt.Fprintf(os.Stderr)` lines in internal/server (registry, state, structured) are bridged line by line and not yet converted to fields. `TestServeLogFile` |
+| SV10 | `switchboard logs [-f] [-n N]` | Done | `logx.Tail`, `logx.Follow` (through rotations); `TestTail`, `TestFollowAcrossRotation` |
+| SV11 | The service installed on this Mac | Missing | Luiz rolls it out: production.md "Rollout on this Mac" |
+
 ## Production: backup and restore (`docs/production.md` step 2)
 
 | # | Item | Status | Evidence / gap |
