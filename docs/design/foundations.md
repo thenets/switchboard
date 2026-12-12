@@ -144,6 +144,7 @@ token is translucent over the backdrop named in the table.
 | `online` | `#008700` | the host-online dot on the session/host Details sheet (video 2) |
 | `codeString` | `#90E15B` | string literals in `codeBlock` (video 2) |
 | `codeKeyword` | `#F0A057` | keywords in `codeBlock` (video 2) |
+| `staleOpacity` | opacity 0.5 | **decided** (sessions.md §6d): a lost machine's row and its sessions' rows, drawn at half opacity while it reconnects. Not red: stale is waiting, not failed |
 
 **The user bubble is tinted per channel.** Same hue as the channel colour,
 saturation × ≈1.25 (capped at 1), HSB brightness ≈0.28. `accent` (#D46A4D,

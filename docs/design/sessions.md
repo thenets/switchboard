@@ -922,6 +922,193 @@ machine, docs/machines.md §7), machines from `GET /machines`.
 As §6b: `motion.sheet` (system sheet), medium → large on focus or when the picker is
 pushed (`motion.morph`), the system push for the picker, captions change at once.
 
+## 6d. Machines (decided, not in the video)
+
+**Decided by the machines agent (phase 2 of docs/machines.md), approved by Luiz as a
+build. Not measured: every value is a token or a sibling's value.** The reference has no
+remote machines. These screens are the iPhone face of docs/machines.md §2 and §6–§8,
+and they use the same API as `switchboard machines` (§2.4), so the steps, sentences and
+commands are the CLI's. Code: `ios/Sources/Machines.swift` (model, rules, sample),
+`ios/Sources/MachinesScreen.swift` (list, detail, edit, remove),
+`ios/Sources/MachineAdd.swift` (the add flow).
+
+### Purpose
+See and manage the machines the server runs sessions on: their state, agents, folders
+and warnings; add one; fix what needs him; edit or remove one.
+
+### Where it lives: a row on the access page
+- The access page (§4) gets one more row in its first card, after "Coding agents":
+  **Machines**, glyph `desktopcomputer`, detail "This server only" when there are
+  none, else the names and what needs a look ("lab, w2 · w2: connection lost",
+  "lab · 2 warnings"), chevron `chevron.right` (`iconSecondary`) and the dashed "+"
+  (Add a machine), the Folders row's pattern. Decided: the access page already lists
+  what Switchboard reaches; machines are exactly that.
+- A server without the machines feature (404, or "this server has no remote machines
+  set up") still shows the row, with that sentence as its detail; tapping it opens the
+  page with the same sentence and no "+".
+- **The Machines page zooms from its row** (`motion.zoom`, the system zoom transition,
+  the row as source), as the access page zooms from the logo: it is the row's content
+  grown to full screen (motion.md §5.2, "grows from what you tapped"). ‹ shrinks it back.
+
+### Anatomy
+
+```
+ Machines page (full screen, `bg`)              Machine page (pushed)
+ ┌────────────────────────────────────────┐     ┌────────────────────────────────────────┐
+ │ (‹)          Machines              (+) │     │ (‹)            lab                      │ system nav bar
+ │ ┌────────────────────────────────────┐ │     │ ┌────────────────────────────────────┐ │
+ │ │ [▣]• lab                         › │ │     │ │ ● Online · heard just now          │ │ state card
+ │ │      Online · opencode · 2 warn…   │ │     │ │   luiz@192.168.50.20:22            │ │
+ │ │      ───────────────────────────── │ │     │ │   Linux arm64 · sb-node 0.9.3      │ │
+ │ │ [▣]  w2                          › │ │     │ └────────────────────────────────────┘ │
+ │ │      Connection lost · last heard… │ │     │   Needs you                            │ W8 / key refused /
+ │ └────────────────────────────────────┘ │     │ ┌────────────────────────────────────┐ │ not trusted / §8.1
+ │   Machines run sessions for this       │     │ │ If you don't run this command, …   │ │
+ │   server over SSH.  (footnote)         │     │ │ ┌──────────────────────────(Copy)┐ │ │ `codeBlock`
+ └────────────────────────────────────────┘     │ │ │ sudo loginctl enable-linger luiz│ │ │
+                                                │ │ └────────────────────────────────┘ │ │
+                                                │ │ (Check again)                       │ │
+                                                │ └────────────────────────────────────┘ │
+                                                │   Warnings                             │
+                                                │ ┌────────────────────────────────────┐ │
+                                                │ │ Agents here can push with …(Got it)│ │
+                                                │ └────────────────────────────────────┘ │
+                                                │   Agents · Folders · Connection        │
+                                                │   (Check again)  (Remove machine)      │
+                                                └────────────────────────────────────────┘
+```
+
+### Layout (tokens)
+
+| Part | Value |
+|---|---|
+| Page | `bg`, full screen. Header: ‹ and + are `sizeSheetButton` glass circles (`chromeGlass`), title "Machines" `headline` `textOnSheetTitle`, centred, as the Sessions cover's header. |
+| Cards | `cardGrouped`, `radiusGroup`, `marginScreen` from the edges (the access page's cards). Section labels `sectionLabel` `textSecondary`, `groupPadH` inside the card edge, 28 above, 12 below. |
+| Machine row | min 72 pt (the access row). A 40 pt tile (`radiusTile` + 1, fill `bg`) with the OS glyph (`apple.logo` for macOS, `server.rack` for Linux, `pc` for Windows, `desktopcomputer` before the first probe) in `iconPrimary`; the name `body` `textPrimary`; the detail `subhead` `textSecondary`, up to 2 lines; `chevron.right` `iconSecondary`. Separator `separator`, inset to the text. |
+| State dot | On the tile's top-right corner, as the Sessions unread dot: `sizeBadge`, ringed in the card colour. **Online: `online` green. Needs him** (not trusted, key refused, host key changed, an unacknowledged warning): **`accentDot`**: orange means "needs you" (principle 3). Connecting, reconnecting, unsupported, error: no dot. |
+| Stale look | A lost machine (reconnecting) and its sessions are drawn at `staleOpacity` (0.5, new token, foundations §3.1) with "Connection lost · last heard 4 min ago". Nothing turns red: it is waiting, not failed (machines.md §0). |
+| Detail sections | State, Needs you, Warnings, Agents, Folders, Connection, then two buttons. Rows 54 pt, text `body`, values `subhead` `textSecondary`. |
+| Code block | `codeBlock` fill with a 1 px `codeBlockRim`, `radiusCard`, inset 16 × 12, `monoCode` `textPrimary`, selectable; Copy is a small outline pill (`chip` fill, `chipStroke`, `footnoteEmphasis`) at its top-right. Copied: the label reads "Copied" for 1.5 s. |
+| Pills | "Got it", "Check again", "Trust", "Trust the new key": the access page's outline pill (`cardGrouped` fill, `chipStroke`, `bodyStrong` `textPrimary`, 30.3 tall). Remove machine: a full-width row, text `destructive`. |
+| Docs links | `link` colour, `subhead`, with `arrow.up.right` 11 pt; open in the browser. No install commands anywhere (machines.md §4). |
+
+### States (what each row and page says)
+
+| Server state | Row detail | Detail page |
+|---|---|---|
+| online | "Online · opencode, claude · 2 warnings" (warnings only when unacknowledged; "No agents" when none found) | green dot, "heard just now" |
+| connecting | "Connecting…" | spinner in the state card |
+| not trusted | "Check its fingerprint and trust it" | Needs you: W7's sentence, the fingerprint in a code block, **Trust** |
+| reconnecting | "Connection lost · last heard 4 min ago" (dimmed) | "lab: connection lost", the reason in `footnote`, "Sessions keep running there; they come back when it does." |
+| key refused | "Key refused: add the key again" | Needs you: the reason, the public key line (code block, Copy, Share), "Add this line to `~/.ssh/authorized_keys` for luiz on 192.168.50.20", **Check again** |
+| host key changed | "Host key changed: connection stopped" | **A stop**: W8's sentence, "Trusted" and "Now" fingerprints in two code blocks, **Trust the new key** (asks once more in an alert, it is the one dangerous button) |
+| unsupported | "Windows isn't supported yet" | the reason |
+| error | the reason, first line | the reason, **Check again** |
+
+### Warnings (§8)
+- One sentence each, in a card, with **Got it** (`POST /machines/{name}/ack`). A
+  warning he has acknowledged stays listed under the card, dimmed, without the pill,
+  so he can still read it. "Can't tell" items show their sentence ("Whether this
+  machine also accepts passwords over SSH: can't tell.") and a Got it too.
+- **§8.1 fixes** (a warning with a `fix`) go to **Needs you**, not Warnings: the
+  sentence (the consequence), the exact command in a code block with Copy, and
+  **Check again** (`POST /machines/{name}/check`). Switchboard never runs it. Got it
+  hides it from the row's count but the command stays on the page until Check again
+  finds it fixed.
+- The row's count is the server's `unacked`.
+- **W8 is the only stop.** Nothing else on the page can be used to reconnect until the
+  new key is trusted or the machine is removed.
+
+### The add flow: a sheet, the CLI's steps
+A floating sheet (`motion.sheet`, large detent) in the New channel sheet's chrome
+(§6b): Cancel / title / Next. Each step is pushed in the sheet's own
+`NavigationStack` (system push), so ‹ goes back. Steps and titles:
+
+1. **New machine.** "From your server's SSH config" (only when
+   `GET /machines/suggestions` lists any): one row per host, "lab — luiz@192.168.50.20",
+   tapping fills the form. Then a card: Name (lowercase as typed, the server's rule
+   `[a-z0-9-]{1,32}`, not `this`, `local` or `suggestions`), Host, Port (22), User. A
+   second card: **Key**, a menu: "Default key" (the server user's own) or "Custom key";
+   custom shows a path field ("~/.ssh/lab_ed25519"). The API doesn't list the server's
+   key files yet, so the path is typed (a need, docs/machines.md §3). **Next** sends
+   `POST /machines` (the server fetches the host key: up to 20 s, a spinner in the
+   pill).
+2. **Authorize the key.** The public key line in a code block, Copy and Share
+   (`ShareLink`), then "Add this line to `~/.ssh/authorized_keys` for luiz on
+   192.168.50.20 (if it isn't there already)." (the server's `authorized_keys`
+   path). Next.
+3. **Trust the host key.** W7's sentence, the fingerprint in a code block, and
+   **Trust** in the header's right pill. If the server couldn't fetch the key, the
+   page says so with **Try again**.
+4. **Check.** `POST /machines/{name}/check` (up to 90 s): "Connecting to lab…" with a
+   spinner, then a checklist: ✓ OS and architecture; each harness ✓ found (version,
+   "logged in" / "not logged in" / nothing for can't tell) or ✗ with the server's
+   sentence and its docs link; ✓/✗ git ("git isn't installed: channels can't use a
+   repo here."). Then the warnings, each with Got it, and the §8.1 fixes. Key
+   refused: the reason, the key again, and Check again. Next stays available: a
+   machine with problems can still be saved (warn, don't block).
+5. **Folders.** One field per root ("~/work"), "+ Add a folder", a footnote with the
+   rules (strictly inside a root; not the home folder itself: W4) and, for macOS, "Use
+   folders outside Documents, Desktop and Downloads: macOS asks there, and nobody can
+   answer over SSH." **Save** sends `POST /machines/{name}` with the roots and closes
+   the sheet; the new machine is in the list.
+
+Cancel before step 1's Next sends nothing. After it, the machine is already saved on the
+server, so Cancel asks: "lab is saved on the server. Keep it to finish later, or remove
+it?" **Keep** / **Remove** (configuration only: `DELETE ?uninstall=0`).
+
+### Detail, edit
+- **Agents**: a row per harness, as in step 4. **Folders**: the roots, with Edit.
+  **Connection**: Host, Port, User, Key (path, "default" marked), Edit.
+- **Edit** pushes a form with the same fields as step 1 (no name: it is the
+  machine's key) and the roots; Save sends only what changed (`POST /machines/{name}`,
+  nil keeps a field). The server reconnects; its sessions stay up, stale for a moment.
+
+### Remove (machines.md §2.2, the four steps)
+"Remove machine" asks, in order, with system alerts (as Rename does):
+1. (Switchboard stops using it: no question, it is what Remove means.)
+2. **"Also stop all sessions on lab and uninstall Switchboard's layer there?"**
+   "Yes, stop and uninstall" / "No, leave them running" / Cancel.
+3. Only after Yes: **"Keep the session logs on lab, or delete them?"** "Keep logs" /
+   "Delete logs" (destructive) / Cancel.
+4. Then `DELETE /machines/{name}?uninstall=0|1&logs=keep|delete`; the page pops back to
+   the list, where the row leaves on `motion.list`. Its sessions stay in the history,
+   marked "machine removed".
+
+**Offline:** when the machine isn't online, or the server answers that it can't reach
+it, step 2 is replaced by "Can't reach lab, so nothing there can be stopped or removed
+now. Remove only its configuration from this server?" **Remove configuration** /
+Cancel.
+
+### Elsewhere
+- **New session and New channel sheets**: the Machine row (§6c) in both, above Folder,
+  only when `GET /machines` lists any. The folder picker then reads
+  `GET /folders?machine=` and is titled "Folder on lab"; the agent menu offers only the
+  harnesses found there; a machine probed with none shows "No agents on lab" and
+  Start/Create stays dimmed. A machine that isn't online shows its state and can't be
+  picked.
+- **Session rows** (Sessions cover §1, and anywhere a session's folder shows): the
+  folder becomes **"lab · api"** when the session is on a machine. A stale session (its
+  machine lost) is drawn at `staleOpacity` and its subtitle reads **"lab: connection
+  lost · last heard 4 min ago"**. It stays in its section: it is not failed. A session
+  whose machine was removed reads "machine removed · api".
+
+### Motion
+- Machines page: `motion.zoom` from its row; Machine page: system push.
+- Add flow: `motion.sheet`; steps: system push inside the sheet.
+- Warnings acknowledged and rows added or removed: `motion.list`. State changes
+  (dot, detail line): `motion.fade`. The page reloads every 5 s while open (states
+  change on their own), and at once after every action.
+- Copy → "Copied": `motion.fade`.
+
+### Sample data
+`SB_SAMPLE_MACHINES=1` (DEBUG): four machines in different states (lab online with
+warnings and a §8.1 fix, w2 reconnecting, mini key refused, old-box host key changed),
+two sample sessions on them in the Sessions cover, and an add flow that answers
+locally. Nothing is sent to the server. `SB_OFFLINE=1` (DEBUG) runs the app against a
+dead address instead of the paired server, for screenshots and UI tests that must not
+reach a real server.
+
 ---
 
 ## 7. Motion summary
