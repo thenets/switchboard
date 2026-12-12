@@ -34,6 +34,7 @@ enum TaskMark: Hashable, Sendable {
     case idle       // dashed ring
     case suggestion // light bulb
     case scheduled  // clock
+    case paused     // a paused schedule
     case done       // grey check
     case failed     // red ×
 }
@@ -67,23 +68,29 @@ struct TaskItem: Identifiable, Hashable, Sendable {
     var task: TabTask? = nil
     /// When it last moved (ended, else started, else queued): the sort key.
     var at: Date? = nil
+    /// A Scheduled row's schedule (its menu acts on it) and whether it is paused.
+    var scheduleID: String? = nil
+    var paused = false
+    /// The channel's worker agent ("What opencode is doing").
+    var agent: String? = nil
 
     var statusColor: Color {
         switch tone {
         case .green: TaskColors.green
         case .accent: Theme.accent
         case .red: TaskColors.red
-        case .plain: Theme.secondary
+        case .plain: Theme.textSecondary
         }
     }
 }
 
+/// The tab's colours, all foundations tokens (tasks.md §3).
 enum TaskColors {
-    static let green = Color(red: 76 / 255, green: 175 / 255, blue: 80 / 255)
-    static let red = Color(red: 229 / 255, green: 83 / 255, blue: 75 / 255)
-    static let sheet = Color(red: 31 / 255, green: 31 / 255, blue: 30 / 255)
-    static let faint = Color(red: 120 / 255, green: 118 / 255, blue: 115 / 255)
-    static let header = Color(red: 172 / 255, green: 169 / 255, blue: 164 / 255)
+    static let green = Theme.success
+    static let red = Theme.danger
+    static let sheet = Theme.sheet
+    static let faint = Theme.textTertiary
+    static let header = Theme.textSecondary
 }
 
 /// A channel task with the fields the tab needs (the server's Task).
@@ -134,6 +141,19 @@ extension API {
 
     func tabTask(_ id: String) async throws -> TabTask {
         try await call("GET", "/tasks/\(id)")
+    }
+
+    /// The Scheduled row's menu (tasks.md §9.1).
+    func pauseSchedule(_ id: String) async throws {
+        let _: TabSchedule = try await call("POST", "/schedules/\(id)/pause")
+    }
+
+    func resumeSchedule(_ id: String) async throws {
+        let _: TabSchedule = try await call("POST", "/schedules/\(id)/resume")
+    }
+
+    func deleteSchedule(_ id: String) async throws {
+        let _: [String: Bool] = try await call("DELETE", "/schedules/\(id)")
     }
 }
 
@@ -224,14 +244,25 @@ enum TaskBoard {
             when += " · next run " + nextRunText(next, now: now)
         }
         return TaskItem(id: "sched-" + s.id, section: .scheduled, title: "\(name): \(s.text)",
-                        detail: when, mark: .scheduled, channelTag: "#" + name, channelID: s.channel)
+                        detail: when, mark: .scheduled, channelTag: "#" + name, channelID: s.channel,
+                        scheduleID: s.id, paused: s.paused == true)
+    }
+
+    /// A Scheduled row paused or resumed on the phone (samples).
+    static func pausing(_ i: TaskItem, _ pause: Bool) -> TaskItem {
+        var i = i
+        i.paused = pause
+        let cadence = i.detail.components(separatedBy: " · ").first ?? i.detail
+        i.detail = pause ? cadence + " · paused" : cadence
+        return i
     }
 
     private static func with(_ i: TaskItem, mark: TaskMark, status: String?, tone: StatusTone, detail: String) -> TaskItem {
         var i = i
         i = TaskItem(id: i.id, section: i.section, title: i.title, status: status, tone: tone, detail: detail,
                      time: i.time, mark: mark, thumb: i.thumb, channelTag: i.channelTag, channelID: i.channelID,
-                     isSample: i.isSample, task: i.task, at: i.at)
+                     isSample: i.isSample, task: i.task, at: i.at, scheduleID: i.scheduleID, paused: i.paused,
+                     agent: i.agent)
         return i
     }
 
@@ -300,7 +331,7 @@ enum TaskSamples {
                  status: "Working", detail: "#dednets", time: "2h", mark: .working, isSample: true),
         TaskItem(id: "sample-health", section: .scheduled, title: "infra: health check every 6 hours",
                  detail: "Every 6 hours · next run today at 06:38", mark: .scheduled, channelTag: "#infra",
-                 isSample: true),
+                 isSample: true, scheduleID: "sample-health"),
         TaskItem(id: "sample-registry", section: .resolved, title: "Fix the forge image registry",
                  status: "Done", tone: .green, detail: "Forge came back on the new release at 6:51 AM",
                  time: "21h", mark: .done, isSample: true),
@@ -319,9 +350,12 @@ struct TasksTab: View {
 
     @State private var sections: [TaskSection: [TaskItem]] = TaskBoard.build(
         tasks: [], schedules: [], channelNames: [:], sampleOnly: TaskSamples.forced)
+    /// The first answer came (the empty state waits for it).
+    @State private var loaded = TaskSamples.forced
     @State private var newestFirst = true
-    /// "Dictate a task": the words fill the field.
+    /// "Dictate a task": the words fill the field (tasks.md §9.3).
     @State private var voice = Voice()
+    @State private var wave = WaveSamples()
     @State private var beforeDictation = ""
     /// Some of the draft came from the mic: it goes as voice.
     @State private var dictated = false
@@ -333,14 +367,25 @@ struct TasksTab: View {
     @State private var query = ""
     @State private var draft = ""
     @State private var opened: TaskItem?
+    /// The schedule whose Delete… waits for a yes.
+    @State private var deleting: TaskItem?
     @FocusState private var searchFocus: Bool
     @FocusState private var draftFocus: Bool
+    @Namespace private var zoom
+
+    private var listening: Bool { voice.state == .listening }
 
     var body: some View {
         ZStack(alignment: .bottom) {
             ScrollView {
                 VStack(alignment: .leading, spacing: 0) {
                     header
+                    if isEmpty {
+                        TasksEmptyState { draftFocus = true }
+                            .padding(.horizontal, Theme.marginScreen)
+                            .padding(.top, 20)
+                            .transition(.opacity)
+                    }
                     ForEach(TaskSection.allCases, id: \.self) { s in
                         // Nothing in it (or nothing the search finds): no header.
                         if !rows(s).isEmpty { section(s) }
@@ -352,9 +397,18 @@ struct TasksTab: View {
             .scrollDismissesKeyboard(.immediately)
             addBar
         }
-        .background(Theme.background)
+        .background(Theme.bg)
         .navigationDestination(item: $opened) { item in
             TaskPage(api: api, item: item)
+                .navigationTransition(.zoom(sourceID: item.id, in: zoom))
+        }
+        .confirmationDialog("Delete this schedule?", isPresented: Binding(
+            get: { deleting != nil }, set: { if !$0 { deleting = nil } }), titleVisibility: .visible,
+                            presenting: deleting) { item in
+            Button("Delete schedule", role: .destructive) { Task { await scheduleAction(item, .delete) } }
+            Button("Cancel", role: .cancel) {}
+        } message: { item in
+            Text(item.title)
         }
         .task {
             await poll(every: 5) { await load() }
@@ -363,6 +417,7 @@ struct TasksTab: View {
         .onDisappear { if voice.state == .listening { Task { _ = await voice.stopListening() } } }
         .onChange(of: voice.transcript) { _, said in
             if voice.state == .listening, !said.isEmpty {
+                wave.kick()
                 draft = join(beforeDictation, said)
                 dictated = true
             }
@@ -371,80 +426,99 @@ struct TasksTab: View {
         .accessibilityIdentifier("tasksTab")
     }
 
+    /// No task at all in the chosen channel (not a search that finds none).
+    private var isEmpty: Bool {
+        loaded && query.trimmingCharacters(in: .whitespaces).isEmpty
+            && TaskSection.allCases.allSatisfy { rows($0).isEmpty }
+    }
+
     // MARK: Header
 
     private var header: some View {
         VStack(alignment: .leading, spacing: 12) {
             HStack(spacing: 0) {
                 Menu {
-                    Button { withAnimation(.snappy) { filter = nil } } label: {
+                    Button { withAnimation(Motion.list.animation) { filter = nil } } label: {
                         if filter == nil { Label("All channels", systemImage: "checkmark") } else { Text("All channels") }
                     }
                     ForEach(channelChoices, id: \.id) { c in
-                        Button { withAnimation(.snappy) { filter = c.id } } label: {
-                            if filter == c.id { Label("#" + c.name, systemImage: "checkmark") } else { Text("#" + c.name) }
+                        Button { withAnimation(Motion.list.animation) { filter = c.id } } label: {
+                            if filter == c.id { Label(c.name, systemImage: "checkmark") } else { Text(c.name) }
                         }
                     }
                 } label: {
-                    HStack(spacing: 7) {
+                    HStack(spacing: 0) {
+                        if let look = filterLook {
+                            SidebarGlyph(icon: look.icon, color: Color(sidebarHex: look.color), size: 15)
+                                .padding(.trailing, 7)
+                        }
                         Text(filterName)
-                            .font(.system(size: 20, weight: .medium))
-                            .foregroundStyle(Theme.text)
-                        Image(systemName: "chevron.down")
-                            .font(.system(size: 13, weight: .semibold))
-                            .foregroundStyle(Theme.text)
+                            .typeStyle(Typography.titleMedium)
+                            .foregroundStyle(Theme.textPrimary)
+                            .lineLimit(1)
+                        TaskChevron(open: true)
+                            .foregroundStyle(Theme.textPrimary)
+                            .padding(.leading, filterLook == nil ? 8 : 11.7)
                     }
                 }
                 .accessibilityIdentifier("channelFilter")
                 Spacer()
                 Button {
-                    withAnimation(.snappy) {
+                    withAnimation(Motion.morph.animation) {
                         searching.toggle()
                         if !searching { query = "" }
                     }
                     searchFocus = searching
                 } label: {
                     Image(systemName: "magnifyingglass")
-                        .font(.system(size: 17, weight: .regular))
+                        .font(.system(size: 15, weight: .regular))
                         .frame(width: 44, height: 44)
                 }
                 .accessibilityLabel("Search tasks")
                 Menu {
-                    Button("Newest first") { withAnimation(.snappy) { newestFirst = true } }
-                    Button("Oldest first") { withAnimation(.snappy) { newestFirst = false } }
-                    Divider()
-                    Button { withAnimation(.snappy) { open = Set(TaskSection.allCases) } } label: {
-                        Label("Open all sections", systemImage: "chevron.down")
+                    // tasks.md §9.2: the order with the system ✓, then the sections.
+                    Picker("Sort", selection: Binding(
+                        get: { newestFirst },
+                        set: { v in withAnimation(Motion.list.animation) { newestFirst = v } })) {
+                        Text("Newest first").tag(true)
+                        Text("Oldest first").tag(false)
                     }
-                    Button { withAnimation(.snappy) { open = [] } } label: {
-                        Label("Close all sections", systemImage: "chevron.right")
+                    .pickerStyle(.inline)
+                    Section {
+                        Button { withAnimation(Motion.list.animation) { open = Set(TaskSection.allCases) } } label: {
+                            Label("Open all sections", systemImage: "chevron.down")
+                        }
+                        Button { withAnimation(Motion.list.animation) { open = [] } } label: {
+                            Label("Close all sections", systemImage: "chevron.right")
+                        }
                     }
                 } label: {
                     Image(systemName: "line.3.horizontal.decrease")
-                        .font(.system(size: 17, weight: .regular))
+                        .font(.system(size: 15, weight: .regular))
                         .frame(width: 44, height: 44)
                 }
                 .accessibilityLabel("Sort and show")
             }
-            .foregroundStyle(Theme.text)
-            .padding(.leading, 16).padding(.trailing, 4)
+            .foregroundStyle(Theme.iconSecondary)
+            .padding(.leading, Theme.marginScreen).padding(.trailing, 4)
             if searching {
                 HStack(spacing: 8) {
-                    Image(systemName: "magnifyingglass").foregroundStyle(Theme.secondary)
-                    TextField("Search tasks", text: $query)
+                    Image(systemName: "magnifyingglass").foregroundStyle(Theme.iconSecondary)
+                    TextField("", text: $query, prompt: Text("Search tasks").foregroundStyle(Theme.textPlaceholder))
                         .focused($searchFocus)
-                        .foregroundStyle(Theme.text)
+                        .foregroundStyle(Theme.textPrimary)
+                        .accessibilityIdentifier("Search tasks")
                     if !query.isEmpty {
                         Button { query = "" } label: { Image(systemName: "xmark.circle.fill") }
-                            .foregroundStyle(Theme.secondary)
+                            .foregroundStyle(Theme.iconTertiary)
+                            .accessibilityLabel("Clear search")
                     }
                 }
-                .font(.system(size: 17))
+                .typeStyle(Typography.bodyLarge)
                 .padding(.horizontal, 14).frame(height: 40)
-                .background(Theme.field, in: Capsule())
-                .overlay(Capsule().stroke(Color.white.opacity(0.06)))
-                .padding(.horizontal, 16)
-                .transition(.move(edge: .top).combined(with: .opacity))
+                .modifier(TaskGlass(shape: Capsule(), fill: Theme.glassField))
+                .padding(.horizontal, Theme.marginScreen)
+                .transition(.opacity)
             }
         }
         .padding(.top, 19)
@@ -452,13 +526,22 @@ struct TasksTab: View {
 
     private var filterName: String {
         guard let filter else { return "All channels" }
-        return channelChoices.first { $0.id == filter }.map { "#" + $0.name } ?? "All channels"
+        return channelChoices.first { $0.id == filter }?.name ?? "All channels"
+    }
+
+    /// The chosen channel's icon and colour (none for All channels).
+    private var filterLook: SidebarLook? {
+        guard let filter, let c = channels.first(where: { $0.id == filter }) else {
+            if filter != nil, TaskSamples.forced { return SidebarLook(icon: "check", color: "9589E7") }
+            return nil
+        }
+        return SidebarStore.look(c)
     }
 
     private var channelChoices: [(id: String, name: String)] {
         let live = channels.filter { !$0.isArchived && !$0.isPending }
-        if !live.isEmpty || !TaskSamples.forced { return live.map { ($0.id, $0.name) } }
-        return [("sample-infra", "infra"), ("sample-dednets", "dednets"), ("sample-atreonova", "atreonova")]
+        if !live.isEmpty || !TaskSamples.forced { return live.map { ($0.id, SidebarStore.title($0)) } }
+        return [("sample-infra", "infra"), ("sample-dednets", "dednets"), ("sample-switchboard", "switchboard")]
     }
 
     // MARK: Sections
@@ -479,20 +562,17 @@ struct TasksTab: View {
         let isOpen = open.contains(s)
         VStack(alignment: .leading, spacing: 0) {
             Button {
-                withAnimation(.snappy(duration: 0.32)) {
+                withAnimation(Motion.list.animation) {
                     if isOpen { open.remove(s) } else { open.insert(s) }
                 }
             } label: {
-                HStack(spacing: 8) {
+                HStack(spacing: 10) {
                     Text("\(s.title) · \(list.count)")
-                        .font(.system(size: 16.5))
-                        .foregroundStyle(TaskColors.header)
-                    Image(systemName: "chevron.down")
-                        .font(.system(size: 12, weight: .semibold))
-                        .foregroundStyle(TaskColors.header)
-                        .rotationEffect(.degrees(isOpen ? 0 : -90))
+                        .typeStyle(Typography.sectionLabel)
+                    TaskChevron(open: isOpen)
                 }
-                .padding(.horizontal, 16)
+                .foregroundStyle(Theme.textSecondary)
+                .padding(.leading, 17.3).padding(.trailing, Theme.marginScreen)
                 .frame(height: 44)
                 .contentShape(Rectangle())
             }
@@ -502,18 +582,17 @@ struct TasksTab: View {
                 let limit = (s == .suggested && !showAllSuggested) ? 3 : list.count
                 VStack(alignment: .leading, spacing: 0) {
                     ForEach(list.prefix(limit)) { item in
-                        TaskRow(item: item) { opened = item }
-                            .onTapGesture { opened = item }
-                            .transition(.opacity.combined(with: .move(edge: .top)))
+                        rowView(item)
+                            .transition(.opacity.animation(.easeOut(duration: Motion.listInsertFade)))
                     }
                     if list.count > limit {
                         Button {
-                            withAnimation(.snappy) { showAllSuggested = true }
+                            withAnimation(Motion.list.animation) { showAllSuggested = true }
                         } label: {
                             Text("Show \(list.count - limit) more")
-                                .font(.system(size: 17))
-                                .foregroundStyle(TaskColors.faint)
-                                .padding(.leading, 50)
+                                .typeStyle(Typography.body)
+                                .foregroundStyle(Theme.textTertiary)
+                                .padding(.leading, 50.7)
                                 .frame(height: 44)
                         }
                         .buttonStyle(.plain)
@@ -522,46 +601,120 @@ struct TasksTab: View {
                 }
                 .padding(.top, 2)
                 .padding(.bottom, 6)
-                .transition(.asymmetric(insertion: .opacity.combined(with: .move(edge: .top)),
-                                        removal: .opacity))
+                .transition(.opacity.animation(.easeOut(duration: Motion.listInsertFade)))
             }
         }
         .padding(.top, s == .important ? 8 : 10)
         .clipped()
     }
 
+    /// A schedule's row is its menu (tasks.md §9.1); any other row zooms
+    /// into its page.
+    @ViewBuilder
+    private func rowView(_ item: TaskItem) -> some View {
+        if item.section == .scheduled {
+            Menu {
+                scheduleMenu(item)
+            } label: {
+                TaskRow(item: item)
+            }
+            .buttonStyle(.plain)
+            .contextMenu { scheduleMenu(item) }
+            .accessibilityIdentifier("schedule-\(item.id)")
+        } else {
+            TaskRow(item: item) { opened = item }
+                .matchedTransitionSource(id: item.id, in: zoom)
+                .onTapGesture { opened = item }
+        }
+    }
+
+    @ViewBuilder
+    private func scheduleMenu(_ item: TaskItem) -> some View {
+        Section(item.detail.components(separatedBy: " · ").first ?? item.title) {
+            if item.paused {
+                Button { Task { await scheduleAction(item, .resume) } } label: {
+                    Label("Resume", systemImage: "play")
+                }
+            } else {
+                Button { Task { await scheduleAction(item, .pause) } } label: {
+                    Label("Pause", systemImage: "pause")
+                }
+            }
+            Button(role: .destructive) { deleting = item } label: {
+                Label("Delete…", systemImage: "trash")
+            }
+        }
+    }
+
+    enum ScheduleAction { case pause, resume, delete }
+
+    /// Pause, Resume or Delete on the server, then reload; a sample acts on
+    /// the phone only.
+    private func scheduleAction(_ item: TaskItem, _ action: ScheduleAction) async {
+        if item.isSample {
+            withAnimation(Motion.list.animation) {
+                var list = sections[.scheduled] ?? []
+                if action == .delete {
+                    list.removeAll { $0.id == item.id }
+                } else if let i = list.firstIndex(where: { $0.id == item.id }) {
+                    list[i] = TaskBoard.pausing(list[i], action == .pause)
+                }
+                sections[.scheduled] = list
+            }
+            return
+        }
+        guard let id = item.scheduleID else { return }
+        do {
+            switch action {
+            case .pause: try await api.pauseSchedule(id)
+            case .resume: try await api.resumeSchedule(id)
+            case .delete: try await api.deleteSchedule(id)
+            }
+        } catch { return }
+        await load()
+    }
+
     // MARK: Add a task
 
     private var addBar: some View {
         VStack(spacing: 0) {
-            LinearGradient(colors: [Theme.background.opacity(0), Theme.background], startPoint: .top, endPoint: .bottom)
+            LinearGradient(colors: [Theme.bg.opacity(0), Theme.bg], startPoint: .top, endPoint: .bottom)
                 .frame(height: 28)
                 .allowsHitTesting(false)
             HStack(spacing: 8) {
-                TextField("", text: $draft, prompt: Text("Add a task…").foregroundStyle(TaskColors.faint))
-                    .font(.system(size: 18))
-                    .foregroundStyle(Theme.text)
+                TextField("", text: $draft, prompt: Text(listening ? "Listening…" : "Add a task…")
+                    .foregroundStyle(Theme.textPlaceholder))
+                    .typeStyle(Typography.bodyLarge)
+                    .foregroundStyle(listening ? Theme.textDictating : Theme.textPrimary)
+                    .animation(Motion.fade, value: listening)
                     .focused($draftFocus)
                     .submitLabel(.send)
                     .onSubmit { Task { await addTask() } }
-                    .padding(.leading, 21)
+                    .padding(.leading, 21.7)
                     .accessibilityIdentifier("addTaskField")
-                Button { Task { await dictate() } } label: {
-                    Image(systemName: "mic")
-                        .font(.system(size: 17, weight: .medium))
-                        .foregroundStyle(.black)
-                        .frame(width: 36, height: 36)
-                        .background(Color.white, in: Circle())
+                if listening {
+                    DictationWave(samples: wave, live: true)
+                        .frame(width: 56, height: 28)
+                        .clipped()
+                        .transition(.opacity)
                 }
-                .accessibilityLabel("Dictate a task")
-                .padding(.trailing, 7)
+                Button { Task { await dictate() } } label: {
+                    Image(systemName: listening ? "stop.fill" : "mic")
+                        .font(.system(size: listening ? 13 : 16, weight: .medium))
+                        .contentTransition(.symbolEffect(.replace))
+                        .foregroundStyle(Theme.iconOnLight)
+                        .frame(width: Theme.sizeSmallButton, height: Theme.sizeSmallButton)
+                        .background(Theme.onLight, in: Circle())
+                }
+                .accessibilityLabel(listening ? "Stop dictating" : "Dictate a task")
+                .accessibilityIdentifier("dictateTask")
+                .padding(.trailing, 8)
             }
-            .frame(height: 50)
-            .background(Color(red: 36 / 255, green: 36 / 255, blue: 35 / 255), in: Capsule())
-            .overlay(Capsule().stroke(Color.white.opacity(0.07), lineWidth: 1))
-            .padding(.horizontal, 16)
-            .padding(.bottom, 12)
-            .background(Theme.background)
+            .frame(height: Theme.sizeComposer)
+            .modifier(TaskGlass(shape: Capsule(), fill: Theme.glassField))
+            .animation(Motion.morph.animation, value: listening)
+            .padding(.horizontal, Theme.marginScreen)
+            .padding(.bottom, Theme.gapComposerTab)
         }
     }
 
@@ -578,13 +731,15 @@ struct TasksTab: View {
         } catch {}
     }
 
-    /// The mic: listens, the words fill the field; a pause (or the mic
-    /// again) stops it, and what was heard stays there to send.
+    /// The mic: listens, the words fill the field; a pause (or ■) stops
+    /// it, and what was heard stays there to send.
     private func dictate() async {
         if voice.state == .listening { return await finishDictation() }
         guard voice.state == .idle else { return }
         draftFocus = false
         beforeDictation = draft
+        wave.reset()
+        wave.level = voice.level
         await voice.startListening()
     }
 
@@ -607,12 +762,130 @@ struct TasksTab: View {
         async let c = api.channels()
         let chans = (try? await c) ?? channels
         let names = Dictionary(chans.map { ($0.id, $0.name) }, uniquingKeysWith: { a, _ in a })
-        let built = TaskBoard.build(tasks: (try? await t) ?? [], schedules: (try? await s) ?? [],
+        let agents = Dictionary(chans.map { ($0.id, $0.agent) }, uniquingKeysWith: { a, _ in a })
+        var built = TaskBoard.build(tasks: (try? await t) ?? [], schedules: (try? await s) ?? [],
                                     channelNames: names)
-        withAnimation(.snappy) {
+        for (k, list) in built {
+            built[k] = list.map { i in var i = i; i.agent = i.channelID.flatMap { agents[$0] }; return i }
+        }
+        withAnimation(Motion.list.animation) {
             channels = chans
             sections = built
+            loaded = true
         }
+    }
+}
+
+/// The 9 × 5 chevron of the section headers and the filter (⌄ open, › closed).
+struct TaskChevron: View {
+    let open: Bool
+
+    var body: some View {
+        Image(systemName: "chevron.down")
+            .font(.system(size: 9, weight: .medium))
+            .frame(width: 9, height: 9)
+            .rotationEffect(.degrees(open ? 0 : -90))
+            .accessibilityHidden(true)
+    }
+}
+
+/// Liquid Glass on iOS 26 (interactive: it grows when pressed,
+/// `motion.press`); the glass fill before it.
+struct TaskGlass<S: Shape>: ViewModifier {
+    let shape: S
+    var fill: Color = Theme.glassFill
+
+    func body(content: Content) -> some View {
+        if #available(iOS 26.0, *) {
+            content.glassEffect(.regular.interactive(), in: shape)
+        } else {
+            content.background(fill, in: shape)
+        }
+    }
+}
+
+/// No tasks (tasks.md §2.1b): a dashed box, our own drawing, the copy and
+/// an outline "Add a task" button that focuses the field.
+struct TasksEmptyState: View {
+    let add: () -> Void
+
+    var body: some View {
+        VStack(spacing: 0) {
+            EmptyTasksSketch()
+                .frame(width: 43.7, height: 54.3)
+                .padding(.top, 24.3)
+            Text("No tasks yet")
+                .typeStyle(Typography.bodyLarge)
+                .foregroundStyle(Theme.textPrimary)
+                .padding(.top, 13.3)
+            Text("Tasks Switchboard takes on for you will show up here.")
+                .typeStyle(Typography.subhead)
+                .foregroundStyle(Theme.textSecondary)
+                .multilineTextAlignment(.center)
+                .padding(.top, 6)
+                .padding(.horizontal, Theme.marginScreen)
+            Button(action: add) {
+                Text("Add a task")
+                    .typeStyle(Typography.bodyStrong)
+                    .foregroundStyle(Theme.textPrimary)
+                    .padding(.horizontal, 20)
+                    .frame(height: 43.3)
+                    .overlay(Capsule().strokeBorder(Theme.chipStroke, lineWidth: 1))
+                    .contentShape(Capsule())
+            }
+            .buttonStyle(.plain)
+            .accessibilityIdentifier("emptyAddTask")
+            .padding(.top, 13.3)
+            .padding(.bottom, 19.3)
+        }
+        .frame(maxWidth: .infinity)
+        .overlay(
+            RoundedRectangle(cornerRadius: Theme.radiusHint, style: .continuous)
+                .strokeBorder(Theme.dashedRingOnBg, style: StrokeStyle(lineWidth: 1, dash: Theme.dashedRingDash)))
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("tasksEmpty")
+    }
+}
+
+/// A sheet of paper with three bullets and a flag, drawn by hand (our own
+/// drawing; strokes a little uneven, like a marker).
+struct EmptyTasksSketch: View {
+    var body: some View {
+        Canvas { g, size in
+            let w = size.width, h = size.height
+            let ink = GraphicsContext.Shading.color(Theme.textPrimary)
+            let line = StrokeStyle(lineWidth: 1.2, lineCap: .round, lineJoin: .round)
+            // The page, its corners a touch off square.
+            var page = Path()
+            page.move(to: CGPoint(x: w * 0.06, y: h * 0.14))
+            page.addQuadCurve(to: CGPoint(x: w * 0.74, y: h * 0.12), control: CGPoint(x: w * 0.4, y: h * 0.11))
+            page.addQuadCurve(to: CGPoint(x: w * 0.77, y: h * 0.97), control: CGPoint(x: w * 0.78, y: h * 0.55))
+            page.addQuadCurve(to: CGPoint(x: w * 0.05, y: h * 0.96), control: CGPoint(x: w * 0.42, y: h * 0.99))
+            page.addQuadCurve(to: CGPoint(x: w * 0.06, y: h * 0.14), control: CGPoint(x: w * 0.03, y: h * 0.55))
+            g.stroke(page, with: ink, style: line)
+            // Three bullets and their lines.
+            for (i, len) in [0.42, 0.34, 0.38].enumerated() {
+                let y = h * (0.36 + 0.2 * CGFloat(i))
+                g.fill(Path(ellipseIn: CGRect(x: w * 0.17 - 1.6, y: y - 1.6, width: 3.2, height: 3.2)), with: ink)
+                var l = Path()
+                l.move(to: CGPoint(x: w * 0.27, y: y))
+                l.addQuadCurve(to: CGPoint(x: w * (0.27 + len), y: y + 0.6), control: CGPoint(x: w * (0.27 + len / 2), y: y - 0.8))
+                g.stroke(l, with: ink, style: line)
+            }
+            // The flag at the top right corner: a pole and a filled pennant.
+            var pole = Path()
+            pole.move(to: CGPoint(x: w * 0.74, y: h * 0.17))
+            pole.addLine(to: CGPoint(x: w * 0.76, y: h * 0.01))
+            g.stroke(pole, with: ink, style: line)
+            var flag = Path()
+            flag.move(to: CGPoint(x: w * 0.76, y: h * 0.01))
+            flag.addQuadCurve(to: CGPoint(x: w * 0.97, y: h * 0.06), control: CGPoint(x: w * 0.87, y: h * 0.0))
+            flag.addLine(to: CGPoint(x: w * 0.75, y: h * 0.12))
+            flag.closeSubpath()
+            g.fill(flag, with: .color(Theme.chipStroke))
+            g.stroke(flag, with: ink, style: line)
+        }
+        .accessibilityHidden(true)
     }
 }
 
@@ -624,28 +897,27 @@ struct TaskRow: View {
 
     var body: some View {
         HStack(alignment: .top, spacing: 0) {
-            TaskMarkView(mark: item.mark)
-                .frame(width: 22, height: 22)
-                .padding(.leading, 16)
-                .padding(.top, 1)
-            VStack(alignment: .leading, spacing: 3) {
-                HStack(alignment: .firstTextBaseline, spacing: 8) {
-                    FadeText(text: Text(item.title).font(.system(size: 17, weight: .medium)).foregroundStyle(Theme.text))
+            TaskMarkView(mark: item.paused ? .paused : item.mark)
+                .frame(width: 21, height: 21)
+                .padding(.leading, 16.3)
+            VStack(alignment: .leading, spacing: 4) {
+                HStack(alignment: .firstTextBaseline, spacing: 6) {
+                    FadeText(text: Text(item.title).font(Typography.bodyEmphasis.font).foregroundStyle(Theme.textPrimary))
                     if !item.time.isEmpty {
                         Text(item.time)
-                            .font(.system(size: 15))
-                            .foregroundStyle(TaskColors.faint)
+                            .typeStyle(Typography.subhead)
+                            .foregroundStyle(Theme.textTertiary)
                             .fixedSize()
                     }
                 }
                 HStack(spacing: 0) {
                     FadeText(text: subtitle)
                     if let tag = item.channelTag, item.section == .scheduled {
-                        HStack(spacing: 5) {
+                        HStack(spacing: 6) {
                             Image(systemName: "checkmark.rectangle")
-                                .font(.system(size: 11))
-                                .foregroundStyle(Theme.accent)
-                            Text(tag).font(.system(size: 15)).foregroundStyle(TaskColors.faint)
+                                .font(.system(size: 9, weight: .regular))
+                                .foregroundStyle(Theme.accentBright)
+                            Text(tag).typeStyle(Typography.subhead).foregroundStyle(Theme.textSecondary)
                         }
                         .fixedSize()
                         .padding(.leading, 10)
@@ -656,30 +928,30 @@ struct TaskRow: View {
                         .frame(width: 160, height: 90)
                         .background(alignment: .topLeading) {
                             ThreadLine()
-                                .stroke(Color.white.opacity(0.28), lineWidth: 1)
-                                .frame(width: 24, height: 75)
-                                .offset(x: -24, y: -30)
+                                .stroke(Theme.separatorStrong, lineWidth: Theme.separatorStrongWidth)
+                                .frame(width: 24.5 - 4.3, height: 45 + 36)
+                                .offset(x: -24.5, y: -36)
                         }
-                        .padding(.top, 12)
+                        .padding(.top, 8)
                 }
             }
-            .padding(.leading, 12)
+            .padding(.leading, 14)
             if item.section == .suggested {
                 Button(action: start) {
                     Text("Start")
-                        .font(.system(size: 16, weight: .semibold))
-                        .foregroundStyle(Theme.text)
-                        .frame(width: 62, height: 31)
-                        .overlay(Capsule().stroke(Color.white.opacity(0.16), lineWidth: 1))
+                        .typeStyle(Typography.bodyStrong)
+                        .foregroundStyle(Theme.textPrimary)
+                        .frame(width: 63, height: 31)
+                        .overlay(Capsule().strokeBorder(Theme.chipStroke, lineWidth: 1))
                         .contentShape(Capsule())
                 }
-                .buttonStyle(.plain)
-                .padding(.leading, 12)
+                .buttonStyle(TaskOutlinePress())
+                .padding(.leading, 20)
                 .padding(.top, 5)
                 .accessibilityIdentifier("start-\(item.id)")
             }
         }
-        .padding(.trailing, 16)
+        .padding(.trailing, Theme.marginScreen)
         .padding(.vertical, 12)
         .contentShape(Rectangle())
         .accessibilityElement(children: .contain)
@@ -687,11 +959,18 @@ struct TaskRow: View {
     }
 
     private var subtitle: Text {
-        let rest = Text(item.detail).foregroundStyle(Theme.secondary)
-        guard let status = item.status else { return rest.font(.system(size: 15)) }
+        let rest = Text(item.detail).foregroundStyle(Theme.textSecondary)
+        guard let status = item.status else { return rest.font(Typography.subhead.font) }
         let head = Text(status).foregroundStyle(item.statusColor)
-        if item.detail.isEmpty { return head.font(.system(size: 15)) }
-        return Text("\(head)\(Text(" · ").foregroundStyle(Theme.secondary))\(rest)").font(.system(size: 15))
+        if item.detail.isEmpty { return head.font(Typography.subhead.font) }
+        return Text("\(head)\(Text(" · ").foregroundStyle(Theme.textSecondary))\(rest)").font(Typography.subhead.font)
+    }
+}
+
+/// An outline pill's press: the label dims to half while held (tasks.md §6.11).
+struct TaskOutlinePress: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label.opacity(configuration.isPressed ? 0.5 : 1)
     }
 }
 
@@ -716,7 +995,7 @@ struct FadeText: View {
 private struct ThreadLine: Shape {
     func path(in r: CGRect) -> Path {
         var p = Path()
-        let x = r.minX + 0.5, radius: CGFloat = 10
+        let x = r.minX + 0.5, radius: CGFloat = 8
         p.move(to: CGPoint(x: x, y: r.minY))
         p.addLine(to: CGPoint(x: x, y: r.maxY - radius))
         p.addQuadCurve(to: CGPoint(x: x + radius, y: r.maxY), control: CGPoint(x: x, y: r.maxY))
@@ -731,39 +1010,50 @@ struct TaskMarkView: View {
 
     var body: some View {
         switch mark {
-        case .ready: ring(TaskColors.green)
-        case .needsYou: ring(Theme.accent)
+        case .ready: TaskRing(color: Theme.success)
+        case .needsYou: TaskRing(color: Theme.accent)
         case .working:
-            ring(Theme.secondary)
+            TaskRing(color: Theme.textSecondary)
                 .rotationEffect(.degrees(turn ? 360 : 0))
                 .animation(.linear(duration: 1.4).repeatForever(autoreverses: false), value: turn)
                 .onAppear { turn = true }
         case .idle:
-            Circle().stroke(Theme.secondary, style: StrokeStyle(lineWidth: 1.6, dash: [2.2, 2.8]))
+            Circle().stroke(Theme.iconTertiary, style: StrokeStyle(lineWidth: 1.5, dash: [2.2, 2.8]))
                 .padding(2)
         case .suggestion:
-            Image(systemName: "lightbulb").font(.system(size: 18)).foregroundStyle(Theme.secondary)
+            Image(systemName: "lightbulb").font(.system(size: 16, weight: .regular)).foregroundStyle(Theme.iconTertiary)
         case .scheduled:
-            Image(systemName: "clock").font(.system(size: 19)).foregroundStyle(Theme.secondary)
+            Image(systemName: "clock").font(.system(size: 18, weight: .regular)).foregroundStyle(Theme.iconTertiary)
+        case .paused:
+            Image(systemName: "pause.circle").font(.system(size: 18, weight: .regular)).foregroundStyle(Theme.iconTertiary)
         case .done:
-            Image(systemName: "checkmark.circle.fill").font(.system(size: 19))
+            Image(systemName: "checkmark.circle.fill").font(.system(size: 18))
                 .symbolRenderingMode(.palette)
-                .foregroundStyle(Theme.background, Theme.secondary)
+                .foregroundStyle(Theme.bg, Theme.iconTertiary)
         case .failed:
-            Image(systemName: "xmark.circle.fill").font(.system(size: 19))
+            Image(systemName: "xmark.circle.fill").font(.system(size: 18))
                 .symbolRenderingMode(.palette)
-                .foregroundStyle(Theme.background, TaskColors.red)
+                .foregroundStyle(Theme.bg, Theme.danger)
         }
     }
+}
 
-    private func ring(_ c: Color) -> some View {
+/// The ready ring (tasks.md §2.1): a 2 pt arc clockwise from 12 o'clock
+/// for ≈310°, the gap between about 10:20 and 12. Static.
+struct TaskRing: View {
+    let color: Color
+    var lineWidth: CGFloat = 2
+    /// Over a dim track (the task page's active step).
+    var track = false
+
+    var body: some View {
         ZStack {
-            Circle().stroke(c.opacity(0.22), lineWidth: 2.2)
-            Circle().trim(from: 0, to: 0.8)
-                .stroke(c, style: StrokeStyle(lineWidth: 2.2, lineCap: .round))
-                .rotationEffect(.degrees(-50))
+            if track { Circle().stroke(color.opacity(0.22), lineWidth: lineWidth) }
+            Circle().trim(from: 0, to: 0.86)
+                .stroke(color, style: StrokeStyle(lineWidth: lineWidth, lineCap: .round))
+                .rotationEffect(.degrees(-90))
         }
-        .padding(1.2)
+        .padding(lineWidth / 2)
     }
 }
 
@@ -799,7 +1089,7 @@ struct DocThumbView: View {
         .padding(.leading, 21).padding(.trailing, 10).padding(.top, 9)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .background(Color(white: 0.985))
-        .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+        .clipShape(RoundedRectangle(cornerRadius: Theme.radiusThumb, style: .continuous))
     }
 }
 
@@ -821,10 +1111,16 @@ struct TaskStory {
     /// Reply cards; those from `newFrom` on come after the "New" line.
     let messages: [String]
     let newFrom: Int
+    /// The worker's agent; nil: Switchboard itself.
+    var agent: String? = nil
+
+    /// "What opencode is doing", or Switchboard with no single worker.
+    var doingHeader: String { "What \(agent.flatMap { $0.isEmpty ? nil : $0 } ?? "Switchboard") is doing" }
 
     static func of(_ item: TaskItem) -> TaskStory {
-        if let t = item.task { return real(item, t) }
-        return sample(item)
+        var story = item.task.map { real(item, $0) } ?? sample(item)
+        story.agent = item.agent
+        return story
     }
 
     private static func real(_ item: TaskItem, _ t: TabTask) -> TaskStory {
@@ -908,6 +1204,7 @@ struct TaskPage: View {
         guard let fresh else { return item }
         var i = TaskBoard.item(for: fresh, channelNames: [:], now: Date())
         i.channelTag = item.channelTag
+        i.agent = item.agent
         return i
     }
     private var story: TaskStory { TaskStory.of(current) }
@@ -935,78 +1232,90 @@ struct TaskPage: View {
             topBar
         }
         .safeAreaInset(edge: .bottom) { replyBar }
-        .background(Theme.background.ignoresSafeArea())
+        .background(Theme.bg.ignoresSafeArea())
         .toolbar(.hidden, for: .navigationBar)
         .sheet(isPresented: $showDetail) {
             TaskDetailSheet(story: story, link: TaskLink.of(current, base: api.conn.base),
                             channelID: item.isSample ? nil : item.channelID,
                             refresh: item.task == nil ? nil : { await refresh() })
-                .presentationDetents([.fraction(0.79), .large])
+                // Medium: the sheet's top at 235.7 of 874 pt (tasks.md §3.3).
+                .presentationDetents([.fraction(0.72), .large])
                 .presentationDragIndicator(.visible)
-                .presentationBackground(TaskColors.sheet)
-                .presentationCornerRadius(40)
+                .presentationBackground(Theme.sheet)
         }
         .task {
-            try? await Task.sleep(for: .milliseconds(450))
-            withAnimation(.easeOut(duration: 0.25)) { loaded = true }
+            // The skeleton stands in while the zoom lands, then cross-fades.
+            try? await Task.sleep(for: .milliseconds(250))
+            withAnimation(Motion.fade) { loaded = true }
         }
     }
 
     private var topBar: some View {
-        HStack(spacing: 13) {
-            circleButton("chevron.left", label: "Back") { dismiss() }
+        HStack(alignment: .top, spacing: 10) {
+            circleButton("chevron.left", label: "Back", size: 50) { dismiss() }
+                .padding(.top, 7)
             Button { showDetail = true } label: {
-                HStack(spacing: 10) {
+                HStack(alignment: .center, spacing: 7.3) {
                     Image(systemName: "text.alignleft")
-                        .font(.system(size: 12, weight: .bold))
-                        .foregroundStyle(Theme.secondary)
-                        .frame(width: 26, height: 26)
-                        .background(Color(white: 0.11), in: RoundedRectangle(cornerRadius: 7, style: .continuous))
-                        .overlay(RoundedRectangle(cornerRadius: 7, style: .continuous).stroke(Color.white.opacity(0.12)))
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(Theme.iconSecondary)
+                        .frame(width: 30, height: 33)
+                        .background(Theme.cardInbound, in: RoundedRectangle(cornerRadius: Theme.radiusTile, style: .continuous))
                     VStack(alignment: .leading, spacing: 1) {
-                        FadeText(text: Text(story.title).font(.system(size: 15.5, weight: .semibold)).foregroundStyle(Theme.text))
-                        Text("\(Text(story.pillStatus).foregroundStyle(statusColor))\(Text(" · \(story.updates.count - 1) updates").foregroundStyle(Theme.secondary))")
-                            .font(.system(size: 13))
-                            .lineLimit(1)
+                        FadeText(text: Text(story.title).font(.system(size: 15, weight: .semibold))
+                            .foregroundStyle(Theme.textPrimary))
+                        FadeText(text: Text("\(Text(story.pillStatus).foregroundStyle(statusColor))\(Text(statusDetail).foregroundStyle(Theme.textSecondary))")
+                            .font(Typography.footnote.font))
+                        if story.updates.count > 1 {
+                            Text("\(story.updates.count - 1) updates")
+                                .typeStyle(Typography.footnote)
+                                .foregroundStyle(Theme.textSecondary)
+                        }
                     }
                 }
-                .padding(.leading, 13).padding(.trailing, 14)
-                .frame(height: 48)
+                .padding(.leading, 14).padding(.trailing, 16)
+                .padding(.vertical, 8)
+                .frame(minHeight: 50)
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .background(Theme.bar, in: Capsule())
-                .overlay(Capsule().stroke(Color.white.opacity(0.07)))
+                .modifier(TaskGlass(shape: RoundedRectangle(cornerRadius: 33.4, style: .continuous)))
             }
             .buttonStyle(.plain)
             .accessibilityIdentifier("taskPill")
-            circleButton("checkmark", label: "Mark resolved") { Task { await resolve() } }
+            circleButton("checkmark", label: "Mark resolved", size: 52) { Task { await resolve() } }
+                .padding(.top, 7)
         }
-        .padding(.horizontal, 16)
-        .padding(.top, 14)
+        .padding(.horizontal, Theme.marginScreen)
+        .padding(.top, 4)
         .padding(.bottom, 10)
         .background(
-            LinearGradient(stops: [.init(color: Theme.background, location: 0), .init(color: Theme.background.opacity(0.95), location: 0.7),
-                                   .init(color: Theme.background.opacity(0), location: 1)],
+            LinearGradient(stops: [.init(color: Theme.scrimTop, location: 0), .init(color: Theme.scrimTop, location: 0.7),
+                                   .init(color: Theme.scrimTop.opacity(0), location: 1)],
                            startPoint: .top, endPoint: .bottom)
                 .ignoresSafeArea())
     }
 
+    /// After the status: the task's latest line ("Idle · Forge is back up…").
+    private var statusDetail: String {
+        let d = current.detail
+        return d.isEmpty ? "" : " · " + d
+    }
+
     private var statusColor: Color {
         switch story.pillTone {
-        case .green: TaskColors.green
+        case .green: Theme.success
         case .accent: Theme.accent
-        case .red: TaskColors.red
-        case .plain: Theme.secondary
+        case .red: Theme.danger
+        case .plain: Theme.textSecondary
         }
     }
 
-    private func circleButton(_ icon: String, label: String, action: @escaping () -> Void) -> some View {
+    private func circleButton(_ icon: String, label: String, size: CGFloat, action: @escaping () -> Void) -> some View {
         Button(action: action) {
             Image(systemName: icon)
-                .font(.system(size: icon == "checkmark" ? 21 : 18, weight: .regular))
-                .foregroundStyle(Theme.text)
-                .frame(width: 48, height: 48)
-                .background(Theme.bar, in: Circle())
-                .overlay(Circle().stroke(Color.white.opacity(0.07)))
+                .font(.system(size: Theme.glyphBar, weight: .regular))
+                .foregroundStyle(Theme.iconPrimary)
+                .frame(width: size, height: size)
+                .modifier(TaskGlass(shape: Circle()))
         }
         .buttonStyle(.plain)
         .accessibilityLabel(label)
@@ -1014,23 +1323,22 @@ struct TaskPage: View {
 
     private var replyBar: some View {
         HStack(spacing: 14) {
-            Image(systemName: "plus").font(.system(size: 21, weight: .light)).foregroundStyle(Theme.text)
-            TextField("", text: $reply, prompt: Text("Add a reply").foregroundStyle(TaskColors.faint))
-                .font(.system(size: 18))
-                .foregroundStyle(Theme.text)
+            Image(systemName: "plus").font(.system(size: Theme.glyphBar, weight: .light)).foregroundStyle(Theme.iconPrimary)
+            TextField("", text: $reply, prompt: Text("Add a reply").foregroundStyle(Theme.textPlaceholder))
+                .typeStyle(Typography.bodyLarge)
+                .foregroundStyle(Theme.textPrimary)
                 .focused($typing)
                 .submitLabel(.send)
                 .onSubmit { Task { await send() } }
-            Image(systemName: "mic").font(.system(size: 19)).foregroundStyle(Theme.text)
+            Image(systemName: "mic").font(.system(size: Theme.glyphComposer)).foregroundStyle(Theme.iconPrimary)
         }
         .padding(.horizontal, 18)
-        .frame(height: 52)
-        .background(Color(red: 36 / 255, green: 36 / 255, blue: 35 / 255), in: Capsule())
-        .overlay(Capsule().stroke(Color.white.opacity(0.07)))
-        .padding(.horizontal, 16)
+        .frame(height: Theme.sizeComposer)
+        .modifier(TaskGlass(shape: Capsule(), fill: Theme.glassField))
+        .padding(.horizontal, Theme.marginScreen)
         .padding(.bottom, 6)
         .background(
-            LinearGradient(colors: [Theme.background.opacity(0), Theme.background], startPoint: .top, endPoint: .center)
+            LinearGradient(colors: [Theme.bg.opacity(0), Theme.bg], startPoint: .top, endPoint: .center)
                 .ignoresSafeArea())
     }
 
@@ -1042,7 +1350,7 @@ struct TaskPage: View {
 
     private func refresh() async {
         guard let id = item.task?.id, let t = try? await api.tabTask(id) else { return }
-        withAnimation(.snappy) { fresh = t }
+        withAnimation(Motion.fade) { fresh = t }
     }
 
     /// A reply to a real channel task goes to its channel as a new task.
@@ -1060,15 +1368,14 @@ private struct TaskReplyCard: View {
         VStack(alignment: .leading, spacing: 12) {
             ForEach(Array(text.components(separatedBy: "\n\n").enumerated()), id: \.offset) { _, p in
                 Text(p)
-                    .font(.system(size: 16.5))
-                    .lineSpacing(3.5)
-                    .foregroundStyle(Theme.text)
+                    .typeStyle(Typography.body)
+                    .foregroundStyle(Theme.textPrimary)
                     .fixedSize(horizontal: false, vertical: true)
             }
         }
-        .padding(.horizontal, 14).padding(.vertical, 16)
+        .padding(.horizontal, Theme.cardPadH).padding(.vertical, Theme.cardPadV + 4)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(Theme.card, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
+        .background(Theme.card, in: RoundedRectangle(cornerRadius: Theme.radiusCard, style: .continuous))
     }
 }
 
@@ -1089,7 +1396,7 @@ private struct Skeleton: View {
     }
 
     private func bar(width: CGFloat, height: CGFloat) -> some View {
-        RoundedRectangle(cornerRadius: 20, style: .continuous).fill(Theme.card).frame(width: width, height: height)
+        RoundedRectangle(cornerRadius: Theme.radiusCard, style: .continuous).fill(Theme.card).frame(width: width, height: height)
     }
 }
 
@@ -1161,22 +1468,23 @@ struct TaskDetailSheet: View {
             VStack(alignment: .leading, spacing: 0) {
                 HStack(alignment: .top, spacing: 0) {
                     Text(story.title)
-                        .font(.system(size: 21, weight: .medium))
-                        .foregroundStyle(Theme.text)
-                        .lineSpacing(2)
+                        .typeStyle(Typography.title)
+                        .foregroundStyle(Theme.textPrimary)
                         .frame(maxWidth: .infinity, alignment: .leading)
-                        .padding(.trailing, 20)
-                    HStack(spacing: 10) {
+                        .padding(.trailing, 12)
+                    HStack(spacing: 0) {
                         Button {
-                            withAnimation(.easeInOut(duration: 0.6)) { turning.toggle() }
+                            withAnimation(Motion.fade) { turning.toggle() }
                             if let refresh { Task { await refresh() } }
                         } label: {
                             Image(systemName: "arrow.clockwise")
-                                .font(.system(size: 17, weight: .medium))
+                                .font(.system(size: 13.3, weight: .medium))
+                                .foregroundStyle(Theme.iconSecondary)
                                 .rotationEffect(.degrees(turning ? 360 : 0))
-                                .frame(width: 36, height: 36)
+                                .frame(width: 30, height: Theme.sizeSmallButton)
                         }
                         .accessibilityLabel("Refresh")
+                        .padding(.trailing, 6)
                         Menu {
                             Button("Copy link") {
                                 if let link { UIPasteboard.general.string = link }
@@ -1187,58 +1495,54 @@ struct TaskDetailSheet: View {
                                 openChannel(channelID)
                             }
                         } label: {
-                            Image(systemName: "ellipsis")
-                                .font(.system(size: 17, weight: .bold))
-                                .frame(width: 34, height: 34)
-                                .background(Color.white.opacity(0.08), in: Circle())
+                            smallCircle("ellipsis")
                         }
-                        Button { dismiss() } label: {
-                            Image(systemName: "xmark")
-                                .font(.system(size: 16, weight: .medium))
-                                .frame(width: 34, height: 34)
-                                .background(Color.white.opacity(0.08), in: Circle())
-                        }
-                        .accessibilityLabel("Close")
+                        .accessibilityLabel("More")
+                        Button { dismiss() } label: { smallCircle("xmark") }
+                            .accessibilityLabel("Close")
+                            .padding(.leading, Theme.space12)
                     }
-                    .foregroundStyle(Theme.text)
-                    .padding(.top, -3)
+                    .padding(.top, -4)
                 }
                 Text(story.summary)
-                    .font(.system(size: 15))
-                    .lineSpacing(3)
-                    .foregroundStyle(Theme.text)
+                    .typeStyle(Typography.callout)
+                    .foregroundStyle(Theme.textPrimary)
                     .padding(.top, 14)
                 Text(story.updated)
-                    .font(.system(size: 12.5))
-                    .foregroundStyle(TaskColors.faint)
-                    .padding(.top, 6)
+                    .typeStyle(Typography.caption)
+                    .foregroundStyle(Theme.textSecondary)
+                    .padding(.top, 5)
 
-                Text("What Switchboard is doing")
-                    .font(.system(size: 13, weight: .semibold))
-                    .foregroundStyle(Theme.text)
-                    .padding(.top, 28)
-                VStack(alignment: .leading, spacing: 11) {
+                Text(story.doingHeader)
+                    .typeStyle(Typography.footnoteEmphasis)
+                    .foregroundStyle(Theme.textPrimary)
+                    .padding(.top, 26)
+                VStack(alignment: .leading, spacing: 10) {
                     ForEach(story.steps, id: \.self) { step in StepRow(step: step) }
                 }
                 .padding(.top, 12)
 
-                Wave(period: 11).stroke(Color.white.opacity(0.22), lineWidth: 1)
-                    .frame(height: 4)
+                Wave(period: Theme.dividerWavyPeriod)
+                    .stroke(Theme.dividerWavy, lineWidth: 1)
+                    .frame(height: Theme.dividerWavyAmplitude)
                     .padding(.top, 22)
 
                 Text("Decisions and updates")
-                    .font(.system(size: 13, weight: .semibold))
-                    .foregroundStyle(Theme.text)
-                    .padding(.top, 26)
-                VStack(alignment: .leading, spacing: 12) {
+                    .typeStyle(Typography.footnoteEmphasis)
+                    .foregroundStyle(Theme.textPrimary)
+                    .padding(.top, 25.3)
+                VStack(alignment: .leading, spacing: 14) {
                     ForEach(story.updates, id: \.self) { u in
                         HStack(alignment: .firstTextBaseline, spacing: 0) {
-                            Text("•").font(.system(size: 15)).foregroundStyle(Theme.secondary)
-                                .frame(width: 32, alignment: .leading).padding(.leading, 6)
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text(u.text).font(.system(size: 15)).foregroundStyle(Theme.text).lineSpacing(3)
+                            Circle().fill(Theme.textSecondary).frame(width: 6, height: 6)
+                                .alignmentGuide(.firstTextBaseline) { d in d[.bottom] - 0.5 }
+                                .padding(.leading, 6)
+                                .frame(width: 32.6, alignment: .leading)
+                            VStack(alignment: .leading, spacing: 1) {
+                                Text(u.text).font(Typography.callout.font).lineSpacing(21.3 - Typography.callout.uiFont.lineHeight)
+                                    .foregroundStyle(Theme.textPrimary)
                                 if let d = u.date {
-                                    Text(d).font(.system(size: 12.5)).foregroundStyle(TaskColors.faint)
+                                    Text(d).typeStyle(Typography.footnote).foregroundStyle(Theme.textSecondary)
                                 }
                             }
                         }
@@ -1246,11 +1550,19 @@ struct TaskDetailSheet: View {
                 }
                 .padding(.top, 14)
             }
-            .padding(.horizontal, 20)
+            .padding(.horizontal, 20.7)
             .padding(.top, 32)
             .padding(.bottom, 40)
         }
         .scrollIndicators(.visible)
+    }
+
+    private func smallCircle(_ icon: String) -> some View {
+        Image(systemName: icon)
+            .font(.system(size: 14, weight: .semibold))
+            .foregroundStyle(Theme.iconPrimary)
+            .frame(width: Theme.sizeSmallButton, height: Theme.sizeSmallButton)
+            .background(Theme.buttonFill, in: Circle())
     }
 }
 
@@ -1259,30 +1571,32 @@ private struct StepRow: View {
 
     var body: some View {
         HStack(alignment: .top, spacing: 0) {
-            icon.frame(width: 20, height: 20).padding(.top, 1)
+            icon.frame(width: 14, height: 14).frame(width: 15.7).padding(.top, 3.5)
             VStack(alignment: .leading, spacing: 2) {
                 Text(step.text)
-                    .font(.system(size: 15, weight: step.state == .current ? .semibold : .regular))
-                    .foregroundStyle(step.state == .current ? Theme.text : Color(white: 0.75))
-                    .lineSpacing(3)
+                    .font(.system(size: Typography.callout.size, weight: step.state == .current ? .semibold : .regular))
+                    .lineSpacing(Typography.callout.lineSpacing)
+                    .foregroundStyle(step.state == .current ? Theme.textPrimary : Theme.textSecondary)
                 if let note = step.note {
-                    Text(note).font(.system(size: 12.5)).foregroundStyle(TaskColors.faint)
+                    Text(note).typeStyle(Typography.caption).foregroundStyle(Theme.textTertiary)
                 }
             }
-            .padding(.leading, 17)
+            .padding(.leading, 14.3)
         }
+        .padding(.leading, 0.3)
     }
 
     @ViewBuilder private var icon: some View {
         switch step.state {
         case .done:
-            Image(systemName: "checkmark.circle.fill").font(.system(size: 17))
+            Image(systemName: "checkmark.circle.fill").font(.system(size: 12.3))
                 .symbolRenderingMode(.palette)
-                .foregroundStyle(TaskColors.sheet, Color(white: 0.6))
+                .foregroundStyle(Theme.sheet, Theme.iconTertiary)
         case .current:
-            TaskMarkView(mark: .ready).padding(1)
+            TaskRing(color: Theme.success, lineWidth: 1.8, track: true).frame(width: 13.7, height: 13.7)
         case .pending:
-            Circle().stroke(Color(white: 0.55), style: StrokeStyle(lineWidth: 1.4, dash: [2, 2.6])).padding(2)
+            Circle().stroke(Theme.iconTertiary, style: StrokeStyle(lineWidth: 1.3, dash: [2.36, 2.36]))
+                .frame(width: 12, height: 12)
         }
     }
 }

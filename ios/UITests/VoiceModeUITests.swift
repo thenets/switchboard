@@ -69,9 +69,25 @@ final class VoiceModeUITests: XCTestCase {
         for row in ["Camera", "Add files", "Plugins", "Skills", "New session"] {
             XCTAssertTrue(app.staticTexts[row].exists, row)
         }
+        // The photo strip says "Loading…" first, then shows the photos.
+        XCTAssertTrue(wait(3) { !app.staticTexts["Loading…"].exists }, "the strip loads")
         shot("t2-add")
         app.buttons["Close"].tap()
         XCTAssertTrue(wait(3) { !app.staticTexts["Add to chat"].exists })
+    }
+
+    /// A channel's composer has the voice button too (composer.md §1,
+    /// 133–144 s); it talks to the main session.
+    func testChannelComposerCanTalk() throws {
+        let app = XCUIApplication()
+        app.launchEnvironment = ["SB_CHANNEL": "*"]
+        app.launch()
+        let field = app.descendants(matching: .any)["composerField"].firstMatch
+        XCTAssertTrue(field.waitForExistence(timeout: 15))
+        XCTAssertTrue(app.buttons["Start voice conversation"].waitForExistence(timeout: 5),
+                      "the voice button in a channel's composer")
+        XCTAssertTrue(app.buttons["Dictate"].exists)
+        shot("c1-channel-composer")
     }
 
     private func wait(_ seconds: Double, _ ok: () -> Bool) -> Bool {

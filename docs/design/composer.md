@@ -675,6 +675,71 @@ filter, empty state, "Add a task…") is described in `tasks.md` §2.1b.
 
 ---
 
+## Decisions for the rebuild
+
+Not measurable in the video, so decided while rebuilding `Composer.swift` and
+`VoiceMode.swift` (Luiz: "implement the way you think it's better"). Each
+says why.
+
+- **Glass.** The field and the panels are `.glassEffect(.regular)`, **not
+  interactive**: an interactive field would swell under the finger while he
+  types or selects text. The discs (mic, × of the voice bar, the sheet's ×)
+  are `.regular.interactive()`, which is `motion.press`. The system glass is
+  tinted black 15 % so it renders `glassField` (#1B1B1B over black; the
+  simulator reads #1B1B1B); before iOS 26 the same shapes draw a
+  `glassField` veil with the lit rim of foundations §3.6.
+- **Page behind the bar.** The composer paints `bgBottom` itself, from its
+  bar's top edge down (from the orb's top in a conversation), with the
+  `bgBottomFadeStart…End` band (33 pt) fading in above it. That gives the
+  black from y ≈ 687 when idle and from y ≈ 622 in voice mode (§3.1)
+  without the chat screen knowing the composer's state.
+- **Glyph sizes.** SF Symbols draw smaller than their point size, so the
+  code picks the point size that draws the measured box: + 21 pt (17 × 17),
+  × 20.8 pt (16 × 16), the mic 19.5 pt stretched 1.3× wide (18 × 20), and
+  1.3 × the box for the small × glyphs (hint 12, ended row 11.7, sheet 14).
+  Checked against the stills to ±0.5 pt.
+- **Dictation start.** For 300 ms after the mic tap ↑ is `onLightDisabled`
+  and can't be tapped, and the hint isn't shown; then both come in with
+  `motion.fade` (§6.1). The mic is disabled while dictating.
+- **Voice button press.** It holds `onLightPressed` for 250 ms, then the
+  conversation starts and the bar splits (§6.6), so the grey is seen even
+  on a quick tap.
+- **The split.** × buds first and the mic 100 ms later, each with
+  `motion.morph` inside the composer's `GlassEffectContainer`; the field
+  shares one `glassEffectID` between the idle bar and the voice bar, so the
+  merge on end is the system's reverse morph.
+- **The orb.** Its rise, pops and line follow §6.7 (rise 0–270 ms ease-out
+  37 → 25 pt, pops at 400 and 500 ms, line half drawn at 560 ms and full at
+  660 ms); after that it redraws only on the `motion.boil` clock (12 fps),
+  each step a seeded variant, so a step always looks the same. Colour is
+  the one smooth change (`motion.orbColor` on the disc's fill). With Reduce
+  Motion it skips the rise and holds one drawing. Leaving, it jumps 75 pt
+  up, shrinks to 0.6 and fades, on the conversation's `motion.morph`.
+- **No meter.** When there is no audio level (the demo switch,
+  `SB_CALL_SAY`) heard words kick the pills, and a reply gets a made-up
+  loudness per drawing so the wave still moves.
+- **Listening pills.** A bell across the 15 pills (the centre one reaches
+  31 pt at full voice, its neighbours ≈70 %, the ends stay 3.5–5.7 pt
+  dots), each pill jittered per drawing.
+- **Mute** shows `mic.slash`, swapped with `.symbolEffect(.replace)`.
+- **Ended row.** A chosen 👍 / 👎 is the filled symbol in `iconPrimary`;
+  unchosen ones stay `iconSecondary`. × dismisses it with the reverse of
+  its entrance (down 19 pt and fade, `motion.fade`).
+- **Channels.** The voice button shows in a channel's composer too (§1,
+  133–144 s); the conversation is always with the main session. Until
+  `VoiceMode` lives at the app shell, a conversation started in a channel
+  shows the orb in that channel's composer; with the shell, that screen
+  shows the voice row instead.
+- **Add to chat.** The strip shows a small spinner and "Loading…"
+  (`subhead`, `textSecondary`) for 600 ms, then fades to sample photos
+  (`motion.fade`) at mixed aspect ratios (3:4, 4:3, 1:1, 9:16) 1 pt apart,
+  clipped to 20 pt corners, scrolling and bleeding off the right edge. The
+  limited-library notice is drawn by the sample (on a real library iOS
+  draws it). The page behind is whatever the system sheet does: we don't
+  hand-roll `backdropScale` or `dimSheet`.
+
+---
+
 ## 7. Mapping to Switchboard
 
 **Backend.**

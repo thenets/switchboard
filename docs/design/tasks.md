@@ -949,3 +949,122 @@ Suggested and is inserted into Important with `motion.list`.
   is it the default layout before content, or the grid toggle's layout?
 - The sheet's exact detent: whether it is a fraction or a fixed height.
 - Keyboard up in "Add a task…" and dictation from its mic.
+
+---
+
+## 9. Decisions not shown in the video
+
+Luiz: "implement the way you think it's better". Each decision below was
+written here first, then built. They use only existing tokens.
+
+### 9.1 Scheduled rows: Pause, Resume, Delete
+
+**Decided.** A schedule has no conversation, so tapping a Scheduled row
+does not open a thread page. The row is the label of a system `Menu`
+(and the same items are its `.contextMenu` on a long press):
+
+```
+ ┌───────────────────────────────┐
+ │ Every 6 hours                 │   section title: the cadence
+ │ ⏸  Pause                      │   (▶ Resume when paused)
+ │ 🗑  Delete…                    │   destructive
+ └───────────────────────────────┘
+```
+
+- **Pause** → `POST /schedules/{id}/pause`; **Resume** →
+  `POST /schedules/{id}/resume`; **Delete…** asks first (a system
+  confirmation dialog, "Delete schedule" in `destructive`, Cancel), then
+  `DELETE /schedules/{id}`. These are the server's existing routes
+  (docs/channels.md, API).
+- A paused schedule keeps its row: the clock becomes `pause.circle`
+  (`iconTertiary`, the same 20 pt), and the subtitle reads "Every 6 hours ·
+  paused". The title does not dim: a paused schedule is still yours to
+  resume, not finished.
+- After an action the list reloads; the row's change (or its removal)
+  animates with `motion.list`. A failed call leaves the row as it was.
+- Sample schedules (`SB_SAMPLE_TASKS=1`) show the same menu and act on
+  the phone only.
+
+Why: a menu is what the filter and channel controls already use, it needs
+no new screen, and the destructive action sits behind a confirmation as
+everywhere else in iOS.
+
+### 9.2 The sort menu (filter glyph)
+
+**Decided.** The filter glyph opens a system `Menu` with two inline
+groups:
+
+- **Sort**: "Newest first", "Oldest first", the current one with the
+  system ✓ (a `Picker` in the menu, `.inline`). The ✓ is the system's, in
+  `iconPrimary`, not the accent (principle 3).
+- **Sections**: "Open all sections", "Close all sections".
+
+Changing the order animates the rows with `motion.list`.
+
+### 9.3 "Add a task…" while dictating
+
+**Decided** (the video never taps its mic). The field keeps its size and
+place (`sizeComposer` 52, `glassField`); only its contents change, with
+`motion.morph`:
+
+```
+ ╭ Get the backups running ag|  ▁▃▅▃▁·· (■) ╮   listening
+```
+
+- the words heard so far fill the field in `textDictating` (#97948E),
+  turning `textPrimary` when listening stops (`motion.fade`); before the
+  first word the placeholder reads "Listening…" in `textPlaceholder`;
+- a short live waveform (the composer's dictation wave, 56 pt wide)
+  sits left of the disc;
+- the `onLight` mic disc shows ■ (`stop.fill`) instead of the mic, and
+  tapping it stops listening; a pause in speech stops it too
+  (`Voice.pauseToSend`); the text stays in the field, ready to send;
+- accessibility: the disc reads "Stop dictating" while listening.
+
+Why: it is the composer's dictation (composer.md §2.3) folded into the
+one-line field, so the two inputs behave alike without the composer's
+expanding panel, which would cover the list.
+
+### 9.4 The Make tab lists the files your sessions changed
+
+**Decided.** The video shows things the agents made but not where they
+come from. Switchboard has no store of "made things"; what it does have
+is the sessions' folders. So the Make tab's list is **the files changed
+lately across every session's and channel's folder**, newest first.
+
+- **Source**: `GET /files/recent?limit=N` (owner only). The server reads
+  each distinct session and channel folder that is a git work tree
+  (newest session first, at most 40 folders) through `safeGitDir`, never
+  running git on a worker's own config: `git status` (modified, added,
+  deleted, untracked) plus the files touched by commits on HEAD in the
+  last 14 days. One entry per path, newest first, with the newest
+  session working in that folder. Folders that are not git work trees
+  are skipped (walking them could be huge). Code:
+  `internal/server/files.go`.
+- **Row**: the tile by file type (the table in §2.4: Markdown → book,
+  patch/diff → document outline, HTML → web page, images → design
+  violet, PDF/text → navy document, code → `chevron.left.forwardslash.chevron.right`
+  on the MD tile), the file name (`body`), and "TYPE · age · where" in
+  `footnote` `textSecondary`, where "where" is the session's name (else
+  the folder's name). A deleted file reads "Deleted · age · where".
+- **Tap a row** opens the session that changed it (the session page).
+  **⋯** offers "Open session" and "Copy path". There is no rename or
+  delete: the phone never edits files in a worker's folder.
+- **Recent ⌄** sorts: Recent (default), Name, Type, with the system ✓.
+  **All types ⌄** filters by the types present, with the system ✓.
+  Search filters by name. The grid toggle stays.
+- **Loading**: the skeleton row of two cards (§3.4) until the first
+  answer, then `motion.fade`. Later polls (every 15 s) insert new files
+  at the top with `motion.list`, new rows fading in place (§6.10).
+- **Empty**: the dashed box of the Tasks empty state, "Nothing changed
+  yet", "Files your sessions change will show up here.", no button.
+- **Hero card**: stays as in the video (the typing demo, then "sent"):
+  it is the "make something new" invitation. Its × hides it (kept on the
+  phone); the orange **+** brings it back and scrolls to the top.
+- **Samples**: `SB_SAMPLE_TASKS=1` shows the recording's eight sample
+  files instead, with the two newest inserted after the list shows
+  (§6.10), for screenshots.
+
+Why: it answers "what did my agents make?" with real files and no new
+storage, and opening the session is the one useful action the phone can
+take on a file today.

@@ -330,6 +330,7 @@ func (s *Server) Handler() http.Handler {
 	handle("DELETE /schedules/{id}", owner, func(w http.ResponseWriter, r *http.Request) {
 		reply(w, ok(), s.DeleteSchedule(r.PathValue("id")))
 	})
+	handle("GET /files/recent", owner, s.serveRecentFiles)
 	handle("POST /speak", speak, func(w http.ResponseWriter, r *http.Request) {
 		var in struct{ Session, Text string }
 		if !decode(w, r, &in) {
