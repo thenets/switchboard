@@ -885,6 +885,7 @@ struct AccessSheet: View {
                     }
                     .padding(.top, 12)
                 }
+                UpdateCard(api: api) // the server's version and self-update (UpdateCard.swift)
                 ProfileAccessRow(api: api) // name and "call me" (ProfileScreen.swift)
                 // Which build this is (make ios-install stamps the time, UTC).
                 Text("Build \(Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "?")")
