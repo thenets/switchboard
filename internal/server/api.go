@@ -214,6 +214,10 @@ func (s *Server) Handler() http.Handler {
 		}
 		reply(w, t, err)
 	})
+	handle("POST /tasks/{id}/resolve", owner, func(w http.ResponseWriter, r *http.Request) {
+		t, err := s.ResolveTask(r.PathValue("id"))
+		reply(w, t, err)
+	})
 
 	// Channels (channels.go) and schedules (schedules.go).
 	handle("GET /channels", read, func(w http.ResponseWriter, r *http.Request) {
@@ -229,6 +233,15 @@ func (s *Server) Handler() http.Handler {
 			return
 		}
 		ch, err := s.CreateChannel(in.Name, in.Folder, in.Topic, in.Agent, callerOf(r))
+		reply(w, ch, err)
+	})
+	// Instructions, icon and colour (owner): absent fields keep their value.
+	handle("POST /channels/{id}", owner, func(w http.ResponseWriter, r *http.Request) {
+		var in ChannelUpdate
+		if !decode(w, r, &in) {
+			return
+		}
+		ch, err := s.UpdateChannel(r.PathValue("id"), in)
 		reply(w, ch, err)
 	})
 	handle("POST /channels/{id}/tasks", drive, func(w http.ResponseWriter, r *http.Request) {

@@ -29,6 +29,12 @@ type Channel struct {
 	Dir    string `json:"dir"`              // where its worker works: a clone of Repo, or Repo
 	Branch string `json:"branch,omitempty"` // the clone's branch ("" = no clone)
 	Agent  string `json:"agent"`
+	// Luiz's standing instructions for the channel's worker, sent ahead of
+	// each task; and how the channel looks in the app (an SF Symbol name or
+	// "check", and an RRGGBB colour). Set with UpdateChannel.
+	Instructions string `json:"instructions,omitempty"`
+	Icon         string `json:"icon,omitempty"`
+	Color        string `json:"color,omitempty"`
 	// Pending: the main session asked for it and Luiz has not answered.
 	Pending   bool      `json:"pending,omitempty"`
 	Archived  bool      `json:"archived,omitempty"`
@@ -81,6 +87,14 @@ const (
 )
 
 var channelNameRe = regexp.MustCompile(`^[a-z0-9-]{1,32}$`)
+
+var (
+	channelIconRe  = regexp.MustCompile(`^[a-z0-9]+(\.[a-z0-9]+)*$`)
+	channelColorRe = regexp.MustCompile(`^[0-9A-Fa-f]{6}$`)
+)
+
+// instructionsMax caps a channel's instructions (they go with every task).
+const instructionsMax = 4000
 
 // errNoRoom marks a start refused for lack of memory: the task waits.
 var errNoRoom = errors.New("no room")
@@ -164,6 +178,63 @@ func (s *Server) CreateChannel(name, folder, topic, agentName string, caller aut
 	s.emit(Event{Type: "channel.created", Channel: ch.ID, Text: ch.Name})
 	s.saveLocked()
 	return *ch, nil
+}
+
+// ChannelUpdate is what UpdateChannel changes: a nil field keeps its value,
+// an empty one clears it.
+type ChannelUpdate struct {
+	Instructions *string `json:"instructions"`
+	Icon         *string `json:"icon"`
+	Color        *string `json:"color"`
+}
+
+// UpdateChannel sets a channel's instructions, icon and colour.
+func (s *Server) UpdateChannel(ref string, in ChannelUpdate) (Channel, error) {
+	if in.Instructions != nil {
+		v := strings.TrimSpace(*in.Instructions)
+		if n := len([]rune(v)); n > instructionsMax {
+			return Channel{}, fmt.Errorf("instructions are at most %d characters, not %d", instructionsMax, n)
+		}
+		in.Instructions = &v
+	}
+	if in.Icon != nil && *in.Icon != "" && (len(*in.Icon) > 64 || !channelIconRe.MatchString(*in.Icon)) {
+		return Channel{}, fmt.Errorf("an icon is a symbol name like folder or chart.bar, not %q", *in.Icon)
+	}
+	if in.Color != nil && *in.Color != "" && !channelColorRe.MatchString(*in.Color) {
+		return Channel{}, fmt.Errorf("a colour is six hex digits (RRGGBB), not %q", *in.Color)
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	ch, err := s.findChannelLocked(ref)
+	if err != nil {
+		return Channel{}, err
+	}
+	if in.Instructions != nil {
+		ch.Instructions = *in.Instructions
+	}
+	if in.Icon != nil {
+		ch.Icon = *in.Icon
+	}
+	if in.Color != nil {
+		ch.Color = strings.ToUpper(*in.Color)
+	}
+	s.emit(Event{Type: "channel.updated", Channel: ch.ID, Text: ch.Name})
+	s.saveLocked()
+	return *ch, nil
+}
+
+// channelInstructionsLocked is what goes ahead of a channel task's text:
+// the channel's instructions, marked, or "".
+func (s *Server) channelInstructionsLocked(t *Task) string {
+	if t.Channel == "" {
+		return ""
+	}
+	ch, err := s.findChannelLocked(t.Channel)
+	if err != nil || ch.Instructions == "" {
+		return ""
+	}
+	return "[#" + ch.Name + " channel instructions: follow them for this task]\n" +
+		ch.Instructions + "\n[end of channel instructions]\n\n"
 }
 
 // AnswerChannel approves or denies a channel the main session asked for.
@@ -545,7 +616,7 @@ func (s *Server) dispatchLocked(now time.Time) []*Session {
 		ns := &Session{
 			ID: id, Name: "#" + ch.Name, Agent: ch.Agent, Dir: ch.Dir, Channel: ch.ID,
 			Terminal: "sb-" + id, Log: filepath.Join(s.cfg.StateDir, "sessions", id, "terminal.log"),
-			Status: SessStarting, Launching: true, StartedBy: "channel", Created: now, Updated: now,
+			Status: SessStarting, Launching: true, StartedBy: "channel", Created: now, Updated: now, ActiveAt: now,
 		}
 		s.reg.Sessions = append(s.reg.Sessions, ns)
 		s.emit(Event{Type: "session.launching", Session: id, Text: ch.Agent + " in " + ch.Dir})
