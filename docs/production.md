@@ -940,3 +940,26 @@ two weeks of work, a few hundred tasks today, so a save stays a few ms.
    new fields are kept by its saves). Its new sessions use `cat >>` again
    and `events.jsonl` grows again; the `pipe-log` processes of sessions
    started meanwhile keep running until those sessions end.
+
+## Step 4: CI
+
+`.forgejo/workflows/ci.yml` runs on every push to main (and by hand,
+`workflow_dispatch`): `make ci`, which is gofmt (`make fmt-check`, over
+the tracked `.go` files), `go vet ./...`, `go test -race ./...` and
+`make build` (the server and every sb-node). Run `make ci` before
+pushing; it is the same list.
+
+It follows the other repos on this Forgejo (mumble-neo): runner label
+`docker`, the Playwright noble image, Go downloaded from go.dev at the
+version in `go.mod` (`GO_VERSION` in the workflow: keep the two in step).
+
+- **No `pull_request` trigger**, on purpose, as in mumble-neo: the
+  `docker` runner reaches the host's Docker socket, so a pull request from
+  a fork could run code on that host. Work lands by pushing to main.
+- **The iOS app is not in CI.** It needs Xcode, so macOS, and the runner
+  is Linux. `make ios` and `make ios-test` stay local, on this Mac.
+- **What skips on the runner:** tests that need tmux (the lifecycle and
+  retention tests in `cmd/switchboard`) or docker (the live structured
+  test, and `make machines-test`, which CI does not run), and the
+  launchd/plutil checks, which run on macOS only. `make ci` on this Mac
+  runs them.

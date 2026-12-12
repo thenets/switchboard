@@ -1,0 +1,53 @@
+# CI for switchboard: the Go server's checks on every push to main, the same
+# ones `make ci` runs locally: gofmt, go vet, go test -race and make build.
+# The iOS app (ios/) is not built here: it needs Xcode on macOS and the
+# runner is Linux (docs/production.md, "Step 4: CI").
+#
+# Runner assumptions, as in the other repos on this Forgejo (mumble-neo,
+# dist): the runner config is not in this repo.
+#   - A Forgejo runner with the label `docker`. The job runs in the
+#     Playwright image mumble-neo's workflows use (Ubuntu noble, with node,
+#     which actions/checkout needs).
+#   - No Go toolchain on the runner: the job downloads Go GO_VERSION from
+#     go.dev, and apt installs gcc (go test -race needs cgo), make, git,
+#     perl (shasum, for make sb-node) and ssh-keygen (internal/machines'
+#     tests). So the runner needs outbound HTTPS.
+#   - tmux and docker are not installed: the tests that need them skip.
+
+name: ci
+
+on:
+  # No pull_request trigger, on purpose, as in mumble-neo: the `docker`
+  # runner reaches the host's Docker socket, so a pull request from a fork
+  # could run code on that host. The project lands work by pushing to main.
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+env:
+  # Keep in step with go.mod's go line.
+  GO_VERSION: "1.27.2"
+
+jobs:
+  go:
+    name: gofmt + vet + test -race + build
+    runs-on: docker
+    container:
+      image: mcr.microsoft.com/playwright:v1.63.0-noble
+    steps:
+      - name: Install Go, gcc, make, git, perl and ssh-keygen
+        shell: bash
+        run: |
+          set -euo pipefail
+          apt-get update -qq
+          apt-get install -y -qq --no-install-recommends \
+            ca-certificates curl gcc libc6-dev git make perl openssh-client
+          curl -fsSL "https://go.dev/dl/go${GO_VERSION}.linux-$(dpkg --print-architecture).tar.gz" | tar -C /usr/local -xz
+          echo "/usr/local/go/bin" >> "$GITHUB_PATH"
+      - uses: actions/checkout@v4
+        with:
+          # make build stamps BUILD = git rev-list --count HEAD.
+          fetch-depth: 0
+      - run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
+      - run: go version
+      - run: make ci

@@ -1,4 +1,4 @@
-.PHONY: build test agent-images sb-node machines-test version
+.PHONY: build test ci fmt-check agent-images sb-node machines-test version
 
 # Version stamping (internal/version, docs/production.md §1). Every Go
 # binary built here carries the same three values:
@@ -27,6 +27,19 @@ version:
 test:
 	go vet ./...
 	go test ./...
+
+# ci: the checks .forgejo/workflows/ci.yml runs on every push to main, to
+# run here before pushing. The iOS app is not in it (docs/production.md,
+# "Step 4: CI").
+ci: fmt-check
+	go vet ./...
+	go test -race ./...
+	$(MAKE) build
+
+# fmt-check: fails, listing them, when tracked Go files are not gofmt'ed.
+fmt-check:
+	@out=$$(git ls-files -z '*.go' | xargs -0 gofmt -l); \
+	if [ -n "$$out" ]; then echo "gofmt needed:"; echo "$$out"; exit 1; fi
 
 # sb-node for every machine the server can reach: 3 OSes x 2 CPUs, static,
 # with a SHA-256 list the server checks before copying one.
