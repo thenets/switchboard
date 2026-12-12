@@ -145,6 +145,22 @@ enum Theme {
     /// The sheet grabber's fill (`sizeGrabber`). The page grabber is `textTertiary`.
     static let grabber = Color(hex: 0x504F54)
 
+    // MARK: Brand: the Voice Prompt identity (foundations §3.9)
+    // The mark's colours (VoicePromptMark). Lime is voice and live: the
+    // mark's chevron and cursor, its bars while listening. It does not
+    // replace `accent`, which still marks "needs you".
+
+    /// The app icon's background.
+    static let brandVoid = Color(hex: 0x0D1014)
+    /// The mark's bars and the wordmark.
+    static let brandPaper = Color(hex: 0xECEFF3)
+    static let brandMist = Color(hex: 0xA4ADBA)
+    static let brandLime = Color(hex: 0xC5F03C)
+    /// Lime on a light surface (the white talk button).
+    static let brandLimeDeep = Color(hex: 0x5F8000)
+    /// The bright head of a working column.
+    static let brandLimeHead = Color(hex: 0xF2FFD2)
+
     // MARK: Channel colours
 
     static let channel1 = Color(hex: 0xE56E9A)  // pink

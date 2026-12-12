@@ -191,6 +191,13 @@ y 100 and the strip at 148–252. The cards follow at 268 and 392.
 
 ### 3.4 Voice conversation
 
+> **Superseded (Voice Prompt identity):** the orange orb is gone. Above the
+> input the app now draws the Voice Prompt mark (52 pt) in the call's state,
+> with the state's name under it in JetBrains Mono ("Connecting…",
+> "Listening", "Working on it", "Replying", "Muted"); the talk button
+> carries the mark on light. See foundations §3.9. The orb's measurements
+> below (and §6.7–6.10) are kept as the record of the reference.
+
 | Part | Value |
 |---|---|
 | Bar | `sizeComposer` (52), y 716…768. Field capsule x 16…266 (250 wide). Mic disc x 274…326 (52). × disc x 334…386 (52). `space8` (8) gaps. All three are Liquid Glass, `glassField` (discs read #1E1E1E–#222222 over black), the same rim as the field |

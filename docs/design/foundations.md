@@ -126,7 +126,7 @@ token is translucent over the backdrop named in the table.
 
 | Token | Hex | Where (s) |
 |---|---|---|
-| `accent` | `#D46A4D` | logo disc (1.5, 22), voice orb at full brightness (58), channel-tag hook, Make caret and typing drawing |
+| `accent` | `#D46A4D` | (was the logo disc and the voice orb, now the Voice Prompt mark, §3.9) channel-tag hook, Make caret and typing drawing |
 | `accentBright` | `#EA754F` | orange glyphs and labels on dark: channel-tag icon (#E9764F), #infra tag glyph (#EB754F), Make type-chip label (#EF7652) and globe (#F8734E) |
 | `accentButton` | `#BE5437` | the Make tab's floating + button (121) |
 | `accentDot` | `#B05035` | every orange dot: the apps badge (#B35034), the Tasks tab badge, the inline link status dot (#B05033), the Sessions unread dot (#B24F33) |
@@ -347,6 +347,55 @@ All corners are continuous (squircle), accurate to about ±2 pt.
 | Context menu | native `.contextMenu`, destructive row `destructive` | 154 |
 | Segmented | system `Picker(.segmented)`, `segmentTrack` / `segmentThumb` | session/host Details sheet (video 2) |
 | Toggles | none appear in either video | — |
+
+### 3.9 Brand: the Voice Prompt mark
+
+The identity the owner chose ("Voice Prompt"): one mark joins a command
+chevron (every request starts as a prompt), three voice bars (his voice, as
+a live waveform) and a cursor (an agent, ready for the next instruction). It
+is drawn in code (`ios/Sources/Mark.swift`, `VoicePromptMark`) so it can move.
+
+**Geometry** (a 100 × 100 box): chevron `M14 32 L30 50 L14 68`, stroke 9,
+round caps and joins; bars at x 40 / 54 / 68, 8 wide, 24 / 52 / 32 tall,
+centred on y 50, radius 4; cursor x 82, y 40, 9 × 20, radius 2.
+
+| Token | Hex | Where |
+|---|---|---|
+| `brandVoid` | `#0D1014` | app icon background; the mark's bars on light |
+| `brandPaper` | `#ECEFF3` | the mark's bars; the wordmark |
+| `brandMist` | `#A4ADBA` | secondary text beside the mark |
+| `brandLime` | `#C5F03C` | chevron and cursor; the bars while listening. Lime is **voice and live** |
+| `brandLimeDeep` | `#5F8000` | lime on a light surface (the white talk button) |
+| `brandLimeHead` | `#F2FFD2` | the bright head of a working column |
+
+Lime does **not** replace `accent`: `accent` keeps marking "needs you"
+(the identity gives that role to its amber, not to lime).
+
+**Type.** The wordmark is "switchboard", lower case, JetBrains Mono Bold,
+tracked −0.02 em; the mark's state labels are JetBrains Mono Bold; the
+voice row's label is Inter Medium. Both faces are bundled
+(`ios/Sources/Fonts`, SIL OFL 1.1, licences beside them); everything else
+stays on the system font.
+
+**States** (the identity's Motion board; `MarkMotion`, 30 fps, colour and
+opacity changes cross-fade over 0.3 s `ease`):
+
+| State | App state | Motion |
+|---|---|---|
+| idle | nothing live; a call connecting or muted; a session idle or waiting | cursor blinks (1.1 s, on 56 %); bars breathe 0.8 ↔ 1 over 3.6 s, ease-in-out, a third of a period apart |
+| listening | call `listening` / `asking` | bars lime, 0.35 ↔ 1.25 alternating (0.46 / 0.58 / 0.39 s); with the mic level they follow it (silence 0.35, full voice ≈1.25, 35 % of the swing kept as rhythm); chevron leans 3 units over 0.9 s; cursor steady |
+| working | call `sending` / `waiting`; a session busy | bars give way to 3 columns of lime characters (JetBrains Mono, 13 units) with a bright head falling every 80 ms and a fading trail (1, 0.9, 0.6, 0.35, 0.15, then 0.06); cursor blinks 0.5 s; chevron at 45 % |
+| replying | call `speaking` | white bars 0.55 ↔ 1.05 alternating (0.8 / 1.05 / 0.7 s), following the playback level when there is one; chevron at 45 % |
+
+Reduce Motion holds the mark still; the state still shows (lime bars,
+characters, a dimmed chevron). `SB_MARK_STATE=idle|listening|working|replying`
+(DEBUG) holds every mark that follows a state in one, for screenshots.
+
+**Where it is.** The app icon (`ios/design/icon.py`, the box at 82/128 of
+the icon on Void); the top bar's logo button and the access page (idle);
+the sidebar's lockup (mark + wordmark); the composer's talk button (on
+light); above the input in a voice conversation, with the state's name
+under it; the voice row on other screens; the floating working card's chip.
 
 ## 4. States and variants
 

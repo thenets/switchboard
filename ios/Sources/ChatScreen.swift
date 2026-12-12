@@ -638,6 +638,8 @@ struct ChatScreen: View {
             error = nil
         } catch {
             self.error = error.localizedDescription
+            // SB_SAMPLE_FLOAT with SB_OFFLINE: the sample cards still float.
+            if ChatDemo.floating && workers.isEmpty { workers = ChatDemo.floatWorkers }
         }
     }
 

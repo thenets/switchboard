@@ -37,7 +37,7 @@ final class VoiceModeUITests: XCTestCase {
         shot("v2-listening")
 
         // Sent: the main session thinks, then reads its answer.
-        XCTAssertTrue(wait(20) { ["Thinking", "Speaking"].contains(orb.label) || !orb.exists },
+        XCTAssertTrue(wait(20) { ["Working", "Replying"].contains(orb.label) || !orb.exists },
                       "its turn: \(orb.label)")
         shot("v3-thinking")
 

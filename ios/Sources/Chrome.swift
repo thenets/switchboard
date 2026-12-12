@@ -90,30 +90,23 @@ struct Pressable: ButtonStyle {
 
 // MARK: - Logo and glyphs
 
-/// Switchboard's logo: an orange disc with a white wave across it.
+/// Switchboard's logo: the Voice Prompt mark (Mark.swift), idle unless
+/// told otherwise (SB_MARK_STATE holds every mark in one state).
 struct SwitchboardLogo: View {
     var size: CGFloat = 37
+    var state: MarkState = .idle
 
     var body: some View {
-        Canvas { ctx, s in
-            let w = s.width, h = s.height
-            let d = w * 0.62
-            ctx.fill(Path(ellipseIn: CGRect(x: (w - d) / 2 + w * 0.02, y: (h - d) / 2, width: d, height: d)),
-                     with: .color(Theme.accent))
-            var wave = Path()
-            let y = h * 0.5
-            wave.move(to: CGPoint(x: w * 0.03, y: y - h * 0.02))
-            wave.addCurve(to: CGPoint(x: w * 0.5, y: y + h * 0.04),
-                          control1: CGPoint(x: w * 0.2, y: y - h * 0.16),
-                          control2: CGPoint(x: w * 0.33, y: y + h * 0.2))
-            wave.addCurve(to: CGPoint(x: w * 0.97, y: y - h * 0.06),
-                          control1: CGPoint(x: w * 0.67, y: y - h * 0.12),
-                          control2: CGPoint(x: w * 0.82, y: y - h * 0.24))
-            ctx.stroke(wave, with: .color(Color(hex: 0xF8F5F2)),
-                       style: StrokeStyle(lineWidth: w * 0.078, lineCap: .round))
-        }
-        .frame(width: size, height: size)
-        .accessibilityHidden(true)
+        VoicePromptMark(state: shownState)
+            .frame(width: size, height: size)
+            .accessibilityHidden(true)
+    }
+
+    private var shownState: MarkState {
+        #if DEBUG
+        if let hook = MarkState.hook { return hook }
+        #endif
+        return state
     }
 }
 
@@ -402,6 +395,10 @@ struct ScrimTop: View {
 /// mic disc and a × disc (`sizeComposer`), `space8` apart.
 struct VoiceRow: View {
     let muted: Bool
+    /// The conversation's state, shown by the mark at the pill's left.
+    var state: MarkState = .idle
+    /// The live level the mark's bars follow (VoiceMode.level).
+    var level: (@MainActor (Date) -> Double?)? = nil
     /// Tap on the pill: back to the main chat, where the orb is.
     let onOpen: () -> Void
     let onMute: () -> Void
@@ -415,15 +412,14 @@ struct VoiceRow: View {
             HStack(spacing: Theme.space8) {
                 Button(action: onOpen) {
                     HStack(spacing: 0) {
-                        WaveGlyph(color: Theme.iconPrimary, scale: 1)
-                            .frame(width: 32)
-                            .padding(.leading, 12)
+                        VoicePromptMark(state: shownState, level: level)
+                            .frame(width: 26, height: 26)
+                            .padding(.leading, 14)
                         Text("Voice mode is active")
-                            .font(Typography.subhead.font.weight(.medium))
-                            .tracking(0.2)
+                            .font(BrandFont.interface(14, relativeTo: .subheadline))
                             .foregroundStyle(Theme.textPrimary)
                             .lineLimit(1)
-                            .padding(.leading, 4)
+                            .padding(.leading, 8)
                         Spacer(minLength: 0)
                     }
                     .frame(height: Theme.sizeComposer)
@@ -462,6 +458,13 @@ struct VoiceRow: View {
         }
         .padding(.horizontal, Theme.marginScreen)
         .frame(height: Theme.sizeComposer)
+    }
+
+    private var shownState: MarkState {
+        #if DEBUG
+        if let hook = MarkState.hook { return hook }
+        #endif
+        return state
     }
 
     /// The discs merge back into the pill (`motion.morph`), then the row
@@ -522,6 +525,8 @@ struct VoiceRowSlot: View {
 
     var body: some View {
         VoiceRow(muted: voice.call?.muted ?? false,
+                 state: voice.call.map { MarkState(phase: $0.phase) } ?? .idle,
+                 level: { voice.level(at: $0) },
                  onOpen: onOpen,
                  onMute: { voice.call?.muted.toggle() },
                  onEnd: onEnd)

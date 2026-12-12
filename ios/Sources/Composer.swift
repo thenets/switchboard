@@ -441,7 +441,9 @@ struct Composer: View {
                     voicePressed = false
                 }
             } label: {
-                WaveGlyph(color: Theme.iconOnLight)
+                // The talk button carries the mark (on light: deep lime and void).
+                VoicePromptMark(state: .idle, palette: .onLight)
+                    .frame(width: 24, height: 24)
             }
             .buttonStyle(OnLightDisc(holding: voicePressed))
             .disabled(voicePressed)
@@ -638,28 +640,6 @@ struct Composer: View {
 }
 
 // MARK: - pieces
-
-/// The five-bar waveform glyph of the voice button (composer.md §3.1):
-/// bars 1.3 pt wide, 2.3 / 7.3 / 17.7 / 7.3 / 2.3 pt tall, 4.1 pt apart
-/// centre to centre, at `scale` 1. The ended row draws it at 11.3 pt
-/// (`scale` ≈ 0.64), the voice row at 18.
-struct WaveGlyph: View {
-    let color: Color
-    var scale: CGFloat = 1
-
-    static let heights: [CGFloat] = [2.3, 7.3, 17.7, 7.3, 2.3]
-    static let barWidth: CGFloat = 1.3
-    static let pitch: CGFloat = 4.1
-
-    var body: some View {
-        HStack(spacing: (Self.pitch - Self.barWidth) * scale) {
-            ForEach(Array(Self.heights.enumerated()), id: \.offset) { _, h in
-                Capsule().fill(color).frame(width: Self.barWidth * scale, height: max(Self.barWidth, h) * scale)
-            }
-        }
-        .accessibilityHidden(true)
-    }
-}
 
 /// What the dictation waveform draws: one sample per tick, newest on the
 /// right; loud ones are bars, quiet ones dots. Each sample is the

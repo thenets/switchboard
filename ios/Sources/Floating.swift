@@ -885,6 +885,13 @@ struct NeedsYouCard: View {
 
     // MARK: working
 
+    private var markState: MarkState {
+        #if DEBUG
+        if let hook = MarkState.hook { return hook }
+        #endif
+        return MarkState(sessionStatus: worker.status)
+    }
+
     private var workingCard: some View {
         ZStack(alignment: .topLeading) {
             Theme.bg
@@ -912,9 +919,10 @@ struct NeedsYouCard: View {
     private var workingChip: some View {
         HStack(spacing: 0) {
             VStack(alignment: .leading, spacing: 0) {
-                HStack(spacing: 6) {
-                    Image(systemName: "chevron.left.forwardslash.chevron.right")
-                        .font(.system(size: 8, weight: .bold))
+                HStack(spacing: 4) {
+                    // The mark in the session's state: working while it runs.
+                    VoicePromptMark(state: markState, animated: front)
+                        .frame(width: 13, height: 13)
                     Text(worker.label)
                         .font(Typography.caption2.font.weight(.semibold))
                         .lineLimit(1).truncationMode(.tail)

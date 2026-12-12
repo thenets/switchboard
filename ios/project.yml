@@ -20,6 +20,9 @@ targets:
         # Only standard TLS (URLSession), which is exempt from export rules.
         ITSAppUsesNonExemptEncryption: false
         UILaunchScreen: {}
+        # The identity's faces (Sources/Fonts, SIL OFL 1.1; licences beside
+        # them): the wordmark and mark labels, nothing else (Mark.swift BrandFont).
+        UIAppFonts: [JetBrainsMono-Bold.ttf, Inter-Medium.ttf]
         # A voice conversation keeps going with the screen locked.
         UIBackgroundModes: [audio]
         UISupportedInterfaceOrientations: [UIInterfaceOrientationPortrait]
@@ -39,7 +42,7 @@ targets:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: org.thenets.switchboard
         CURRENT_PROJECT_VERSION: "1"  # `make testflight` sets a timestamp
-        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon  # drawn by ios/design/icon.py
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon  # drawn by ios/design/icon.py (the Voice Prompt mark)
         TARGETED_DEVICE_FAMILY: "1"
         GENERATE_INFOPLIST_FILE: NO
         CODE_SIGN_STYLE: Automatic

@@ -124,38 +124,6 @@ private enum SB {
 
 // MARK: - Glyphs
 
-/// The app's logo: an orange disc with a white wave across it.
-struct SidebarLogo: View {
-    var size: CGFloat = 26
-    /// How far the wave runs, as a share of the disc.
-    var span: CGFloat = 1.3
-
-    var body: some View {
-        ZStack {
-            Circle().fill(Theme.accent).frame(width: size, height: size)
-            SidebarWave()
-                .stroke(.white, style: StrokeStyle(lineWidth: max(2, size * 0.085), lineCap: .round))
-                .frame(width: size * span, height: size * 0.3)
-        }
-        .frame(width: size * max(span, 1), height: size)
-        .accessibilityHidden(true)
-    }
-}
-
-private struct SidebarWave: Shape {
-    func path(in r: CGRect) -> Path {
-        var p = Path()
-        let steps = 40
-        for i in 0...steps {
-            let t = Double(i) / Double(steps)
-            let x = r.minX + r.width * t
-            let y = r.midY - sin(t * 2 * .pi) * r.height / 2
-            if i == 0 { p.move(to: CGPoint(x: x, y: y)) } else { p.addLine(to: CGPoint(x: x, y: y)) }
-        }
-        return p
-    }
-}
-
 /// A box with a tick that runs out past its top right corner.
 private struct SidebarCheckBox: View {
     let color: Color
@@ -310,18 +278,13 @@ struct SidebarView: View {
 
     private var panel: some View {
         VStack(alignment: .leading, spacing: 0) {
-            // Logo x 26.7–58, y 96–121; "Switchboard" from x 65.
-            HStack(spacing: 0) {
-                SidebarLogo(size: 25, span: 1.25).frame(width: 31.3).padding(.leading, 26.7)
-                Text("Switchboard")
-                    .typeStyle(Typography.title)
-                    .foregroundStyle(Theme.textPrimary)
-                    .padding(.leading, 7)
-            }
-            .frame(height: 25)
-            .padding(.top, 34)
-            .opacity(shown ? 1 : 0)
-            .animation(entrance(0), value: shown)
+            // The lockup: the mark and "switchboard" from x 26.7, y 96–121.
+            MarkLockup(size: 19)
+                .padding(.leading, 24)
+                .frame(height: 30)
+                .padding(.top, 31.5)
+                .opacity(shown ? 1 : 0)
+                .animation(entrance(0), value: shown)
             // The header rule at y 138, x 20–314.
             Rectangle().fill(Theme.separatorStrong).frame(height: Theme.separatorStrongWidth)
                 .padding(.leading, 20).padding(.trailing, SB.panelWidth - 314)
@@ -921,13 +884,13 @@ struct AccessSheet: View {
     private var header: some View {
         ZStack(alignment: .topLeading) {
             VStack(spacing: 0) {
-                SwitchboardLogo(size: 54)
+                // The stacked lockup (the identity's splash and about).
+                SwitchboardLogo(size: 60)
                     .frame(width: Theme.sizeBigLogo, height: Theme.sizeBigLogo)
                     .chromeGlass(Circle(), interactive: false)
-                Text("Switchboard")
-                    .typeStyle(Typography.title)
-                    .foregroundStyle(Theme.textPrimary)
+                Wordmark(size: 20)
                     .padding(.top, 14)
+                    .accessibilityLabel("Switchboard")
             }
             .frame(maxWidth: .infinity)
             .padding(.top, 13)
