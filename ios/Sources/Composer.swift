@@ -107,7 +107,8 @@ struct Composer: View {
         .animation(.snappy(duration: 0.3), value: ended)
         .sheet(isPresented: $showAdd) { AddToChatSheet() }
         .sensoryFeedback(.impact(weight: .light), trigger: voiceMode.call?.lastSaid)
-        .task { await resolve() }
+        // Again when the host learns which session it is (it loads it first).
+        .task(id: sessionID) { await resolve() }
         .task { await voiceFileTest() }
         .task {
             if ProcessInfo.processInfo.environment["SB_CALL"] == "1" { await startConversation() }

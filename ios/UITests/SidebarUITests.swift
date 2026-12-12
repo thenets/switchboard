@@ -11,7 +11,7 @@ final class SidebarUITests: XCTestCase {
         app.launch()
 
         // The menu button, top left in the top bar.
-        let menu = app.buttons["line.3.horizontal"].firstMatch
+        let menu = app.buttons["Channels"].firstMatch
         XCTAssertTrue(menu.waitForExistence(timeout: 15))
         menu.tap()
 
@@ -83,9 +83,9 @@ final class SidebarUITests: XCTestCase {
         let app = XCUIApplication()
         app.launchEnvironment = ["SB_SAMPLE_CHANNELS": "1"]
         app.launch()
-        XCTAssertTrue(app.buttons["line.3.horizontal"].firstMatch.waitForExistence(timeout: 15))
+        XCTAssertTrue(app.buttons["Channels"].firstMatch.waitForExistence(timeout: 15))
         // The logo, in the middle of the top bar.
-        app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.1)).tap()
+        app.buttons["Switchboard"].firstMatch.tap()
         XCTAssertTrue(app.staticTexts["What Switchboard has access to"].waitForExistence(timeout: 5))
         sleep(1)
         shot("6-access")

@@ -80,7 +80,8 @@ final class RenameUITests: XCTestCase {
         app.buttons["More"].tap()
         let open = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'more-Open in '")).firstMatch
         tapWhenReady(open)
-        XCTAssertTrue(wait(10) { !title.isHittable || !title.exists }, "the terminal opened over the page")
+        XCTAssertTrue(app.buttons["Type into the terminal"].firstMatch.waitForExistence(timeout: 10),
+                      "the terminal opened")
     }
 
     /// Screenshots for comparing with the recording (sample rows on).
