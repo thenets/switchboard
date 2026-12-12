@@ -30,8 +30,9 @@ Pending:
    releases on dist.thenets.org", below).
 3. **A self-updater**: runs the new binary's selftest, swaps a `current`
    symlink, keeps the new build only if `/health` is green within 60 s,
-   else rolls back. Not built.
-4. **An iPhone card** fed by `GET /version` (and `/health`). Not built.
+   else rolls back. Built ("Step 7: the self-updater", below).
+4. **An iPhone card** fed by `GET /update`, on the access page. Built
+   (step 7).
 
 ## Step 1a: Version, health and a graceful stop
 
@@ -1282,9 +1283,9 @@ if err == nil && m.Build > version.Build {
 ```
 
 The dist repository is private, so a module that imports it needs
-`GOPRIVATE=git.thenets.org` and git over SSH to it (`git config
-url."ssh://git@git.thenets.org/".insteadOf "https://git.thenets.org/"`),
-here and on the CI runner.
+`GOPRIVATE=git.thenets.org` and git over SSH to it, here and on the CI
+runner. Switchboard does not import it: step 7 uses a copy,
+`internal/distupdate` ("Step 7", "dist's code").
 
 **The tarball.** No top-level folder; it unpacks as is into
 `~/.local/share/switchboard/versions/<version>/`, the layout `switchboard
@@ -1344,3 +1345,299 @@ unlisted, no appcast) published beside a listed app leaves `index.json`
 and `index.html` byte-identical, and `pkg/update` refuses a tampered
 manifest, a tampered file, another key, a missing signature, another
 app's manifest and schema 2.
+
+## Step 7: the self-updater
+
+`internal/update`, `cmd/switchboard/update.go`, the routes in
+`internal/server/update.go`, and the update card on the iPhone's access
+page (`ios/Sources/UpdateCard.swift`). The server checks the feed of step 6
+and **tells** the app an update exists. It applies one only when Luiz taps
+Update (or runs `switchboard update apply`). Builds decide what is newer,
+never version strings.
+
+### Owner decisions
+
+- **Policy notify** is the default: check, download, verify and stage, then
+  wait for the owner. `auto` exists (it applies what notify would offer,
+  but never one that needs a newer app) and is off; `off` checks only on
+  demand.
+- **Only the owner applies.** `POST /update/apply` is owner-only (the
+  `owner` right), and `update.Updater.Apply` checks again that the caller
+  is an owner's paired device (role owner and a device id): the main
+  session's token, an agent's token, and the token-less test caller are
+  refused. The action requests of the main session (`actions.go`) have no
+  update kind, so no request card, no `approve --request` and no spoken
+  "allow" (`voiceApproval`, which only answers those requests) reaches it.
+  `internal/server/update_test.go` checks the route rights, that no kind
+  spelled like an update can be filed, that "allow" with a request pending
+  applies nothing, and, by parsing the package, that the one call of
+  `Updater.Apply` is the route's. The main session may read `GET /update`
+  (to say an update exists), without the confirm token.
+- **A confirm token.** The owner's `GET /update` carries `confirm`, made per
+  offered build; apply must send it back, so a card shown for one build can
+  never apply another.
+
+### dist's code
+
+The checking code is dist's `pkg/update` (with the part of `pkg/manifest`
+it uses), **copied** into `internal/distupdate` from dist commit `27df771`
+(`27df7718fef44551e5534e24dc60dcc669ae181d`), not imported: dist is a
+private module, and the CI runner has no credentials for it. Vendoring
+(`go mod vendor`) would also have worked, but it puts every dependency in
+`vendor/` and still needs dist in `go.mod` and `go.sum`, which every
+`go get` then has to fetch. The copy is 2 files, standard library only.
+`internal/distupdate/update_test.go` is dist's own test, adapted;
+`pin_test.go` pins its behaviour with a fixed throwaway key (a manifest
+and a file whose ed25519 signatures are constants; every flipped byte
+refused; a file changed, the wrong arch) and checks it imports nothing
+outside the standard library. To take a newer dist, copy the two files
+again, keep the package line, and run the tests.
+
+### Configuration
+
+`~/.config/switchboard/update.json`, every field optional, read at start:
+
+```json
+{"channel": "stable", "policy": "notify", "feed": "https://dist.thenets.org", "interval": "6h", "selftest_serve": true}
+```
+
+`channel` `stable` (default) or `beta`; `policy` `notify` (default), `auto`
+or `off`; `interval` at least `10m`. The public key is compiled in (dist's
+`keys/dist.pub`, `update.SiteKey`); no file changes it.
+
+### Checking
+
+First 2 minutes after start, then every 6 h, and on demand (`POST
+/update/check`, "Check now", `switchboard update check`):
+
+1. Fetch `<feed>/switchboard/<channel>/manifest.json` and its `.sig`;
+   verify the signature over the exact bytes before parsing (a bad one is
+   retried once after 5 s). **A 404 is "no release yet"**: `no_release`
+   true, no error, logged once at info and then at debug only.
+2. `build` not above the running build: up to date.
+3. Pick this OS/arch's `tar.gz`; none: blocked ("0.2.0 has no build for
+   macos/arm64").
+4. Download into `versions/.download-*` and check size, sha256 and its own
+   signature (nothing is kept on a mismatch); unpack defensively (regular
+   files and folders only, no absolute path, no `..`, modes 0755/0644, at
+   most 1 GiB) into `versions/.staging-*`; its `compat.json` must name the
+   manifest's version, build and commit; then rename it to
+   `versions/<version>/`. A folder of the same version that is not this
+   build (a dev install) is moved to `<version>.replaced-<time>`, unless it
+   is the running one. A build staged before is reused.
+5. Check `compat.json` against the running server (`update.Evaluate`).
+   Blocked, with the reason on the card:
+   - `min_from_build` above the running build ("0.3.0 needs build 160
+     (0.1.5) or newer to update from, and this server is build 155 (…):
+     install an intermediate release first");
+   - `schema` below the running schema (it could not read the state);
+   - the running sb-node protocol outside the new build's
+     `min_node_proto`..`node_proto` (the remote machines' daemons);
+   - `format` other than 1.
+
+   Warnings, shown but not blocking: a higher `schema` (a migration: the
+   snapshot is taken first), a different `api` (the app may need an
+   update), a different `relay_proto` (`make agent-images`), and
+   `min_app_build`. A release whose `min_app_build` is above the app's
+   build is held: apply refuses it, and the card says "Update the app
+   first".
+
+Each step goes to the server log (slog, `part=update`) and the diag
+timeline (`update.check`, `update.download`, `update.staged`,
+`update.blocked`, `update.apply.*`, `update.recover`, `update.healthy`).
+
+### Applying
+
+`POST /update/apply {"confirm", "app_build"}` checks the caller, the token,
+that nothing blocks it, the app's build, and that this server can restart
+itself: started by launchd as `org.thenets.switchboard` (`XPC_SERVICE_NAME`)
+or by systemd (`INVOCATION_ID`), and running from the `current` symlink.
+It answers 202 and goes on in the background (`apply.state` in the
+status):
+
+1. **selftest**: `<staged>/bin/switchboard version --json` must name the
+   release's version, build, commit and schema. Then (unless
+   `"selftest_serve": false`) a short `serve` of the staged binary on a
+   free `127.0.0.1` port, over a **copy of `registry.json` only** (no
+   `auth.json`, no `machines.json`, no TLS key: a new one is made in the
+   scratch folder), `--no-sandbox` (Docker untouched), its own tmux socket
+   (`sb-selftest-<random>`, killed after), no agents, and
+   `XDG_CONFIG_HOME`/`XDG_STATE_HOME`/`XDG_DATA_HOME` in a temporary
+   folder (no API key, no `client.json`). Its `/health` must answer as the
+   new build with `serving`, `registry`, `state_files` and `tick` green
+   within 30 s; then SIGTERM and the folder is removed. This proves it
+   starts here and reads (and migrates) the real registry. A failure
+   changes nothing: the card says "Update failed: the new build failed its
+   selftest, so nothing was changed: …".
+2. **backup**: `backup.Snapshot(state, <running version>)` →
+   `<state>/backups/pre-<version>/` (step 2b).
+3. The journal `<state>/update/apply.json` is written (`prepared`: from
+   and to, both folders, the snapshot, this pid).
+4. **swapping**: `current` → `versions/<new>` atomically (a new symlink
+   renamed over it); the journal says `swapped`.
+5. The **guard** is started: `versions/<old>/bin/switchboard update-guard`,
+   detached (`setsid`; its output in `<state>/update/guard.log`). It is
+   the old build, so the rollback never depends on the new one working.
+6. **restarting**: after a second (so the 202 and a last poll get out)
+   serve stops gracefully, as on SIGTERM, and exits 0. launchd's
+   `KeepAlive` (or the watchdog, within 10 s) starts `current`, the new
+   build. The guard also `launchctl kickstart`s it (a demand) once the old
+   one is gone, and every 10 s while it waits.
+
+Past the swap, a failure to write the journal or start the guard swaps
+back at once and says so; the old server keeps running.
+
+### Commit or roll back
+
+- The new build, starting (`update.Recover`, the first thing serve does,
+  before any state is read), finds the journal `swapped` and that it is
+  the `to` build: it writes its pid to `<state>/update/serve.pid`, starts a
+  guard from the old binary if none is alive, and, once listening, asks
+  its own `GET /health` every second. When every check but `docker` is
+  green (Docker is the VM's, Colima may still be starting) and the build
+  is its own, it writes the **healthy marker**
+  `<state>/update/healthy-<build>`. A failing answer is kept in
+  `health.txt` for the reason.
+- The guard waits up to **60 s** (from the start it asks for) for the
+  marker. Seen: `last.json` says `done`, the journal is removed.
+- Not seen: it claims `rollback-<build>` (a marker written in the same
+  instant wins over it), writes the journal `rollback` with the reason
+  ("0.2.0 (build 170) was not healthy within 1m0s: tick: …", or "it never
+  started"), swaps `current` back, stops the new server (SIGTERM, SIGKILL
+  after 20 s) and kickstarts the service. The old build starts, finds the
+  journal `rollback`, **restores the snapshot only if a state file's
+  schema moved** (otherwise the newer files are kept, as step 1 says), and
+  writes `last.json` `rolled_back` with the reason. The card says "Rolled
+  back to 0.1.0: …".
+
+**A crash anywhere** is finished on the next start, by whichever build
+starts:
+
+| Journal | Who starts | What happens |
+|---|---|---|
+| `prepared`, `current` still old | old | `failed`, "interrupted before the switch; nothing changed" |
+| `prepared`, `current` swapped | new | taken as `swapped` (below) |
+| `swapped` | new | pid written; a guard started from the old binary if none lives (a crash before the guard, or a reboot) |
+| `swapped`, `current` back on old | old | the rollback is finished |
+| `rollback` | old | snapshot restored if the schema moved; `rolled_back` |
+| `rollback`, `current` still new | new | swaps back and exits 1; launchd starts the old one |
+
+If no guard can be started at all (the old folder is gone), the new build
+commits itself once healthy, and says so.
+
+### Routes and CLI
+
+`GET /update` (owner, main; the token only for the owner), `POST
+/update/check` (owner), `POST /update/apply` (owner) — docs/contract.md,
+"Updates". CLI:
+
+```sh
+switchboard update              # status: current, available, blocked, staged, last apply
+switchboard update check        # ask the feed now
+switchboard update apply        # asks y/N; --yes; --app-build N when the release needs one
+```
+
+### The iPhone card
+
+On the access page, section "Server": "Server 0.1.0 (build 155)", the
+last check ("No release yet", "Check failed: …"), "Update available:
+0.2.0 (build 170)" with the blocked reason and the warnings, an Update
+button (only with a confirm token, not blocked, app new enough) behind a
+confirmation, then progress, "Updated to 0.2.0", "Rolled back to 0.1.0:
+<reason>" or "Update failed: <reason>"; "Check now". It polls every 2 s
+through the restart (connection errors are expected then), for up to 3
+minutes. Separately, "Update the app" when the server's own
+`min_app_build` is above the app's build. The card hides when the server
+has no `/update` (an older server). Tests: `ios/Tests/UpdateCardTests.swift`
+(22: decoding, every state, the model's polling).
+
+### Tests
+
+`go test ./internal/update ./internal/distupdate`, on temp folders only, a
+local feed (`httptest`) signed with a throwaway key, and fakes for launchd
+and processes (`System`) and the clock:
+
+- `TestNoReleaseIsNotAnError` (404, three checks, no error),
+  `TestStagesANewerBuild` (staged, executable, no leftovers, current
+  untouched, the token stable, an older build with a "newer" version not
+  offered), `TestSignatureFailure`, `TestHashMismatch` (nothing staged,
+  nothing left), `TestWrongArch`, `TestCompatMismatchRefused` (a signed
+  tarball whose compat.json lies), `TestCompatBlocks` (each rule, and a
+  blocked update has no token and can't be applied),
+  `TestUnsafeTarballRefused`;
+- `TestOnlyTheOwnerApplies` (main, agent, an owner without a device;
+  a bad token; not run by the service), `TestAppTooOld`,
+  `TestSelftestFailureDoesNotSwap`, `TestSuccessfulApply` (snapshot,
+  swap, the guard is the old binary, exit; the new build's Recover and
+  healthy marker; the guard commits), `TestFailedHealthRollsBack` (the
+  guard rolls back, stops the new server, the old build restores the
+  snapshot because the schema moved), `TestRollbackKeepsStateWhenSchemaDidNotMove`,
+  `TestCrashMidApplyRecovers` (three crash points),
+  `TestGuardSpawnFailureUndoesTheSwap`;
+- `TestNotifyNeverAppliesByItself` (30 days of checks on the fake clock:
+  offered, never applied), `TestAutoPolicyApplies`, `TestConfig`,
+  `TestHealthRule`;
+- `TestRealSelftest` runs the real selftest on a real build when
+  `SB_SELFTEST_DIR` names a folder with `bin/switchboard` (skipped in CI;
+  passed on this Mac with `make build`'s binary, on a scratch state).
+- `internal/server/update_test.go`: `TestUpdateRoutesOwnerOnly`,
+  `TestMainSessionCannotRequestAnUpdate`, `TestOnlyTheRouteAppliesAnUpdate`.
+
+### Known gaps
+
+- `update.json` is read at start: after changing it, restart the server.
+- The selftest's serve sees no remote machines and no Docker; those are
+  checked by the new build's `/health` only (docker not at all).
+- Old version folders and `backups/pre-*` snapshots are kept, never
+  pruned: remove old ones by hand once no session started under them
+  lives.
+- A new build that crashes before `Recover` while no guard runs (the guard
+  died, e.g. a reboot in the 60 s) stays crashing: `switchboard doctor`
+  and the crash log show it; swap back by hand (below).
+- The card refreshes when the access page opens; there is no push.
+
+### Rollout
+
+The updater lives in the server, so the first step is to install a server
+that has it. Nothing on dist.thenets.org is needed until step 4.
+
+1. Install this build as the service (from a clean checkout of main; the
+   server restarts, sessions keep running):
+
+   ```sh
+   cd ~/projects/switchboard && git pull && make ci
+   bin/switchboard install --lan --dry-run      # read it
+   bin/switchboard install --lan
+   bin/switchboard update                       # "no release on this channel yet" until one is published
+   ```
+
+2. Optional, to try releases on beta first:
+   `echo '{"channel":"beta"}' > ~/.config/switchboard/update.json`, then
+   `launchctl kickstart -k gui/$(id -u)/org.thenets.switchboard`.
+3. Install the iPhone app with the card (`make ios-install`); open the
+   access page: "Server … (build N)", "No release yet".
+4. When the VPN is up, publish a release **built from a later commit than
+   the installed one** (its build must be higher), as in step 6:
+
+   ```sh
+   git clone ~/projects/switchboard /tmp/sb-rel && cd /tmp/sb-rel   # a clean checkout of main
+   make release VERSION=0.1.0
+   make release-publish VERSION=0.1.0 DIST_CHANNEL=beta DIST=~/projects/dist/bin/dist
+   ```
+
+5. On the iPhone: Check now → "Update available: 0.1.0 (build N)" → Update
+   → confirm. Or `switchboard update check && switchboard update apply`.
+   Watch it with `switchboard logs -f` and
+   `tail -f ~/.local/state/switchboard/update/guard.log`. Within about a
+   minute the card says "Updated to 0.1.0"; `switchboard version` (of
+   `~/.local/share/switchboard/current/bin/switchboard`) and `switchboard
+   health` agree.
+6. Promote to stable when happy (`dist promote … --channel stable`), and
+   switch `update.json` back (or delete it).
+
+By hand, if ever needed (server stopped first:
+`launchctl bootout gui/$(id -u)/org.thenets.switchboard`):
+`ln -sfh versions/<old> ~/.local/share/switchboard/current` (macOS's
+`-h`: replace the link, don't follow it),
+`switchboard restore` or the `pre-<version>` snapshot if the schema moved,
+then `switchboard install --lan` again.

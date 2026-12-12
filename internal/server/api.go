@@ -529,6 +529,7 @@ func (s *Server) Handler() http.Handler {
 	})
 	handle("GET /events", read, s.serveEvents)
 	s.lifecycleRoutes(handle) // GET /version, GET /health (lifecycle.go)
+	s.updateRoutes(handle)    // GET /update, POST /update/check, /update/apply (update.go)
 	handle("POST /diag", owner, s.serveDiag)
 
 	// Remote machines (machines.go, docs/machines.md §2.4): Luiz alone

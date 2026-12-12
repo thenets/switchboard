@@ -507,6 +507,35 @@ above. A second signal quits at once.
 - CLI: `switchboard version [--json]` (this binary, no server needed),
   `switchboard health [--json]` (exit 0 well, 1 not or unreachable).
 
+## Updates
+
+docs/production.md, "Step 7" (internal/update).
+
+- `GET /update` (owner, main): `{"policy", "channel", "current":
+  {"version", "build", "commit"}, "min_app_build", "checking",
+  "last_check", "last_error", "no_release", "available": {"version",
+  "build", "commit", "published", "notes", "min_app_build", "api",
+  "schema"}, "blocked", "warnings", "staged", "confirm", "apply":
+  {"state", "detail", "from", "to", "from_build", "to_build", "at"}}`.
+  `available` is a newer **build** on the channel, staged and checked;
+  `blocked` says why it can't be applied; `min_app_build` (top level) is
+  the running server's oldest supported app build. `confirm` is only in
+  the owner's copy, and only when an apply is possible. `apply.state` is
+  `selftest`, `backup`, `swapping`, `restarting`, then `done`,
+  `rolled_back` or `failed` with the reason in `detail`.
+- `POST /update/check` (owner): checks the feed now and answers the
+  status (a failed check is `last_error`, still 200).
+- `POST /update/apply` (owner only; `{"confirm", "app_build"}`): `202`
+  with the status once the apply has started; `403` for anyone else,
+  `409` with `{"error"}` when the token is stale, the update is blocked,
+  the app is older than the release's `min_app_build`, an apply is
+  already running, or the server was not started by the service. The
+  server then restarts; the app polls `GET /update`. There is no action
+  request kind for it, so the main session can't ask for it and a spoken
+  "allow" can't approve it.
+- CLI: `switchboard update [status|check|apply] [--json] [--yes]
+  [--app-build N]`.
+
 ## Not yet
 
 Push notifications to the phone, other agents' key files.

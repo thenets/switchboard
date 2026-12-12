@@ -177,6 +177,16 @@ Remote machines (docs/machines.md):
   machines rm NAME [--stop-sessions --uninstall [--delete-logs]]
   start AGENT --machine NAME --dir DIR     a session there (DIR is on the machine)
 
+Updates (docs/production.md "Step 7"):
+  update [status] [--json]                 the running build, what the feed offers,
+                                           why it is blocked, the last apply
+  update check                             ask the release feed now
+  update apply [--yes] [--app-build N]     (owner) apply the offered update:
+                                           selftest, snapshot, swap, restart;
+                                           rolls back if not healthy in 60 s
+                                           (~/.config/switchboard/update.json:
+                                           channel, policy notify|auto|off)
+
 Backups (docs/production.md "Step 2: backup and restore"):
   backup [--out FILE] [--include-clones] [--include-secrets]
                                            a tar.gz of the state that cannot be
@@ -285,6 +295,10 @@ func main() {
 		err = cmdBackup(args)
 	case "restore":
 		err = cmdRestore(args)
+	case "update":
+		err = cmdUpdate(args)
+	case "update-guard": // hidden: an apply starts it from the old binary (update.go)
+		err = cmdUpdateGuard(args)
 	case "version", "--version":
 		err = cmdVersion(args)
 	case "health":
@@ -376,6 +390,14 @@ func serve(args []string) (err error) {
 	if err := os.MkdirAll(*state, 0o700); err != nil {
 		return err
 	}
+	// Finish an update that was in flight, before anything reads the state
+	// (docs/production.md, "Step 7").
+	selfExe, _ := os.Executable()
+	selfExe, _ = filepath.EvalSymlinks(selfExe)
+	upd, err := newServeUpdater(*state, selfExe)
+	if err != nil {
+		return err
+	}
 	cert, pin, err := tlsx.LoadOrCreate(*state, hosts)
 	if err != nil {
 		return err
@@ -454,6 +476,7 @@ func serve(args []string) (err error) {
 		Agents:      defs,
 		Host:        host.Tmux{Socket: *socket},
 		Sandbox:     sandbox,
+		Updater:     updaterOf(upd),
 		ChannelsDir: *channelsDir,
 		AllowHost:   *allowHost,
 		Auth:        store,
@@ -489,6 +512,7 @@ func serve(args []string) (err error) {
 	}
 	go listeners.Run(ctx)
 	srv.AddCheck(listeners.Check)
+	startUpdater(ctx, upd, srv, stop, localURL, pin)
 	slog.Info("ready; sessions keep running when the server stops", "state", *state, "agents", strings.Join(agent.Names(defs), ","))
 	slog.Info("pair another client with: switchboard pair", "tls_pin", tlsx.Short(pin), "paired", len(store.Devices()))
 	var failed error

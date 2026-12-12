@@ -73,6 +73,9 @@ type Config struct {
 	Host     Host
 	// Sandbox runs agents whose key file has [container]; nil disables them.
 	Sandbox Sandbox
+	// Updater is the self-updater (internal/update), behind GET /update
+	// and the owner-only POST /update/apply (update.go); nil: no routes.
+	Updater Updater
 	// ForceSchema: use a registry.json whose schema is newer than this
 	// binary's (serve --force-schema) instead of refusing to start.
 	ForceSchema bool
