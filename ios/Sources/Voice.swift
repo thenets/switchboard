@@ -195,7 +195,7 @@ final class Voice {
     // code, and Swift 6 traps when they run elsewhere: so they live in
     // nonisolated helpers.
 
-    nonisolated private static func speechAuthorized() async -> Bool {
+    nonisolated static func speechAuthorized() async -> Bool {
         await withCheckedContinuation { c in
             SFSpeechRecognizer.requestAuthorization { c.resume(returning: $0 == .authorized) }
         }

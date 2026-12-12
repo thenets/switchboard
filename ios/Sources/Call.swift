@@ -1,0 +1,343 @@
+import Foundation
+import Observation
+
+// A hands-free call with the main session: listen, send, wait, speak the
+// reply, listen again. See docs/voice-call.md.
+//
+// The controller only knows three small interfaces, so it is tested with
+// fakes (SwitchboardTests) and runs on the phone with the real ones
+// (CallAudio.swift, CallLine.swift).
+
+/// What one turn of listening came to.
+enum Heard: Equatable, Sendable {
+    case said(String)
+    /// Nothing said for a while (the ear restarts itself; the call goes on).
+    case silence
+    /// `stop()` was called (an event wants the turn).
+    case cancelled
+}
+
+@MainActor protocol Ear: AnyObject {
+    /// One utterance: returns after a pause that follows speech, after a
+    /// stretch with nothing said, or when stopped.
+    func listen(onPartial: @escaping @MainActor (String) -> Void) async -> Heard
+    func stop()
+}
+
+enum Cue: Sendable { case sent, yourTurn, problem }
+
+@MainActor protocol Mouth: AnyObject {
+    /// Returns when the text has been spoken, or cut by `stop()`.
+    func say(_ text: String) async
+    func stop()
+    func cue(_ cue: Cue) async
+}
+
+/// The server, as the call sees it.
+enum LineEvent: Equatable, Sendable {
+    /// The main session said something (an answer, or on its own).
+    case reply(task: String, text: String)
+    /// A main-session task is open (queued or running).
+    case taskOpened(task: String)
+    /// It ended; `spoken` false means with no reply (`note` says why).
+    case taskClosed(task: String, status: String, note: String, spoken: Bool)
+    /// The main session itself is working (its screen shows busy).
+    case mainBusy(Bool)
+    case startPending(StartRequest)
+    case startResolved(session: String)
+    case connected(Bool)
+}
+
+struct StartRequest: Equatable, Sendable {
+    let session: String
+    let name: String
+    let agent: String
+    let folder: String
+}
+
+@MainActor protocol Line: AnyObject {
+    func events() -> AsyncStream<LineEvent>
+    /// Sends what Luiz said; returns the new task's id.
+    func send(_ text: String) async throws -> String
+    func answerStart(_ session: String, allow: Bool) async throws
+}
+
+@MainActor @Observable
+final class CallController {
+    enum Phase: Equatable {
+        case connecting, listening, sending, waiting, speaking, asking, muted, ended
+    }
+
+    private(set) var phase: Phase = .connecting {
+        didSet { if phase != oldValue { print("switchboard: call: \(phase)") } }
+    }
+    /// Live words while Luiz speaks.
+    private(set) var partial = ""
+    private(set) var lastSaid = ""
+    private(set) var lastReply = ""
+    private(set) var problem: String?
+    private(set) var online = false
+    var muted = false {
+        didSet { if muted { ear.stop() } else { wake() } }
+    }
+    var approveByVoice = true
+
+    /// Nothing heard, said or in flight for this long: hang up.
+    var idleLimit: TimeInterval = 300
+
+    private let ear: Ear
+    private let mouth: Mouth
+    private let line: Line
+    private let now: () -> Date
+
+    private var toSay: [String] = []
+    private var spokenTasks: Set<String> = []
+    private var openTasks: Set<String> = []
+    private var mainBusy = false
+    private var starts: [StartRequest] = []
+    private var askedStarts: Set<String> = []
+    private var lastActivity: Date
+    private var listenNow = false
+    private var waker: CheckedContinuation<Void, Never>?
+    private var run: Task<Void, Never>?
+    private var feed: Task<Void, Never>?
+
+    init(ear: Ear, mouth: Mouth, line: Line, now: @escaping () -> Date = Date.init) {
+        self.ear = ear
+        self.mouth = mouth
+        self.line = line
+        self.now = now
+        lastActivity = now()
+    }
+
+    var working: Bool { !openTasks.isEmpty || mainBusy }
+
+    func start() {
+        guard run == nil else { return }
+        let stream = line.events()
+        feed = Task { [weak self] in
+            for await e in stream {
+                guard let self else { return }
+                self.handle(e)
+            }
+        }
+        run = Task { [weak self] in await self?.loop() }
+    }
+
+    func end() {
+        guard phase != .ended else { return }
+        phase = .ended
+        feed?.cancel()
+        ear.stop()
+        mouth.stop()
+        wake()
+    }
+
+    /// A tap on the call screen: cut the reply being read, or (while the
+    /// main session works) open the microphone to add something.
+    func interrupt() {
+        switch phase {
+        case .speaking:
+            toSay.removeAll()
+            mouth.stop()
+        case .waiting:
+            listenNow = true
+            wake()
+        default:
+            break
+        }
+    }
+
+    // MARK: events
+
+    func handle(_ e: LineEvent) {
+        switch e {
+        case let .reply(task, text):
+            guard !spokenTasks.contains(task), !text.isEmpty else { return }
+            spokenTasks.insert(task)
+            toSay.append(text)
+            lastActivity = now()
+        case let .taskOpened(task):
+            if !spokenTasks.contains(task) { openTasks.insert(task) }
+        case let .taskClosed(task, status, note, spoken):
+            let wasOpen = openTasks.remove(task) != nil
+            if !spoken, wasOpen, !spokenTasks.contains(task) {
+                spokenTasks.insert(task)
+                toSay.append(status == "done" ? "No spoken answer came back." : "That didn't work: \(note)")
+            }
+        case let .mainBusy(busy):
+            mainBusy = busy
+        case let .startPending(req):
+            if !starts.contains(where: { $0.session == req.session }) { starts.append(req) }
+        case let .startResolved(session):
+            starts.removeAll { $0.session == session }
+        case let .connected(up):
+            online = up
+            problem = up ? nil : "Reconnecting to the server…"
+        }
+        // Something to say while the microphone waits for words: take the turn.
+        if phase == .listening, partial.isEmpty, !toSay.isEmpty || pendingStart != nil {
+            ear.stop()
+        }
+        wake()
+    }
+
+    private var pendingStart: StartRequest? {
+        approveByVoice ? starts.first { !askedStarts.contains($0.session) } : nil
+    }
+
+    // MARK: the loop
+
+    private func loop() async {
+        while phase != .ended {
+            if !toSay.isEmpty {
+                let text = toSay.removeFirst()
+                phase = .speaking
+                lastReply = text
+                print("switchboard: call: saying \"\(text)\"")
+                await mouth.say(text)
+                continue
+            }
+            if let req = pendingStart {
+                await ask(req)
+                continue
+            }
+            if muted {
+                phase = .muted
+                await sleepUntilWoken()
+                continue
+            }
+            if working && !listenNow {
+                phase = .waiting
+                await sleepUntilWoken()
+                continue
+            }
+            await listenOnce()
+        }
+        phase = .ended
+    }
+
+    private func listenOnce() async {
+        listenNow = false
+        if phase != .listening {
+            await mouth.cue(.yourTurn)
+            guard phase != .ended else { return }
+        }
+        phase = .listening
+        partial = ""
+        let heard = await ear.listen { [weak self] words in self?.partial = words }
+        partial = ""
+        guard phase != .ended else { return }
+        switch heard {
+        case let .said(text):
+            lastActivity = now()
+            if Self.isEndPhrase(text) {
+                await mouth.say("Ending the call.")
+                end()
+                return
+            }
+            await send(text)
+        case .silence:
+            if !working && toSay.isEmpty && now().timeIntervalSince(lastActivity) >= idleLimit {
+                await mouth.say("Ending the call.")
+                end()
+            }
+        case .cancelled:
+            break
+        }
+    }
+
+    private func send(_ text: String) async {
+        print("switchboard: call: heard \"\(text)\"")
+        phase = .sending
+        lastSaid = text
+        await mouth.cue(.sent)
+        do {
+            let task = try await line.send(text)
+            if !spokenTasks.contains(task) { openTasks.insert(task) }
+            problem = nil
+        } catch {
+            problem = error.localizedDescription
+            await mouth.cue(.problem)
+            await mouth.say("I couldn't send that. \(error.localizedDescription)")
+        }
+    }
+
+    /// Approving a worker start by voice: only the exact words count.
+    private func ask(_ req: StartRequest) async {
+        askedStarts.insert(req.session)
+        phase = .asking
+        let what = req.name == req.folder ? req.name : "\(req.name), in \(req.folder),"
+        await mouth.say("The main session wants to start \(req.agent) for \(what). Say approve or deny.")
+        for attempt in 0..<2 {
+            guard phase != .ended, starts.contains(where: { $0.session == req.session }) else { return }
+            phase = .asking
+            partial = ""
+            let heard = await ear.listen { [weak self] words in self?.partial = words }
+            partial = ""
+            guard case let .said(text) = heard else {
+                if heard == .silence { await mouth.say("I'll leave it on the screen.") }
+                return
+            }
+            lastActivity = now()
+            if Self.isEndPhrase(text) {
+                await mouth.say("Ending the call.")
+                end()
+                return
+            }
+            if let allow = Self.decision(text) {
+                do {
+                    try await line.answerStart(req.session, allow: allow)
+                    starts.removeAll { $0.session == req.session }
+                    await mouth.say(allow ? "Approved." : "Denied.")
+                } catch {
+                    await mouth.say("That didn't go through: \(error.localizedDescription)")
+                }
+                return
+            }
+            await mouth.say(attempt == 0 ? "Say approve or deny." : "I'll leave it on the screen.")
+        }
+    }
+
+    private var woken = false
+
+    private func sleepUntilWoken() async {
+        if woken { woken = false; return }
+        await withCheckedContinuation { c in waker = c }
+        woken = false
+    }
+
+    /// Wakes the loop; a wake while it isn't asleep is kept for its next sleep.
+    private func wake() {
+        if let w = waker {
+            waker = nil
+            w.resume()
+        } else {
+            woken = true
+        }
+    }
+
+    // MARK: words
+
+    static func normalized(_ text: String) -> String {
+        text.lowercased()
+            .folding(options: .diacriticInsensitive, locale: nil)
+            .components(separatedBy: CharacterSet.letters.union(.whitespaces).inverted).joined()
+            .split(separator: " ").joined(separator: " ")
+    }
+
+    static func isEndPhrase(_ text: String) -> Bool {
+        ["end call", "end the call", "hang up", "encerrar", "encerrar chamada", "desligar", "desliga"]
+            .contains(normalized(text))
+    }
+
+    /// true approve, false deny, nil anything else. Bare "yes"/"sim" don't
+    /// count: too easy to pick up from the room.
+    static func decision(_ text: String) -> Bool? {
+        switch normalized(text) {
+        case "approve", "approved", "aprovar", "aprovado", "aprova", "aprovo": true
+        case "deny", "denied", "negar", "nega", "negado", "nego": false
+        default: nil
+        }
+    }
+}

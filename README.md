@@ -113,6 +113,13 @@ Accessibility → Spoken Content → Voices; the speaker menu turns
 it off and picks English or Português). It talks to the server over the local network, over TLS, after
 pairing once (below); the gear menu shows the pairing and unpairs.
 
+**Voice call** (the phone button on the main session): a hands-free
+conversation. Speak; a pause sends it; the main session's answer is read
+aloud; then it listens again by itself, until you say "end call" or tap the
+red button. Worker starts it asks for are approved or denied by saying
+"approve" or "deny". It keeps going with the screen locked. Design and
+details: `docs/voice-call.md`; tests: `make ios-test`.
+
 Speech recognition does not work in the simulator (it cannot load a
 recognizer); test voice on a device. `SB_VOICE_FILE=<audio file>` in the
 launch environment sends a recording through the same path as the mic.

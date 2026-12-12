@@ -1,0 +1,120 @@
+import Foundation
+
+/// The call's view of the server: the live event stream (`GET /events`),
+/// turned into `LineEvent`s for the main session, with reconnects. After
+/// each (re)connect it reads the task list and sessions once, so nothing said
+/// while the connection was down is lost; the controller drops repeats.
+@MainActor
+final class ServerLine: Line {
+    let api: API
+    let mainID: String
+    /// Replies that existed before the call: history, never read aloud.
+    private var history: Set<String>?
+
+    init(api: API, mainID: String) {
+        self.api = api
+        self.mainID = mainID
+    }
+
+    func send(_ text: String) async throws -> String {
+        try await api.sendTask(session: mainID, text: text).id
+    }
+
+    func answerStart(_ session: String, allow: Bool) async throws {
+        try await api.answer(session: session, allow: allow, prompt: "start")
+    }
+
+    func events() -> AsyncStream<LineEvent> {
+        AsyncStream { cont in
+            let task = Task { @MainActor in
+                var delay = 1.0
+                while !Task.isCancelled {
+                    let stream = api.events()
+                    // Read the state just after subscribing: whatever the
+                    // stream missed shows up here, and repeats are harmless.
+                    let resync = Task { @MainActor in
+                        try? await Task.sleep(for: .milliseconds(300))
+                        await self.resync(cont)
+                    }
+                    do {
+                        for try await e in stream {
+                            delay = 1
+                            for out in await self.map(e) { cont.yield(out) }
+                        }
+                    } catch {
+                        print("switchboard: event stream: \(error.localizedDescription)")
+                    }
+                    resync.cancel()
+                    cont.yield(.connected(false))
+                    try? await Task.sleep(for: .seconds(delay))
+                    delay = min(delay * 2, 10)
+                }
+                cont.finish()
+            }
+            cont.onTermination = { _ in task.cancel() }
+        }
+    }
+
+    private func resync(_ cont: AsyncStream<LineEvent>.Continuation) async {
+        do {
+            async let t = api.tasks(session: mainID)
+            async let s = api.sessions()
+            let (tasks, sessions) = try await (t, s)
+            let replied = tasks.filter { $0.status == "done" && !($0.reply ?? "").isEmpty }
+            if history == nil { history = Set(replied.map(\.id)) }
+            for task in tasks where task.status == "queued" || task.status == "running" {
+                cont.yield(.taskOpened(task: task.id))
+            }
+            for task in replied where !history!.contains(task.id) {
+                cont.yield(.reply(task: task.id, text: task.reply!))
+            }
+            if let main = sessions.first(where: { $0.id == mainID }) {
+                cont.yield(.mainBusy(main.status == "busy"))
+            }
+            for s in sessions where s.status == "waiting" && s.prompt == "start" {
+                cont.yield(.startPending(Self.request(s)))
+            }
+            cont.yield(.connected(true))
+        } catch {
+            print("switchboard: resync: \(error.localizedDescription)")
+        }
+    }
+
+    private func map(_ e: ServerEvent) async -> [LineEvent] {
+        let text = e.text ?? ""
+        if e.session == mainID {
+            switch e.type {
+            case "speak":
+                if let task = e.task { return [.reply(task: task, text: text)] }
+            case "task.queued", "task.status":
+                if let task = e.task { return [.taskOpened(task: task)] }
+            case "task.done", "task.failed", "task.lost":
+                // A spoken reply comes as "speak" first; task.done then
+                // carries the same text. The controller tells them apart.
+                if let task = e.task {
+                    return [.taskClosed(task: task, status: e.status ?? "", note: text, spoken: false)]
+                }
+            case "session.status":
+                return [.mainBusy(e.status == "busy")]
+            default:
+                break
+            }
+            return []
+        }
+        guard let session = e.session else { return [] }
+        if e.type == "session.prompt", e.status == "start" {
+            // The event has no name or folder: read them.
+            guard let s = try? await api.sessions().first(where: { $0.id == session }),
+                  s.status == "waiting", s.prompt == "start" else { return [] }
+            return [.startPending(Self.request(s))]
+        }
+        if e.type == "session.status", e.status != "waiting" {
+            return [.startResolved(session: session)]
+        }
+        return []
+    }
+
+    static func request(_ s: AgentSession) -> StartRequest {
+        StartRequest(session: s.id, name: s.title, agent: s.agent, folder: s.folder)
+    }
+}

@@ -58,7 +58,11 @@ struct API: Sendable {
     }
 
     func send(session: String, text: String) async throws {
-        let _: AgentTask = try await call("POST", "/sessions/\(session)/messages", body: ["text": text])
+        _ = try await sendTask(session: session, text: text)
+    }
+
+    func sendTask(session: String, text: String) async throws -> AgentTask {
+        try await call("POST", "/sessions/\(session)/messages", body: ["text": text])
     }
 
     /// `prompt` set: answers only if the session still waits on that prompt.
@@ -83,9 +87,6 @@ final class Connection: Sendable {
     let base: String
     let pin: String
     private let session: URLSession
-    /// For the event stream: the server pings every 15 s, so 40 s of nothing
-    /// means the connection is gone.
-    private let streaming: URLSession
 
     init(base: String, pin: String) {
         self.base = base
@@ -93,10 +94,6 @@ final class Connection: Sendable {
         let cfg = URLSessionConfiguration.ephemeral
         cfg.timeoutIntervalForRequest = 8
         session = URLSession(configuration: cfg, delegate: PinCheck(pin: pin), delegateQueue: nil)
-        let long = URLSessionConfiguration.ephemeral
-        long.timeoutIntervalForRequest = 40
-        long.timeoutIntervalForResource = 24 * 3600
-        streaming = URLSession(configuration: long, delegate: PinCheck(pin: pin), delegateQueue: nil)
     }
 
     /// Server-sent events: each `data: {json}` line, decoded.
@@ -107,9 +104,10 @@ final class Connection: Sendable {
                     guard base.hasPrefix("https://"), let url = URL(string: base + path) else {
                         throw APIError(message: "Bad server address: \(base)")
                     }
-                    var req = URLRequest(url: url)
+                    // The server pings every 15 s: 40 s of nothing means the connection is gone.
+                    var req = URLRequest(url: url, timeoutInterval: 40)
                     if let token { req.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization") }
-                    let (bytes, resp) = try await streaming.bytes(for: req)
+                    let (bytes, resp) = try await session.bytes(for: req)
                     if let http = resp as? HTTPURLResponse, http.statusCode >= 300 {
                         throw APIError(message: "Server answered \(http.statusCode)", unauthorized: http.statusCode == 401)
                     }
@@ -168,6 +166,7 @@ final class PinCheck: NSObject, URLSessionDelegate, Sendable {
               let raw = SecKeyCopyExternalRepresentation(key, nil) as Data?,
               PinCheck.encode(raw) == pin
         else {
+            print("switchboard: refused a connection: method \(challenge.protectionSpace.authenticationMethod), host \(challenge.protectionSpace.host)")
             return (.cancelAuthenticationChallenge, nil)
         }
         return (.useCredential, URLCredential(trust: trust))

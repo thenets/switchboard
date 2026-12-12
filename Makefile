@@ -21,13 +21,19 @@ DOCKER_ARCH ?= $(shell docker info --format '{{.Architecture}}' 2>/dev/null | se
 # the repo); IOS_DEVICE a paired iPhone's name or id (xcrun devicectl list devices).
 IOS_TEAM_ID ?=
 IOS_DEVICE  ?=
-.PHONY: ios-project ios ios-install testflight
+.PHONY: ios-project ios ios-test ios-install testflight
 ios-project:
 	cd ios && xcodegen generate --quiet --spec project.yml
 
 ios: ios-project ## build for the simulator
 	xcodebuild -quiet -project ios/Switchboard.xcodeproj -scheme Switchboard -configuration Debug \
 		-destination 'generic/platform=iOS Simulator' -derivedDataPath ios/build/DerivedData build
+
+# ios-test: the app's unit tests (the voice call's state machine) in a simulator.
+IOS_SIM ?= iPhone 17 Pro
+ios-test: ios-project
+	xcodebuild -quiet -project ios/Switchboard.xcodeproj -scheme Switchboard -configuration Debug \
+		-destination 'platform=iOS Simulator,name=$(IOS_SIM)' -derivedDataPath ios/build/DerivedData test
 
 ios-install: ios-project ## build signed, install and launch on IOS_DEVICE (USB or Wi-Fi)
 	@[ -n "$(IOS_TEAM_ID)" ] || { echo "set IOS_TEAM_ID"; exit 1; }

@@ -17,6 +17,8 @@ struct SessionView: View {
     @State private var voice = Voice()
     /// Replies already there when the screen opened, or already read aloud.
     @State private var heardReplies: Set<String>?
+    /// The hands-free call (main session only). SB_CALL=1 opens it at launch.
+    @State private var inCall = ProcessInfo.processInfo.environment["SB_CALL"] == "1"
 
     var body: some View {
         VStack(spacing: 0) {
@@ -58,7 +60,20 @@ struct SessionView: View {
         }
         .navigationTitle(session?.title ?? sessionID)
         .navigationBarTitleDisplayMode(.inline)
+        .fullScreenCover(isPresented: $inCall) {
+            CallView(api: api, mainID: sessionID, language: voice.language) { inCall = false }
+        }
         .toolbar {
+            if session?.agent == "main" {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button {
+                        voice.stopSpeaking()
+                        inCall = true
+                    } label: { Image(systemName: "phone.fill") }
+                    .accessibilityLabel("Start a voice call")
+                    .disabled(session?.isLive == false)
+                }
+            }
             ToolbarItem(placement: .topBarTrailing) { voiceMenu }
             ToolbarItem(placement: .topBarTrailing) {
                 if let session { StatusBadge(status: session.status) }
@@ -151,7 +166,7 @@ struct SessionView: View {
         }
         for t in replied where !heard.contains(t.id) {
             heard.insert(t.id)
-            voice.speak(t.reply!)
+            if !inCall { voice.speak(t.reply!) } // the call reads its own
         }
         heardReplies = heard
     }
