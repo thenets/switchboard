@@ -123,16 +123,16 @@ final class FloatingTests: XCTestCase {
     func testReleasedInsideSnapsToTheNearerSide() {
         let (r, rs) = FloatLayout.settle(predicted: CGPoint(x: 210, y: 300), size: card, area: area)
         XCTAssertEqual(rs, .none)
-        XCTAssertEqual(r, CGPoint(x: 400 - 8 - 100, y: 300), "right of center: the right edge")
+        XCTAssertEqual(r, CGPoint(x: 400 - FloatLayout.margin - 100, y: 300), "right of center: the right edge")
         let (l, ls) = FloatLayout.settle(predicted: CGPoint(x: 150, y: 250), size: card, area: area)
         XCTAssertEqual(ls, .none)
-        XCTAssertEqual(l, CGPoint(x: 8 + 100, y: 250), "left of center: the left edge")
+        XCTAssertEqual(l, CGPoint(x: FloatLayout.margin + 100, y: 250), "left of center: the left edge")
     }
 
     func testClampedInsideTheArea() {
         let (c, side) = FloatLayout.settle(predicted: CGPoint(x: 20, y: -50), size: card, area: area)
         XCTAssertEqual(side, .none, "30 % past the side does not tuck")
-        XCTAssertEqual(c, CGPoint(x: 108, y: 83))
+        XCTAssertEqual(c, CGPoint(x: 116, y: 91))
     }
 
     func testTucksIntoEitherSide() {
@@ -153,7 +153,7 @@ final class FloatingTests: XCTestCase {
         XCTAssertEqual(back.y, p.y, accuracy: 0.001)
         // Nonsense stored values still land on screen.
         let odd = FloatLayout.center(fx: .nan, fy: 7, side: .none, size: card, area: area)
-        XCTAssertEqual(odd, CGPoint(x: 292, y: 517))
+        XCTAssertEqual(odd, CGPoint(x: 284, y: 509))
         // A tiny area does not produce NaN.
         let tiny = FloatLayout.center(fx: 0.5, fy: 0.5, side: .none, size: card, area: CGSize(width: 10, height: 10))
         XCTAssertFalse(tiny.x.isNaN || tiny.y.isNaN)
