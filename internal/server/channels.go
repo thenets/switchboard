@@ -288,12 +288,16 @@ func (s *Server) AnswerChannel(ref string, allow bool) (Channel, error) {
 
 // Channels lists channels, oldest first. The main role sees no archived
 // channel and nothing of their conversations.
-func (s *Server) Channels(caller auth.Caller) []ChannelView {
+func (s *Server) Channels(caller auth.Caller) []ChannelView { return s.ChannelsWith(caller, false) }
+
+// ChannelsWith is Channels; archived also shows the main role the archived
+// channels (by name and status, to re-open one).
+func (s *Server) ChannelsWith(caller auth.Caller, archived bool) []ChannelView {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	out := []ChannelView{}
 	for _, ch := range s.reg.Channels {
-		if caller.Role == auth.Main && ch.Archived {
+		if caller.Role == auth.Main && ch.Archived && !archived {
 			continue
 		}
 		out = append(out, s.channelViewLocked(ch, caller.Role == auth.Owner))
@@ -465,6 +469,9 @@ func (s *Server) UnarchiveChannel(ref string) error {
 	ch, err := s.findChannelLocked(ref)
 	if err != nil {
 		return err
+	}
+	if !ch.Archived {
+		return fmt.Errorf("channel %s is not archived", ch.Name)
 	}
 	ch.Archived = false
 	for _, sch := range s.reg.Schedules {

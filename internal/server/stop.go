@@ -25,6 +25,10 @@ import (
 // (`POST /sessions/{id}/approve?prompt=stop`).
 const promptStop = "stop"
 
+// promptAction marks an action request (actions.go) among the pending
+// confirmations.
+const promptAction = "action"
+
 // RequestStop files the main session's request to close a worker. It
 // returns the session and whether this call filed it: asking again while a
 // request waits changes nothing.
@@ -126,6 +130,9 @@ var approvePhrases = map[string]bool{"go ahead": true, "do it": true}
 var approveExtras = map[string]bool{
 	"all": true, "them": true, "it": true, "both": true, "everything": true, "these": true, "those": true,
 	"the": true, "sessions": true, "close": true, "stop": true, "do": true, "go": true, "ahead": true,
+	// The other requests (actions.go): "yes, delete them", "allow the channels".
+	"channel": true, "channels": true, "archive": true, "delete": true, "remove": true,
+	"task": true, "tasks": true, "schedule": true, "schedules": true,
 }
 
 // Filler dropped before matching.
@@ -173,12 +180,13 @@ func IsVoiceApproval(text string) bool {
 // approval may answer.
 type pendingConfirmation struct {
 	session, prompt, label string
-	asked              time.Time
+	asked                  time.Time
 }
 
 // voiceApproval answers, from Luiz's own spoken message to the main
 // session, every confirmation pending now: the main session's stop
-// requests and the worker starts it asked for. It is decided here, from the
+// requests, its other action requests (actions.go) and the worker starts
+// it asked for. It is decided here, from the
 // words as heard (no model), and only for an owner's dictated message (the
 // API checks that). It returns consumed = false when the message is not an
 // approval or nothing waits; the message then goes to the main session as
@@ -205,33 +213,53 @@ func (s *Server) voiceApproval(ref, text string) (Task, bool) {
 			pending = append(pending, pendingConfirmation{o.ID, "start", label(o), o.Created})
 		}
 	}
+	s.pruneRequestsLocked()
+	for _, r := range s.reg.Requests {
+		pending = append(pending, pendingConfirmation{r.ID, promptAction, r.Label, r.Asked})
+	}
 	s.mu.Unlock()
 	if len(pending) == 0 {
 		return Task{}, false
 	}
 	sort.SliceStable(pending, func(i, j int) bool { return pending[i].asked.Before(pending[j].asked) })
 
-	var closing, starting []string
+	// What was approved, by what it does, in this order.
+	verbs := []string{"closing", "deleting", "stopping", "cancelling", "removing", "starting"}
+	done := map[string][]string{}
+	var failed []string
 	for _, p := range pending {
-		if p.prompt == promptStop {
+		switch p.prompt {
+		case promptStop:
 			if s.AnswerStop(p.session, true, true) == nil {
-				closing = append(closing, p.label)
+				done["closing"] = append(done["closing"], p.label)
 			}
-		} else if _, err := s.AnswerPrompt(p.session, true, "start"); err == nil {
-			starting = append(starting, p.label)
+		case promptAction:
+			r, err := s.AnswerAction(p.session, true, true)
+			switch {
+			case err == nil:
+				done[r.verb()] = append(done[r.verb()], p.label)
+			case r.ID != "":
+				failed = append(failed, r.verb()+" "+p.label)
+			}
+		default:
+			if _, err := s.AnswerPrompt(p.session, true, "start"); err == nil {
+				done["starting"] = append(done["starting"], p.label)
+			}
 		}
 	}
 
 	var parts []string
-	if len(closing) > 0 {
-		parts = append(parts, "closing "+joinNames(closing))
-	}
-	if len(starting) > 0 {
-		parts = append(parts, "starting "+joinNames(starting))
+	for _, v := range verbs {
+		if len(done[v]) > 0 {
+			parts = append(parts, v+" "+joinNames(done[v]))
+		}
 	}
 	reply := "Nothing was left to approve."
 	if len(parts) > 0 {
 		reply = "Approved: " + strings.Join(parts, ", and ") + "."
+	}
+	if len(failed) > 0 {
+		reply += " Could not finish " + joinNames(failed) + "."
 	}
 
 	s.mu.Lock()

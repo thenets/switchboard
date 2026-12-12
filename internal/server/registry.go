@@ -152,6 +152,8 @@ type Event struct {
 	// tasks; the main role only gets the summary ones (api.go).
 	Channel  string `json:"channel,omitempty"`
 	Schedule string `json:"schedule,omitempty"`
+	// Request is the action request an event is about (actions.go).
+	Request string `json:"request,omitempty"`
 }
 
 // registry is what survives a restart.
@@ -163,6 +165,9 @@ type registry struct {
 	Profile   Profile     `json:"profile,omitempty"`
 	Channels  []*Channel  `json:"channels,omitempty"`
 	Schedules []*Schedule `json:"schedules,omitempty"`
+	// Requests are the main session's action requests waiting for Luiz
+	// (actions.go).
+	Requests []*ActionRequest `json:"requests,omitempty"`
 }
 
 func loadRegistry(path string) (*registry, error) {

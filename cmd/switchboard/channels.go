@@ -24,9 +24,16 @@ type channelView struct {
 	Session string       `json:"session"`
 }
 
-func cmdChannels() error {
+func cmdChannels(args []string) error {
+	fs := flag.NewFlagSet("channels", flag.ExitOnError)
+	archived := fs.Bool("archived", false, "list archived channels too")
+	parse(fs, args)
+	path := "/channels"
+	if *archived {
+		path += "?archived=1"
+	}
 	var cs []channelView
-	if err := api().Do("GET", "/channels", nil, &cs); err != nil {
+	if err := api().Do("GET", path, nil, &cs); err != nil {
 		return err
 	}
 	tw := tabwriter.NewWriter(os.Stdout, 0, 0, 2, ' ', 0)
@@ -43,7 +50,7 @@ func cmdChannels() error {
 
 func cmdChannel(args []string) error {
 	if len(args) == 0 {
-		return errors.New("usage: switchboard channel new|send|tasks|stop|approve|deny|archive|unarchive|delete|merge ...")
+		return errors.New("usage: switchboard channel new|send|tasks|stop|approve|deny|archive|unarchive|delete|merge|rename|topic|withdraw ...")
 	}
 	sub, args := args[0], args[1:]
 	c := api()
@@ -119,6 +126,8 @@ func cmdChannel(args []string) error {
 			fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\n", t.ID, t.Channel, t.Origin, t.Status, clip(t.Text, 40), clip(r, 60))
 		}
 		return tw.Flush()
+	case "rename", "topic", "withdraw":
+		return channelAction(sub, args)
 	case "stop", "archive", "unarchive", "approve", "deny", "merge", "delete":
 		if err := need(args, 1, "channel "+sub+" CHANNEL"); err != nil {
 			return err

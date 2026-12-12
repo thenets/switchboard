@@ -136,7 +136,12 @@ func (s *Server) Handler() http.Handler {
 		cols, rows, err := s.Resize(r.PathValue("id"), in.Cols, in.Rows)
 		reply(w, map[string]int{"cols": cols, "rows": rows}, err)
 	})
-	handle("POST /sessions/{id}/title", owner, func(w http.ResponseWriter, r *http.Request) {
+	// Naming a session is harmless and reversible: the main session may
+	// name its workers (never a channel's session) as Luiz may.
+	handle("POST /sessions/{id}/title", drive, func(w http.ResponseWriter, r *http.Request) {
+		if !s.visible(w, r) {
+			return
+		}
 		var in struct {
 			Title string `json:"title"`
 		}
@@ -193,6 +198,15 @@ func (s *Server) Handler() http.Handler {
 		sess, filed, err := s.RequestStop(r.PathValue("id"), in.Why, callerOf(r))
 		reply(w, map[string]any{"session": sess, "filed": filed}, err)
 	})
+	// The main session withdraws a worker start it asked for and Luiz has
+	// not answered (actions.go).
+	handle("POST /sessions/{id}/withdraw", drive, func(w http.ResponseWriter, r *http.Request) {
+		if !s.visible(w, r) {
+			return
+		}
+		sess, err := s.WithdrawStart(r.PathValue("id"), callerOf(r))
+		reply(w, sess, err)
+	})
 	handle("POST /sessions/{id}/approve", owner, answer(true))
 	handle("POST /sessions/{id}/deny", owner, answer(false))
 	handle("POST /sessions/{id}/interrupt", drive, func(w http.ResponseWriter, r *http.Request) {
@@ -241,6 +255,12 @@ func (s *Server) Handler() http.Handler {
 		}
 		reply(w, t, err)
 	})
+	// Luiz cancels a task himself; the main session asks (POST /requests,
+	// task.cancel).
+	handle("POST /tasks/{id}/cancel", owner, func(w http.ResponseWriter, r *http.Request) {
+		t, err := s.CancelTask(r.PathValue("id"))
+		reply(w, t, err)
+	})
 	handle("POST /tasks/{id}/resolve", owner, func(w http.ResponseWriter, r *http.Request) {
 		t, err := s.ResolveTask(r.PathValue("id"))
 		reply(w, t, err)
@@ -248,7 +268,9 @@ func (s *Server) Handler() http.Handler {
 
 	// Channels (channels.go) and schedules (schedules.go).
 	handle("GET /channels", read, func(w http.ResponseWriter, r *http.Request) {
-		reply(w, s.Channels(callerOf(r)), nil)
+		// ?archived=1: the main role sees archived channels too (to
+		// re-open one); otherwise it never does.
+		reply(w, s.ChannelsWith(callerOf(r), r.URL.Query().Get("archived") == "1"), nil)
 	})
 	// Candidate project folders for a new channel (folders.go).
 	// ?machine=NAME: that machine's folders, answered by its sb-node.
@@ -314,7 +336,30 @@ func (s *Server) Handler() http.Handler {
 	}
 	handle("POST /channels/{id}/stop", owner, channelOp(s.StopChannel))
 	handle("POST /channels/{id}/archive", owner, channelOp(s.ArchiveChannel))
-	handle("POST /channels/{id}/unarchive", owner, channelOp(s.UnarchiveChannel))
+	// Re-opening is harmless and reversible: the main session may too.
+	handle("POST /channels/{id}/unarchive", drive, channelOp(s.UnarchiveChannel))
+	// Renaming a channel and setting its topic: the main session may.
+	handle("POST /channels/{id}/rename", drive, func(w http.ResponseWriter, r *http.Request) {
+		var in struct{ Name string }
+		if !decode(w, r, &in) {
+			return
+		}
+		ch, err := s.RenameChannel(r.PathValue("id"), in.Name, callerOf(r))
+		reply(w, ch, err)
+	})
+	handle("POST /channels/{id}/topic", drive, func(w http.ResponseWriter, r *http.Request) {
+		var in struct{ Topic string }
+		if !decode(w, r, &in) {
+			return
+		}
+		ch, err := s.SetChannelTopic(r.PathValue("id"), in.Topic, callerOf(r))
+		reply(w, ch, err)
+	})
+	// The main session withdraws a channel it asked for (Luiz denies).
+	handle("POST /channels/{id}/withdraw", drive, func(w http.ResponseWriter, r *http.Request) {
+		ch, err := s.WithdrawChannel(r.PathValue("id"), callerOf(r))
+		reply(w, ch, err)
+	})
 	handle("DELETE /channels/{id}", owner, channelOp(s.DeleteChannel))
 	answerChannel := func(allow bool) http.HandlerFunc {
 		return func(w http.ResponseWriter, r *http.Request) {
@@ -348,17 +393,48 @@ func (s *Server) Handler() http.Handler {
 	handle("POST /schedules/{id}/pause", drive, func(w http.ResponseWriter, r *http.Request) {
 		why := "paused by Luiz"
 		if callerOf(r).Role == auth.Main {
-			why = "paused by the main session"
+			why = whyMainPaused
 		}
 		sch, err := s.PauseSchedule(r.PathValue("id"), why)
 		reply(w, sch, err)
 	})
-	handle("POST /schedules/{id}/resume", owner, func(w http.ResponseWriter, r *http.Request) {
+	// The main session may resume only a schedule it paused itself.
+	handle("POST /schedules/{id}/resume", drive, func(w http.ResponseWriter, r *http.Request) {
+		if callerOf(r).Role == auth.Main {
+			if err := s.pausedByMain(r.PathValue("id")); err != nil {
+				reply(w, nil, err)
+				return
+			}
+		}
 		sch, err := s.ResumeSchedule(r.PathValue("id"))
 		reply(w, sch, err)
 	})
 	handle("DELETE /schedules/{id}", owner, func(w http.ResponseWriter, r *http.Request) {
 		reply(w, ok(), s.DeleteSchedule(r.PathValue("id")))
+	})
+	// Action requests (actions.go): the main session asks, Luiz answers.
+	handle("GET /requests", read, func(w http.ResponseWriter, r *http.Request) {
+		reply(w, s.Requests(), nil)
+	})
+	handle("POST /requests", drive, func(w http.ResponseWriter, r *http.Request) {
+		var in struct{ Kind, Target, Why string }
+		if !decode(w, r, &in) {
+			return
+		}
+		req, filed, err := s.RequestAction(in.Kind, in.Target, in.Why, callerOf(r))
+		reply(w, map[string]any{"request": req, "filed": filed}, err)
+	})
+	answerRequest := func(allow bool) http.HandlerFunc {
+		return func(w http.ResponseWriter, r *http.Request) {
+			req, err := s.AnswerAction(r.PathValue("id"), allow, false)
+			reply(w, req, err)
+		}
+	}
+	handle("POST /requests/{id}/approve", owner, answerRequest(true))
+	handle("POST /requests/{id}/deny", owner, answerRequest(false))
+	handle("POST /requests/{id}/withdraw", drive, func(w http.ResponseWriter, r *http.Request) {
+		req, err := s.WithdrawAction(r.PathValue("id"), callerOf(r))
+		reply(w, req, err)
 	})
 	handle("GET /files/recent", owner, s.serveRecentFiles)
 	handle("POST /speak", speak, func(w http.ResponseWriter, r *http.Request) {
@@ -638,7 +714,7 @@ func reply(w http.ResponseWriter, v any, err error) {
 	if err != nil {
 		code := http.StatusBadRequest
 		if m := err.Error(); strings.HasPrefix(m, "no session") || strings.HasPrefix(m, "no task") || strings.HasPrefix(m, "no machine") ||
-			strings.HasPrefix(m, "no channel") || strings.HasPrefix(m, "no schedule") {
+			strings.HasPrefix(m, "no channel") || strings.HasPrefix(m, "no schedule") || strings.HasPrefix(m, "no request") {
 			code = http.StatusNotFound
 		}
 		w.WriteHeader(code)
