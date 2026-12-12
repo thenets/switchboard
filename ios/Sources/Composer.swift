@@ -47,6 +47,8 @@ struct Composer: View {
     @State private var voice = Voice()
     /// What was in the field when dictation started.
     @State private var beforeDictation = ""
+    /// Some of the draft came from dictation: it goes as voice.
+    @State private var dictated = false
     @State private var hintShown = true
     @State private var wave = WaveSamples()
     /// The hands-free conversation (the round button).
@@ -116,6 +118,7 @@ struct Composer: View {
         .onAppear { voice.onPause = { dictationPaused() } }
         .onDisappear { voice.stopSpeaking(); voiceMode.stop() }
         .onChange(of: voice.transcript) { _, said in heardWhileDictating(said) }
+        .onChange(of: draft) { _, now in if now.isEmpty { dictated = false } }
         // What it heard goes to the chat at once, and so does the answer.
         .onChange(of: voiceMode.call?.phase) { _, phase in
             if phase == .ended { endConversation() }
@@ -376,16 +379,17 @@ struct Composer: View {
         defer { sending = false }
         do {
             if let channelID {
-                _ = try await api.sendChannel(channelID, text: text)
+                _ = try await api.sendChannel(channelID, text: text, voice: dictated)
             } else {
                 if mainID == nil && sessionID == nil { await resolve() }
                 guard let target = sessionID ?? mainID else {
                     error = "No main session to send to."
                     return
                 }
-                try await api.send(session: target, text: text)
+                try await api.send(session: target, text: text, voice: dictated)
             }
             draft = ""
+            dictated = false
             error = nil
             await onSent()
         } catch {
@@ -410,10 +414,12 @@ struct Composer: View {
         // "okay send" ends it and sends what came before.
         if let body = Self.withoutSendPhrase(said) {
             draft = join(beforeDictation, body)
+            dictated = true
             Task { await sendDictation(drop: true) }
             return
         }
         draft = join(beforeDictation, said)
+        dictated = true
     }
 
     /// A pause just keeps listening ("okay send" or ↑ sends); nothing
@@ -424,12 +430,18 @@ struct Composer: View {
 
     private func stopDictation() async {
         let said = await voice.stopListening()
-        if !said.isEmpty { draft = join(beforeDictation, Self.withoutSendPhrase(said) ?? said) }
+        if !said.isEmpty {
+            draft = join(beforeDictation, Self.withoutSendPhrase(said) ?? said)
+            dictated = true
+        }
     }
 
     private func sendDictation(drop: Bool = false) async {
         let said = await voice.stopListening()
-        if !drop, !said.isEmpty { draft = join(beforeDictation, Self.withoutSendPhrase(said) ?? said) }
+        if !drop, !said.isEmpty {
+            draft = join(beforeDictation, Self.withoutSendPhrase(said) ?? said)
+            dictated = true
+        }
         await send()
     }
 
@@ -465,6 +477,7 @@ struct Composer: View {
         print("switchboard: heard (on-device: \(voice.onDevice)): \(said)")
         guard !said.isEmpty else { return }
         draft = said
+        dictated = true
         await send()
     }
 

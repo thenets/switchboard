@@ -149,12 +149,14 @@ struct API: Sendable {
         let _: [String: Bool] = try await call("POST", "/sessions/\(session)/scroll", body: ["lines": lines])
     }
 
-    func send(session: String, text: String) async throws {
-        _ = try await sendTask(session: session, text: text)
+    /// `voice`: the text came from speech recognition; the server fixes
+    /// misheard words before the agent gets it (docs/voice-cleanup.md).
+    func send(session: String, text: String, voice: Bool = false) async throws {
+        _ = try await sendTask(session: session, text: text, voice: voice)
     }
 
-    func sendTask(session: String, text: String) async throws -> AgentTask {
-        try await call("POST", "/sessions/\(session)/messages", body: ["text": text])
+    func sendTask(session: String, text: String, voice: Bool = false) async throws -> AgentTask {
+        try await call("POST", "/sessions/\(session)/messages", body: MessageBody(text: text, voice: voice ? true : nil))
     }
 
     /// `prompt` set: answers only if the session still waits on that prompt.
@@ -363,5 +365,18 @@ enum Keychain {
 
     static func remove() {
         SecItemDelete(query as CFDictionary)
+    }
+}
+
+/// A message's body: `voice` only when it was dictated.
+struct MessageBody: Encodable, Sendable {
+    let text: String
+    var mode: String? = nil
+    let voice: Bool?
+
+    init(text: String, mode: String? = nil, voice: Bool?) {
+        self.text = text
+        self.mode = mode
+        self.voice = voice
     }
 }
