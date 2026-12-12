@@ -822,3 +822,57 @@ that can't ship until the item stream of `docs/native-sessions.md` exists.
   near-black background.
 - **Monospace face.** The video's mono looks like SF Mono / JetBrains Mono; SF Mono
   (`.monospaced()`) is assumed.
+
+---
+
+## 9. Decisions for the build (before the native backend)
+
+**Decided by the sessions agent (Phase B), on Luiz's "implement the way you think it's
+better"**, where the video is silent. Code: `ios/Sources/NativeSession.swift` (model),
+`NativeSessionView.swift` (transcript, panel, sheets).
+
+- **Data model.** The app decodes the normalized items of `docs/native-sessions.md`
+  §3.3 (`user_message`, `assistant_text`, `thinking`, `tool_call`, `group`,
+  `subagent`, `subagent_message`, `background`, `notice`, `error`, `turn`) and folds
+  the §3.4 stream ops (`add`, `delta`, `update`, `state`) into one transcript. Unknown
+  item types and unknown fields are skipped, never fatal.
+- **When the native view shows.** A session whose `mode` is `structured` and whose
+  `GET /sessions/{id}/items` answers. Anything else (no `mode`, `terminal`, a 404, an
+  error) keeps today's task transcript: **the terminal is the fallback**. Until the
+  backend exists, `SB_SAMPLE_NATIVE=1` renders the fixture (`NativeSample`) on every
+  session page.
+- **Grouping is done by the app too.** If the server sends single `tool_call` items,
+  the app folds two or more consecutive shell calls (no text between, none failed)
+  into "Ran N commands"; a `group` item from the server is used as sent.
+- **"Ran N commands" opens a list sheet** of its member rows (the same row look, at
+  medium/large detents); each opens the tool sheet. **A failed row** opens the tool
+  sheet with its output (the error) under "Output".
+- **A running tool row** reads "Running <command>" with `motion.shimmer`, then turns
+  into "Ran …" when its result arrives.
+- **The user's own message** (origin `luiz`) is the inbound card with no attribution
+  line; messages from the main agent or a channel get the line ("Switchboard
+  #channel", our disc avatar). This replaces the right-aligned bubble that
+  `native-sessions.md` §7 suggested: everything sent *to* the agent is one card style.
+- **Thinking, notices, errors, turn end** follow `native-sessions.md` §7: a one-line
+  "Thought for 6 s" (`callout`, `textSecondary`), notices `footnote` `textTertiary`,
+  errors `exclamationmark.triangle` in `danger` with `callout` text, "Done · 12 s"
+  `footnote` `textTertiary`.
+- **Stop ■.** Shown while the session is busy: the native `state.busy`, or on a
+  terminal session `status == "busy"` (inferred). It calls the existing
+  `POST /sessions/{id}/interrupt`. It enters and leaves with `motion.morph`, the mic
+  sliding to the trailing slot.
+- **Header subtitle without the native backend:** the host line "<folder> · Working"
+  (busy) or "<folder>" (otherwise), with the `online` dot from `isLive`. "N running ⌄"
+  needs the native state.
+- **Background tasks** live in the running panel only: pulled down past 120 pt and
+  released, the panel opens at full height as "× Background tasks" (every helper
+  batch and background job, finished ones too); a shorter pull springs back
+  (`motion.panel`). The More sheet's "Background tasks" opens that state instead of
+  the old empty sheet. With nothing there it says "Nothing running in the background".
+  Each helper batch keeps its own card in the panel, as in the transcript.
+- **Screenshots:** `SB_SESSION_DEMO` (debug builds, with `SB_SAMPLE_NATIVE=1`) opens
+  `panel`, `details`, `background`, `tool`, `failed`, `commands`, `host`, `sessions`
+  or `new` on launch.
+- **Session (host) Details** opens from the host link with the segmented control;
+  until the machines feature lands, "Work here" lists this server's live sessions in
+  the same folder's host (this server), and "Switchboard's access" shows a short note.
