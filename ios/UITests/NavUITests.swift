@@ -36,6 +36,28 @@ final class NavUITests: XCTestCase {
         XCTAssertTrue(wait(3) { !row.exists }, "× ends it")
     }
 
+    /// In a channel (not only Everything) the conversation's controls stay
+    /// at the bottom, in the composer: no voice row at the top.
+    func testNoVoiceRowInAChannel() throws {
+        let app = XCUIApplication()
+        app.launchEnvironment = ["SB_VOICE_ROW": "1", "SB_SAMPLE_TASKS": "1", "SB_SAMPLE_CHANNELS": "1"]
+        app.launch()
+        let row = app.buttons["voiceRow"]
+        let menu = app.buttons["Channels"].firstMatch
+        XCTAssertTrue(menu.waitForExistence(timeout: 15))
+        XCTAssertFalse(row.exists, "no row in Everything")
+
+        // A channel from the sidebar: still a chat, so no row on top.
+        menu.tap()
+        let dednets = app.buttons["sidebar-channel-dednets"]
+        XCTAssertTrue(dednets.waitForExistence(timeout: 5))
+        dednets.tap()
+        XCTAssertTrue(app.descendants(matching: .any)["channelHeader"].firstMatch.waitForExistence(timeout: 5)
+                      || app.staticTexts["dednets"].firstMatch.exists, "in the channel")
+        sleep(1)
+        XCTAssertFalse(row.exists, "no row at the top in a channel")
+    }
+
     func testSidebarAndAccess() throws {
         let app = XCUIApplication()
         app.launchEnvironment = ["SB_SAMPLE_CHANNELS": "1"]

@@ -77,9 +77,10 @@ struct AppShell: View {
         return voice.active
     }
 
-    /// The main chat ("Everything") is on screen: the orb shows there, not the row.
+    /// A chat is on screen, Everything or any channel: the conversation's
+    /// controls stay at the bottom, in its composer, not in the row on top.
     private var onMainChat: Bool {
-        tab == .chat && channel == nil && TopBar.hook == nil && path.isEmpty
+        tab == .chat && path.isEmpty
     }
 
     private func voiceRow<V: View>(_ v: V, shown: Bool) -> some View {
@@ -422,8 +423,9 @@ struct AppShell: View {
 
     private var chatScreen: some View {
         ChatScreen(api: api, channel: channel)
-            // The orb shows in the main chat's composer only.
-            .environment(\.voiceInComposer, channel == nil && TopBar.hook == nil)
+            // The conversation's controls show in every chat's composer,
+            // Everything and channels alike.
+            .environment(\.voiceInComposer, true)
     }
 
     /// A channel's chat (from a "#channel ›" tag): back to the chat tab,
