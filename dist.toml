@@ -1,0 +1,35 @@
+# dist.toml: the server's releases on dist.thenets.org (docs/production.md,
+# "Step 6"), published with `make release-publish` through the dist tool
+# (~/projects/dist). Unlisted: reachable by URL, never on the site's index.
+id = "switchboard"
+name = "Switchboard"
+description = "The Switchboard server: runs coding agents in sessions and serves the iPhone app."
+about = "docs/dist-about.md"
+unlisted = true
+appcast = false     # the macOS tarballs are a server, not a Sparkle app
+
+[platforms.macos]
+description = "A tarball per CPU (Apple silicon, Intel). Installed and updated by the server itself."
+
+[platforms.linux]
+description = "A tarball per CPU (x86_64, arm64). Installed and updated by the server itself."
+
+[[artifact]]
+match = "switchboard-{version}-darwin-arm64.tar.gz"
+platform = "macos"
+arch = "arm64"
+
+[[artifact]]
+match = "switchboard-{version}-darwin-amd64.tar.gz"
+platform = "macos"
+arch = "x86_64"
+
+[[artifact]]
+match = "switchboard-{version}-linux-amd64.tar.gz"
+platform = "linux"
+arch = "x86_64"
+
+[[artifact]]
+match = "switchboard-{version}-linux-arm64.tar.gz"
+platform = "linux"
+arch = "arm64"

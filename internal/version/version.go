@@ -86,6 +86,16 @@ const (
 	// label must say for the server to run it structured
 	// (internal/server/structured.go, containers/opencode/Dockerfile).
 	RelayProto = 1
+	// MinAppBuild is the oldest iPhone app build (its CFBundleVersion)
+	// this server works with; 0: any. A release's compat.json carries it
+	// (docs/production.md, "Step 6"), so the updater can hold an update
+	// back until the app is new enough.
+	MinAppBuild = 0
+	// MinFromBuild is the oldest installed server build that may update
+	// straight to this one (its state migrations reach back that far);
+	// 0: any. MinFromVersion is the same release's version, for people.
+	MinFromBuild   = 0
+	MinFromVersion = "0.0.0"
 	// The registry's schema is server.RegistrySchema
 	// (internal/server/registry.go), kept beside its migrations; Info
 	// carries it when the server package fills it in.

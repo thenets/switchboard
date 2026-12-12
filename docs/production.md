@@ -22,7 +22,8 @@ Pending:
      ended sessions removed after 14 days, their tasks archived. Built
      ("Step 3: retention", below).
 2. **Releases** through dist.thenets.org: signed tarballs, with Build =
-   `git rev-list --count HEAD` (`internal/version.Build`). Not built.
+   `git rev-list --count HEAD` (`internal/version.Build`). Built ("Step 6:
+   releases on dist.thenets.org", below).
 3. **A self-updater**: runs the new binary's selftest, swaps a `current`
    symlink, keeps the new build only if `/health` is green within 60 s,
    else rolls back. Not built.
@@ -963,3 +964,184 @@ version in `go.mod` (`GO_VERSION` in the workflow: keep the two in step).
   test, and `make machines-test`, which CI does not run), and the
   launchd/plutil checks, which run on macOS only. `make ci` on this Mac
   runs them.
+
+## Step 6: releases on dist.thenets.org
+
+Server releases are published to https://dist.thenets.org with the `dist`
+tool (`~/projects/dist`, git.thenets.org/luiz/dist), **unlisted**: the
+files, the signed manifests and a page at `/switchboard/` are there and
+downloadable by URL, but the site's `index.json` and home page never list
+the app, and its page says `noindex`. There is no Sparkle appcast
+(`appcast = false` in `dist.toml`). Nothing here installs or applies an
+update: that is step 7, and only when the owner taps Update.
+
+### Building and publishing
+
+```sh
+make release VERSION=0.1.0                        # bin/release/0.1.0/: four tarballs, compat.json, SHA256SUMS
+make release-publish VERSION=0.1.0 DIST_CHANNEL=beta DIST=~/projects/dist/bin/dist
+~/projects/dist/bin/dist promote --app-config dist.toml --version 0.1.0 --channel stable
+git tag v0.1.0 <commit> && git push origin v0.1.0
+```
+
+- `make release` (`tools/release.sh`) refuses a dirty tree and an
+  existing output folder, and wants `VERSION` as `X.Y.Z`. `BUILD` is `git
+  rev-list --count HEAD` and `COMMIT` the full hash, as for every build
+  (step 1a); all three are stamped into every binary. Build it from a
+  clean checkout of the commit to release (a fresh `git clone` of this
+  repository works; the main checkout often has someone's work in
+  progress).
+- Targets: `darwin/arm64`, `darwin/amd64`, `linux/amd64`, `linux/arm64`;
+  each binary static (`CGO_ENABLED=0`), `-trimpath`.
+- `make release-publish` reads build and commit back from the release's
+  `compat.json`, so it publishes what was built even after HEAD moved.
+  It needs a `dist` that knows `unlisted` (`~/projects/dist` from commit
+  27df771 on; an older `dist` refuses the `dist.toml` with `unknown key
+  "unlisted"`, so it cannot publish it listed by mistake). dist signs with
+  the site key in `~/.config/dist/signing.key`, as for every app; this
+  repository holds no key. Then it runs `dist verify` on the channel.
+- New releases go to `beta` first, then `dist promote` to `stable`.
+- dist's whole-site commands walk `index.json`, so they skip an unlisted
+  app: name it (`dist list --app switchboard`, `dist prune --app
+  switchboard`, `dist verify https://dist.thenets.org/switchboard/stable/`).
+
+### The feed (what step 7 reads)
+
+Public key: the site's, `keys/dist.pub` in the dist repository, base64 of
+the raw 32-byte ed25519 key:
+
+```
+FG5kMIDC+tiXCxkFTXstDAQJ3dPLgtPej5C5drvM7z8=
+```
+
+URLs (`<channel>` is `stable`, the default, or `beta`; beta also serves a
+stable release newer than its own):
+
+```
+https://dist.thenets.org/switchboard/<channel>/manifest.json        the channel manifest
+https://dist.thenets.org/switchboard/<channel>/manifest.json.sig    base64 ed25519 signature of its exact bytes, then "\n"
+https://dist.thenets.org/switchboard/releases/<version>/switchboard-<version>-<os>-<arch>.tar.gz
+```
+
+A channel with no release answers 404 on `manifest.json` (no update, not
+an error). The manifest is dist's schema 1 (dist's `docs/manifest.md` is
+the contract); for this app it looks like:
+
+```json
+{
+  "schema": 1,
+  "app": "switchboard",
+  "name": "Switchboard",
+  "channel": "stable",
+  "version": "0.1.0",
+  "build": 155,
+  "published": "2026-12-12T…Z",
+  "commit": "<40 hex>",
+  "artifacts": [
+    {"platform": "macos", "arch": "arm64",  "kind": "tar.gz", "name": "switchboard-0.1.0-darwin-arm64.tar.gz",
+     "url": "https://dist.thenets.org/switchboard/releases/0.1.0/switchboard-0.1.0-darwin-arm64.tar.gz",
+     "size": 0, "sha256": "<64 hex>", "signature": "<base64, 64 bytes>"},
+    {"platform": "macos", "arch": "x86_64", …}, {"platform": "linux", "arch": "arm64", …}, {"platform": "linux", "arch": "x86_64", …}
+  ]
+}
+```
+
+- `build` is `internal/version.Build` of the release: **compare builds**,
+  never versions. A release is newer exactly when its `build` is greater
+  than the running server's `version.Build`.
+- Artifact names use the manifest's vocabulary: `platform` `macos` or
+  `linux` (GOOS `darwin`, `linux`), `arch` `arm64` or `x86_64` (GOARCH
+  `arm64`, `amd64`), `kind` `tar.gz`. Exactly one artifact per platform
+  and arch.
+- Unknown fields are ignored; `schema` other than 1 means no update.
+
+**Verifying, in this order** (dist's `pkg/update` does all of it):
+
+1. Download `manifest.json` as bytes and `manifest.json.sig`; trim the
+   signature, base64-decode it (exactly 64 bytes) and verify it with the
+   key above over the exact bytes (pure Ed25519). On failure parse
+   nothing; retry once after a few seconds (a publish replaces the two
+   close together), then report.
+2. Parse; `schema` must be 1, `app` `switchboard`, `channel` the one asked.
+3. `build` greater than the running build, else no update.
+4. Pick the artifact for this machine's platform and arch.
+5. Download it; its byte count must equal `size`, its SHA-256 `sha256`,
+   and its `signature` (ed25519 over the whole file, same key) must
+   verify. Any mismatch: delete it and stop.
+
+In Go, with the same code `dist verify` runs:
+
+```go
+import "git.thenets.org/luiz/dist/pkg/update"
+
+pub, _ := update.ParsePublicKey("FG5kMIDC+tiXCxkFTXstDAQJ3dPLgtPej5C5drvM7z8=")
+m, err := update.Fetch(ctx, nil, "https://dist.thenets.org", "switchboard", channel, pub) // 1-2; 404: errors.Is(err, update.ErrNoRelease)
+if err == nil && m.Build > version.Build {
+	a := update.Pick(m, update.Platform(runtime.GOOS), update.Arch(runtime.GOARCH), "tar.gz") // 4
+	path, err := update.Download(ctx, nil, *a, pub, dir)                                      // 5: checked, or nothing left
+}
+```
+
+The dist repository is private, so a module that imports it needs
+`GOPRIVATE=git.thenets.org` and git over SSH to it (`git config
+url."ssh://git@git.thenets.org/".insteadOf "https://git.thenets.org/"`),
+here and on the CI runner.
+
+**The tarball.** No top-level folder; it unpacks as is into
+`~/.local/share/switchboard/versions/<version>/`, the layout `switchboard
+install` makes (step 2a, "The binary"):
+
+```
+compat.json
+bin/switchboard
+share/switchboard/sb-node/{linux,darwin,windows}-{amd64,arm64}/sb-node[.exe]
+share/switchboard/sb-node/VERSION
+share/switchboard/sb-node/SHA256SUMS
+```
+
+Owner and group are 0, modes 0755/0644, no extended attributes. An updater
+still extracts defensively: regular files and directories only, no
+absolute paths, no `..`.
+
+**compat.json**, format 1 (`tools/release-compat`, from the same source
+and stamp as the binaries; fields are only ever added):
+
+```json
+{
+  "format": 1,
+  "version": "0.1.0",
+  "build": 155,
+  "commit": "<40 hex>",
+  "api": 1,
+  "node_proto": 1,
+  "min_node_proto": 0,
+  "relay_proto": 1,
+  "schema": 1,
+  "min_app_build": 0,
+  "min_from_version": "0.0.0",
+  "min_from_build": 0
+}
+```
+
+| Field | From | The updater |
+|---|---|---|
+| `version`, `build`, `commit` | the stamp | must equal the manifest's `version`, `build`, `commit`, else refuse the tarball |
+| `api` | `version.API` | a different `api` than the running one means the iPhone app may break: say so on the update card |
+| `node_proto`, `min_node_proto` | `version.NodeProto`, `MinNodeProto` | the new server drives sb-node daemons from `min_node_proto` to `node_proto` |
+| `relay_proto` | `version.RelayProto` | the agent images' relay label must say this; a change means rebuilding them (`make agent-images`) |
+| `schema` | `server.RegistrySchema` | a higher schema migrates the state on first start: take the step 1 snapshot (`backup.Snapshot`) first, and on rollback restore it only when the schema moved |
+| `min_app_build` | `version.MinAppBuild` | the oldest iPhone app build (CFBundleVersion) it works with; 0: any. Hold the update while the app is older |
+| `min_from_build` (`min_from_version` for people) | `version.MinFromBuild`, `MinFromVersion` | the oldest installed build that may update straight to it; 0: any. Refuse when the running build is lower |
+
+`compat.json` is inside every tarball and is covered by the tarball's
+signature; there is no separate copy on the site. The updater downloads and
+checks the tarball (step 5 above), unpacks it into a fresh folder, then
+reads `compat.json` before it swaps anything.
+
+### Tests
+
+dist's tests cover the site side: a server-shaped app (four `tar.gz`,
+unlisted, no appcast) published beside a listed app leaves `index.json`
+and `index.html` byte-identical, and `pkg/update` refuses a tampered
+manifest, a tampered file, another key, a missing signature, another
+app's manifest and schema 2.

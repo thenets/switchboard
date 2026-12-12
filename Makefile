@@ -56,6 +56,29 @@ sb-node:
 	echo "$(VERSION)" > $(SB_NODE_DIR)/VERSION
 	cd $(SB_NODE_DIR) && shasum -a 256 */sb-node* > SHA256SUMS
 
+# release: the server's release tarballs for dist.thenets.org
+# (docs/production.md, "Step 6"), one per OS/arch, into bin/release/VERSION/:
+#   make release VERSION=0.1.0
+# VERSION must be X.Y.Z; BUILD and COMMIT are HEAD's, and the tree must be
+# clean. release-publish uploads them with dist (from ~/projects/dist,
+# which signs with the site key) to DIST_CHANNEL, unlisted:
+#   make release-publish VERSION=0.1.0 DIST_CHANNEL=beta
+# A version keeps its build forever: to republish one later, pass BUILD.
+RELEASE_DIR  = bin/release/$(VERSION)
+DIST        ?= dist
+DIST_CHANNEL ?= beta
+.PHONY: release release-publish
+release:
+	tools/release.sh '$(VERSION)' '$(BUILD)' '$(COMMIT)' '$(RELEASE_DIR)'
+
+release-publish:
+	@[ -f '$(RELEASE_DIR)/compat.json' ] || { echo "no $(RELEASE_DIR): make release VERSION=$(VERSION) first"; exit 1; }
+	$(DIST) publish --app-config dist.toml --version '$(VERSION)' --build "$$(sed -n 's/.*"build": \([0-9]*\).*/\1/p' '$(RELEASE_DIR)/compat.json')" \
+		--channel '$(DIST_CHANNEL)' --commit "$$(sed -n 's/.*"commit": "\([0-9a-f]*\)".*/\1/p' '$(RELEASE_DIR)/compat.json')" '$(RELEASE_DIR)'
+	$(DIST) verify '$(DIST_BASE_URL)/switchboard/$(DIST_CHANNEL)/'
+
+DIST_BASE_URL ?= https://dist.thenets.org
+
 # machines-test: the remote-machines scenarios (docs/machines.md §10)
 # against two throwaway machine containers on a private Docker network,
 # driven from a third container. Nothing is published to this Mac or the
