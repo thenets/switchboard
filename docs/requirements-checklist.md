@@ -1,0 +1,134 @@
+# Requirements checklist (audit of 2026-12-12)
+
+This list covers everything Luiz asked for in this conversation, checked
+against the code, the tests and the iPhone build. Main is at 6253010, and
+that build is installed on the iPhone.
+
+Status:
+- **Done** means there is evidence in the code or a test.
+- **Partial** means some of it is there.
+- **Missing** means it isn't built.
+- **Decision** means it waits on Luiz.
+- **In progress** means an agent is working on it now and nothing is merged.
+
+## Server
+| # | Item | Status | Evidence / gap |
+|---|---|---|---|
+| S1 | Main session runs on Sonnet with Luiz's API key | Done | `containers/main/main.mjs:29` (`claude-sonnet-5-5`); the key is read from the mounted file at `:197`. The key file is stored (107 bytes; the value was never read). |
+| S2 | Main restarted with the channel tools | Done | The main session s58c0f3 is idle. The tools `list_channels`, `create_channel`, `send_to_channel` and the schedule tools are at `main.mjs:94–138`. It answered "There are no channels right now." |
+| S3 | Reachable over Tailscale and the LAN, never the public internet | Done | `serve --lan` listens on 127.0.0.1, 192.168.50.16, 100.80.0.7 (Tailscale) and 192.168.64.1. `internal/server/netaddr.go` allows only private and CGNAT addresses. |
+| S4 | AirDrop inbox | Done | The launchd job `org.thenets.airdrop-inbox` runs `tools/airdrop-inbox`. `inbox/` is git-ignored, and the reference video arrived through it. AirDrop from the iPhone failed once earlier: screenshots of the terminal bugs never came through. |
+
+## Voice
+| # | Item | Status | Evidence / gap |
+|---|---|---|---|
+| V1 | Voice conversation in the chat input bar, not a call screen | Done | `ios/Sources/VoiceMode.swift`; CallView was deleted; VoiceModeUITests passed 2/2 (ef844e1). |
+| V2 | Partial text fills the field; recording and "thinking" states are visible | Done | ScriptEar sends partials word by word; the composer shows each state. |
+| V3 | Dictation with "okay send" | Done | `Composer.swift:443`. |
+| V4 | The orb and waveform follow the real voice | In progress | Functional plan #11, in the fn-app worktree. The level is faked today. |
+| V5 | While voice is on, every screen except the main chat shows a "Voice mode is active" row (pill, mic, red ×) above the top bar, and voice keeps running across tabs | Missing (queued) | Source: `inbox/Screenshot 2026-12-12 at 04.19.59.png`. Being added to composer.md and navigation.md; built after the fn-app voice work lands, because both change VoiceMode.swift. |
+
+## Floating worker cards and the terminal page
+| # | Item | Status | Evidence / gap |
+|---|---|---|---|
+| F1 | Drag the card from anywhere | Done | A high-priority DragGesture (b85a730). FloatingUITests passed 4/4. |
+| F2 | Snap to an edge and tuck into a strip | Done | `FloatLayout.settle` (b85a730). |
+| F3 | Round 44 pt arrows centred on each side | Done | `Floating.swift:394`, `:492`. |
+| F4 | The card shows only the title, no agent name | Done | 616753a. |
+| T1 | The terminal is resized by the server to fit the phone | Done | `POST /sessions/{id}/size`; `internal/server/size_test.go`. |
+| T2 | A key bar and a keyboard on the terminal page | Done | `Floating.swift:787`, `:889`. |
+| T3 | Swipe to scroll back | Done | `POST /sessions/{id}/scroll`; `Floating.swift:881`. |
+| T4 | No scroll bar | Partial | `Floating.swift:851` hides it only on the alternate screen (full-screen TUIs); otherwise it is automatic. Checked on the simulator only, not on the iPhone. |
+
+## Session titles
+| # | Item | Status | Evidence / gap |
+|---|---|---|---|
+| H1 | Haiku titles, refreshed every 3 finished tasks | Done | `internal/server/titles.go:23` (TitleEvery=3, claude-haiku-5-5); titles_test.go. Live example: "Sentry-backed Logrus logger". |
+| H2 | A manual rename is never overwritten by Haiku | Done | `title_set`, including a title check already in flight; a race test (24e32ca). |
+| H3 | "Name it for me" | Done | `Rename.swift:28`; RenameUITests passed 2/2. |
+
+## TN-484 channels and tasks
+Server: af1ab26. The design is in `docs/channels.md`.
+
+| # | Item | Status | Evidence / gap |
+|---|---|---|---|
+| C1 | Main plus one level of sub-channels | Partial | Done on the server (`channels.go`, tests). **Creating a channel from the app is missing**: "+ New channel" does nothing (functional plan #2, waiting on Luiz). |
+| C2 | Each channel has its own queue, sessions, schedules and repo copy | Done | A local clone on branch `sb/<name>` instead of a worktree, as agreed in the ticket comment. |
+| C3 | Continue or new session, default Automatic | Partial | The server has `auto`/`continue`/`new` (`channels.go:60`). **The new UI has no setting to choose it.** |
+| C4 | Shows busy and progress, with a Stop button | Partial | The new chat shows "Working…" with a spinner. **The Stop button and the elapsed time exist only in the old ChannelView (`Channels.swift:351`), which the new UI no longer reaches.** The video shows no Stop button or run time, so this waits on Luiz. |
+| C5 | Read-only sub-channel status for main | Done | The server enforces it by caller role; a summary of up to 140 characters. |
+| C6 | Task list per channel; main shows them all | Partial | The Tasks tab has the "All channels" filter, but sample tasks always appear among the real ones (functional plan #1, in progress). |
+| C7 | Recurring-task safeguards | Done (server) | Retries with backoff; skip if still running; a fresh session per run; auto-pause after 3 failures, and main tells Luiz (`schedules.go:294`, `main.mjs:259`); a wall-clock limit instead of a token budget; "check what it already did" (`schedules.go:282`). **Pause and resume in the new UI are missing**: the controls exist only in the old view (functional plan #6). |
+| C8 | Permission cards that don't block other work | Partial | Waiting blocks nothing, and the card in the chat has Approve and Deny. **The summary on the card is missing** (functional plan #12). |
+| C9 | Main says where it put each task it routes | Done | The main prompt (`main.mjs:160`) and the task's `Route` field. |
+| C10 | Linear ticket updated | Done | Comment of 04:00 on TN-484. The ticket's status is still Backlog. |
+| C11 | Approve a channel that main created, and merge a channel | Partial | **Approval is built** (6c2dc12): a "New channel #x?" needs row, card and "Create it / Not yet" chips in the main chat, the video's own pattern. Checked by a build only; it hasn't been tried live. **Merging** isn't shown in the video, so it waits on Luiz. |
+| C12 | Task groups across projects; routing from connectors | Missing | TN-484 follow-ups. |
+| C13 | "+ New channel" form (decided by Luiz: a medium/large sheet with name, folder picked on a pushed screen, and agent) | In progress | Built on branch `new-channel` (not merged): `ios/Sources/NewChannel.swift`, the sidebar's `newChannelRow`, and a new `GET /folders` on the server (`internal/server/folders.go`, folders_test.go). Live name check, server errors under their field, a typed path when the server can't list folders. NewChannelUITests passed against a scratch test server on :7417 with the new build (it created `ui-test-<random>`, then archived and deleted it) and with the old build (the picker's 404 state). Not tried on the live server or the iPhone. Design: `docs/design/sessions.md` §6b. |
+
+## The video UI copy
+| # | Item | Status | Evidence / gap |
+|---|---|---|---|
+| U1 | UI copied from the video with Switchboard branding | Done | 6253010 is on main and installed on the iPhone; UI tests passed 12/12 (2 skipped). |
+| U2 | Close to pixel-perfect, animations included | Partial | Known gaps: the font face; no fade under the top bar; the tab bar doesn't collapse on scroll; the floating card shows terminal text instead of formatted text; the photo picker is a placeholder; no "Stopped … ago" times. |
+| U3 | Design docs written before re-implementing | In progress | Six mapping agents are running. `docs/design/` holds only the brief so far. The first UI pass was built before this rule was given. |
+
+## Functional plan (`docs/functional-plan.md`)
+| # | Item | Status |
+|---|---|---|
+| 1 | Sample tasks shown only on request | In progress (fn-app) |
+| 2 | "+ New channel" | In progress (new-channel): Luiz decided the form; see C13 |
+| 3 | Archive session | In progress (fn-app) |
+| 4 | Open in ‹agent› | In progress (fn-app) |
+| 5 | "+ New session" | **Decision**: needs an agent and folder picker |
+| 6 | Pause, resume and delete for scheduled tasks | Likely **Decision**: no menu on screen today; waiting for the agent's finding |
+| 7 | Tasks search and sort | In progress (fn-app) |
+| 8 | "Stopped 12 min ago" | In progress (fn-server) |
+| 9 | Mark resolved | In progress (fn-server) |
+| 10 | Channel instructions, icon and colour saved on the server | In progress (fn-server) |
+| 11 | Real voice levels | In progress (fn-app) |
+| 12 | Summaries on permission cards | Missing |
+| 13 | Background tasks | In progress (fn-app) |
+| 14 | Task page progress and decisions | Missing |
+| 15 | Photos, Camera, Add files | Missing |
+| 16 | Suggested and ranked tasks | Missing |
+| 17 | Connectors, plugins and skills | Missing, **Decision**: not designed |
+| 18 | Make tab | Missing, **Decision**: nothing planned matches |
+
+## Native session view (`docs/native-sessions.md`)
+| # | Item | Status |
+|---|---|---|
+| N1 | Plan for Claude Code, opencode and Pi | In progress: the doc isn't written yet |
+| N2 | Real test runs: free models for opencode and Pi, Haiku for Claude Code | In progress. Whether Pi is installed is not known yet. |
+| N3 | Styled like the video's session page (decided) | In progress, recorded in the plan brief |
+| N4 | Background processes and subagents | In progress |
+| N5 | Terminal fallback for harnesses without a structured stream | In progress |
+| N6 | "stupid agents" meant subagents | Done: Luiz confirmed it was a speech-recognition slip |
+
+## Second video (04:30 recording, 78 s): native session view
+Source: `inbox/ScreenRecording_12-12-2026 04-30-56_1.MP4`. It is being mapped into
+`docs/design/session-native.md` (the components) and `docs/design/video2-motion.md`
+(the transitions). Detailed items will be added here once those docs are written.
+
+| # | Item | Status |
+|---|---|---|
+| W1 | Map the second video, docs first | In progress |
+| W2 | Native transcript: messages, "Used / Ran …" tool rows, failed state, grouping | Missing (waits on W1 and the native plan) |
+| W3 | Helpers and subagents: running panel with timers, helper Details (Now, Steps, summary, Prompt) | Missing |
+| W4 | Bash detail sheet (Command and Output), message and session Details sheets | Missing |
+| W5 | The second video's transitions (zoom into a session, card morph, sheets) | Missing |
+| W6 | Wire the session screens to the opencode, Claude Code and Pi streams, with the terminal fallback | Missing (plan in progress) |
+
+## Other decisions
+| # | Item | Status |
+|---|---|---|
+| D1 | Remaining items not shown in the video are built the way Claude judges best, with their design written first and a manual checklist (`docs/manual-checklist.md`) | Missing (queued after the docs are reconciled) |
+| D2 | Haiku step that cleans up speech-to-text before it goes to the agent (fixes misheard words only, uses the last 2–3 messages and project terms, keeps the raw text, falls back on slowness or error) | Done (3d7370e): `docs/voice-cleanup.md`, cleanup_test.go; a live check fixed 3/3 sample sentences in 0.45–0.52 s; on in settings; on the server and the iPhone. The explanation in main's prompt arrives with the next rebuild of main's image. |
+
+## Security: block access to Luiz's real files
+| # | Item | Status |
+|---|---|---|
+| X1 | Close the hole: a worker gets only one project folder strictly inside ~/projects, never ~/projects itself, never Documents, Desktop or home, no hidden folders except channel clones, symlinks resolved | Done (8196140): tests in `internal/host/sandbox_test.go`; the live server refused ~/projects, ~/Documents, ~ and ~/Desktop |
+| X2 | Host agents (running directly on the Mac) off | Done: the server runs without `--allow-host-agents` |
+| X3 | The live session s2ddf52 still has all of ~/projects mounted read-write (started before the fix) | **Decision**: stop it? |
+| X4 | Full isolation plan: a VM, or the server in a container with a container per session; Tailscale; folder sharing | In progress: `docs/isolation.md` |
