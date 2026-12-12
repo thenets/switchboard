@@ -1008,7 +1008,9 @@ func (s *Server) Tick() {
 	for _, d := range sends {
 		var err error
 		if d.text != "" {
-			if po, ok := d.host.(interface{ PasteOnce(name, key, text string) error }); ok && d.machine != "" {
+			if po, ok := d.host.(interface {
+				PasteOnce(name, key, text string) error
+			}); ok && d.machine != "" {
 				// Retried after a lost answer, it must not type the text twice.
 				err = po.PasteOnce(d.terminal, d.task, d.text)
 			} else {
