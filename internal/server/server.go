@@ -1008,7 +1008,12 @@ func (s *Server) Tick() {
 	for _, d := range sends {
 		var err error
 		if d.text != "" {
-			err = d.host.Paste(d.terminal, d.text)
+			if po, ok := d.host.(interface{ PasteOnce(name, key, text string) error }); ok && d.machine != "" {
+				// Retried after a lost answer, it must not type the text twice.
+				err = po.PasteOnce(d.terminal, d.task, d.text)
+			} else {
+				err = d.host.Paste(d.terminal, d.text)
+			}
 			if err == nil {
 				d.pasted = true
 				time.Sleep(s.cfg.PasteDelay)
@@ -1084,6 +1089,17 @@ func (s *Server) observeLocked(sess *Session, screen string) *dispatch {
 		if t.Status != want {
 			t.Status = want
 			s.emit(Event{Type: "task.status", Session: sess.ID, Task: t.ID, Status: want})
+		}
+		if t.submitLost {
+			// The machine went away between the text and the submit key.
+			// The agent hasn't started: press it now that the machine
+			// answers. Started (busy on screen): the key got there.
+			t.submitLost = false
+			if r.State != agent.Busy && r.State != agent.Waiting {
+				t.lastSubmit = time.Now()
+				s.emit(Event{Type: "task.resubmitted", Session: sess.ID, Task: t.ID})
+				return &dispatch{task: t.ID, terminal: sess.Terminal, submit: def.Keys.Submit, host: s.hostFor(sess), machine: sess.Machine}
+			}
 		}
 		switch status {
 		case SessBusy, SessWaiting:

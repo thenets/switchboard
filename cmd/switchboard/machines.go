@@ -163,6 +163,7 @@ func machinesTrust(args []string) error {
 			fmt.Printf("%s: its host key is already trusted (%s)\n", v.Name, v.Fingerprint)
 			return nil
 		}
+		v = machines.View{}
 		if err := c.Do("GET", "/machines/"+pos[0], nil, &v); err != nil || v.PendingFingerprint == "" {
 			return fmt.Errorf("could not fetch the host key of %s", pos[0])
 		}
@@ -184,16 +185,25 @@ func machinesTrust(args []string) error {
 		return err
 	}
 	fmt.Printf("trusted. connecting to %s…\n", v.Name)
-	if err := c.Do("POST", "/machines/"+v.Name+"/check", nil, &v); err != nil {
+	var now machines.View // fresh: fields left out of the answer must not keep old values
+	if err := c.Do("POST", "/machines/"+v.Name+"/check", nil, &now); err != nil {
 		return err
 	}
-	printMachine(v)
+	printMachine(now)
 	return nil
 }
 
+// stdin is read through one buffer: a second reader would miss what the
+// first one buffered (answers piped in, several lines at once).
+var stdin = bufio.NewReader(os.Stdin)
+
+func answer() string {
+	line, _ := stdin.ReadString('\n')
+	return strings.ToLower(strings.TrimSpace(line))
+}
+
 func answerYes() bool {
-	line, _ := bufio.NewReader(os.Stdin).ReadString('\n')
-	a := strings.ToLower(strings.TrimSpace(line))
+	a := answer()
 	return a == "y" || a == "yes"
 }
 
@@ -217,8 +227,7 @@ func machinesRemove(args []string) error {
 	del := *deleteLogs
 	if un && !*deleteLogs && !*keepLogs {
 		fmt.Printf("Keep the session logs on %s, or delete them? [keep/delete] ", name)
-		line, _ := bufio.NewReader(os.Stdin).ReadString('\n')
-		del = strings.TrimSpace(strings.ToLower(line)) == "delete"
+		del = answer() == "delete"
 	}
 	q := url.Values{"uninstall": {"0"}}
 	if un {

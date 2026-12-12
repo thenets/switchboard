@@ -168,14 +168,24 @@ func send(t *testing.T, sess, text string) server.Task {
 func waitDone(t *testing.T, id string, d time.Duration) server.Task {
 	t.Helper()
 	var tk server.Task
-	waitFor(t, d, "task "+id+" done", func() bool {
+	deadline := time.Now().Add(d)
+	for {
 		tk = task(t, id)
-		if tk.Status == server.TaskFailed || tk.Status == server.TaskLost {
-			t.Fatalf("task %s %s: %s", id, tk.Status, tk.Note)
+		if tk.Status == server.TaskDone {
+			return tk
 		}
-		return tk.Status == server.TaskDone
-	})
-	return tk
+		if tk.Status == server.TaskFailed || tk.Status == server.TaskLost || time.Now().After(deadline) {
+			sess := session(t, tk.Session)
+			ev := events(t)
+			if len(ev) > 6000 {
+				ev = ev[len(ev)-6000:]
+			}
+			var screen struct{ Screen string }
+			_ = api(t).Do("GET", "/sessions/"+tk.Session+"/screen", nil, &screen)
+			t.Fatalf("task %s not done after %s: %+v\nsession: %+v\nscreen:\n%s\nevents (tail):\n%s", id, d, tk, sess, screen.Screen, ev)
+		}
+		time.Sleep(300 * time.Millisecond)
+	}
 }
 
 func startOn(t *testing.T, m, dir string) server.Session {
@@ -457,7 +467,12 @@ func TestMachines(t *testing.T) {
 	waitFor(t, 60*time.Second, "a online", func() bool { return machine(t, "a").State == machines.StateOnline })
 	s3 := startOn(t, "a", "/home/dev/work/api")
 	flood := send(t, s3.ID, "flood")
-	waitFor(t, 30*time.Second, "flood running", func() bool { return task(t, flood.ID).Status == server.TaskRunning })
+	// Cut once the agent is at work (BUSY on its screen), not while the
+	// message is being typed, so the output is made while a is away.
+	waitFor(t, 30*time.Second, "flood started", func() bool {
+		var scr struct{ Screen string }
+		return api(t).Do("GET", "/sessions/"+s3.ID+"/screen", nil, &scr) == nil && strings.Contains(scr.Screen, "BUSY...")
+	})
 	docker(t, "network", "disconnect", net, "sb-machine-a")
 	time.Sleep(25 * time.Second) // 3 s, then ~4 MB against a 1 MiB cap
 	docker(t, "network", "connect", net, "sb-machine-a")

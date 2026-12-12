@@ -356,12 +356,49 @@ func TestMachineDeliveryCutShortWaits(t *testing.T) {
 		t.Fatalf("not delivered once back: %s %q", status, hub.h.pasted)
 	}
 
+	// The text got there but the submit key didn't: it stays running, and
+	// the key is pressed once the machine answers, unless the agent is
+	// already working.
+	s.MachineRecords("lab", sess.Terminal, []node.Record{{Seq: 1, Kind: node.KindSpeak, Text: "done"}})
+	hub.h.set(sess.Terminal, "> ")
+	s.Tick()
+	half, _ := s.Send(sess.ID, "half")
+	hub.h.mu.Lock()
+	hub.h.failKey = fmt.Errorf("lab: no answer from sb-node (%w)", machines.ErrUnreachable)
+	hub.h.mu.Unlock()
+	s.Tick()
+	hub.h.mu.Lock()
+	hub.h.failKey = nil
+	keysBefore := len(hub.h.keys)
+	hub.h.mu.Unlock()
+	hub.h.set(sess.Terminal, "> half") // typed, not submitted: no pattern matches
+	s.Tick()
+	s.mu.Lock()
+	status = s.findTaskLocked(half.ID).Status
+	s.mu.Unlock()
+	hub.h.mu.Lock()
+	pressed := len(hub.h.keys) - keysBefore
+	hub.h.mu.Unlock()
+	if status != TaskRunning || pressed != 1 {
+		t.Fatalf("submit after a lost key: %s, pressed %d", status, pressed)
+	}
+	s.Tick()
+	hub.h.mu.Lock()
+	pressed = len(hub.h.keys) - keysBefore
+	hub.h.mu.Unlock()
+	if pressed != 1 {
+		t.Fatalf("submit pressed %d times", pressed)
+	}
+	s.MachineRecords("lab", sess.Terminal, []node.Record{{Seq: 2, Kind: node.KindSpeak, Text: "done"}})
+	hub.h.set(sess.Terminal, "> ")
+	s.Tick()
+
 	// Any other error still fails it.
 	task2, _ := s.Send(sess.ID, "next")
 	hub.h.mu.Lock()
 	hub.h.failIO = errors.New("bad terminal")
 	hub.h.mu.Unlock()
-	s.MachineRecords("lab", sess.Terminal, []node.Record{{Seq: 1, Kind: node.KindSpeak, Text: "done"}})
+	s.MachineRecords("lab", sess.Terminal, []node.Record{{Seq: 3, Kind: node.KindSpeak, Text: "done"}})
 	s.Tick()
 	s.mu.Lock()
 	status = s.findTaskLocked(task2.ID).Status

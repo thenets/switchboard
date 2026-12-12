@@ -123,6 +123,9 @@ type Task struct {
 	sawBusy    bool      // the session was seen working on it
 	resubmits  int       // times its submit key was pressed again
 	lastSubmit time.Time // the last time it was
+	// submitLost: its text reached a machine's session but the submit
+	// key may not have; pressed once the machine answers again.
+	submitLost bool
 	idleSince  time.Time // when the session went idle while it ran
 }
 

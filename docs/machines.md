@@ -604,6 +604,14 @@ Each is the closest behaviour to the design above, with the reason.
   containers, and every scenario is deterministic. The scratch server and
   the tests run in a third container on the same internal network, so
   nothing listens on this computer at all.
+- **A delivery cut short by a lost machine waits, and is never typed
+  twice.** A paste to a machine carries the task's ID as a once-key:
+  sb-node acknowledges a repeat without typing it again, so a task put back
+  in the queue after an unanswered paste (the text may or may not have got
+  there) is safe to deliver again. Text that got there without its submit
+  key gets the key once the machine answers again, unless the agent is
+  already working. Older daemons ignore the key (no protocol bump: the
+  field is optional).
 - **Windows**: sb-node builds for Windows, but its daemon answers "Windows
   machines are not supported yet"; the server shows such a machine as
   "unsupported". ConPTY, the scheduled task and W14 are phase 2.

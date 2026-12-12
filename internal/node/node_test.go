@@ -273,8 +273,12 @@ func TestDaemonSessionLifecycle(t *testing.T) {
 		t.Fatal("started outside the roots")
 	}
 	cl.until(func(r *Record) bool { return r.Kind == KindOut && strings.Contains(string(r.Data), "ready>") })
-	if r := cl.do(&Msg{Op: "type", Session: "s1", Text: "hello"}); !r.OK {
-		t.Fatal(r.Error)
+	// A paste retried with the same once-key (its answer was lost) is
+	// typed once.
+	for i := 0; i < 2; i++ {
+		if r := cl.do(&Msg{Op: "paste", Session: "s1", Text: "hello", Once: "t1"}); !r.OK {
+			t.Fatal(r.Error)
+		}
 	}
 	cl.do(&Msg{Op: "keys", Session: "s1", Keys: []string{"Enter"}})
 	recs := cl.until(func(r *Record) bool { return r.Kind == KindSpeak })

@@ -118,6 +118,10 @@ type Msg struct {
 	History int      `json:"history,omitempty"`
 	Roots   []string `json:"roots,omitempty"`
 	Dir     string   `json:"dir,omitempty"`
+	// Once makes a paste happen at most once: a repeat with the same key
+	// (the server retrying after a lost answer) is acknowledged and not
+	// typed again. Daemons that predate it ignore it.
+	Once string `json:"once,omitempty"`
 
 	OK     bool   `json:"ok,omitempty"`
 	Error  string `json:"err,omitempty"`

@@ -55,6 +55,7 @@ type dsess struct {
 	stopping  bool
 	bracketed bool
 	done      chan struct{}
+	once      map[string]time.Time // paste keys already typed (Msg.Once)
 }
 
 // aconn is one attached server.
@@ -513,11 +514,29 @@ func (d *Daemon) request(a *aconn, m *Msg) *Msg {
 		text := m.Text
 		d.mu.Lock()
 		br := s.bracketed
+		if m.Once != "" {
+			if _, done := s.once[m.Once]; done {
+				d.mu.Unlock()
+				return ok // typed already; the answer was lost on the way
+			}
+			if s.once == nil {
+				s.once = map[string]time.Time{}
+			}
+			for k, at := range s.once {
+				if time.Since(at) > time.Hour {
+					delete(s.once, k)
+				}
+			}
+		}
 		d.mu.Unlock()
 		if br {
 			text = "\x1b[200~" + text + "\x1b[201~"
 		}
-		err = s.input(text)
+		if err = s.input(text); err == nil && m.Once != "" {
+			d.mu.Lock()
+			s.once[m.Once] = time.Now()
+			d.mu.Unlock()
+		}
 	case "keys":
 		var b strings.Builder
 		for _, k := range m.Keys {

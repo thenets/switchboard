@@ -300,9 +300,11 @@ func (s *Server) markWaitingLocked(sess *Session) {
 
 // deliveryLostLocked handles a delivery cut short because the machine
 // can't be reached. Nothing typed: the task goes back to the queue and
-// waits for the machine. Typed but not submitted (or a resubmit): it
-// stays running and the submit key is pressed again once the machine is
-// back and the agent still hasn't started.
+// waits for the machine; its paste carries the task's ID as a once-key,
+// so if the text did get there before the answer was lost, delivering it
+// again types nothing twice. Typed but not submitted (or a resubmit): it
+// stays running and the submit key is pressed once the machine answers
+// again, unless the agent is already working.
 func (s *Server) deliveryLostLocked(d dispatch, err error) {
 	for _, t := range s.reg.Tasks {
 		if t.ID != d.task || !t.open() {
@@ -324,7 +326,7 @@ func (s *Server) deliveryLostLocked(d dispatch, err error) {
 			}
 			s.emit(Event{Type: "task.waiting", Session: t.Session, Task: t.ID, Status: t.Status, Text: t.Note})
 		} else {
-			t.lastSubmit = time.Time{}
+			t.lastSubmit, t.submitLost = time.Time{}, true
 		}
 		log.Printf("switchboard: task %s on %s: delivery cut short, it waits: %v", t.ID, d.machine, err)
 		return

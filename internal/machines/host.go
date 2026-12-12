@@ -67,6 +67,13 @@ func (h Host) Paste(name, text string) error {
 	return err
 }
 
+// PasteOnce pastes text unless a paste with the same key already reached
+// the session: a retry after a lost answer types nothing twice.
+func (h Host) PasteOnce(name, key, text string) error {
+	_, err := h.do(name, &node.Msg{Op: "paste", Text: text, Once: key})
+	return err
+}
+
 func (h Host) Type(name, text string) error {
 	_, err := h.do(name, &node.Msg{Op: "type", Text: text})
 	return err

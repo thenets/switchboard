@@ -28,6 +28,7 @@ type fakeHost struct {
 	sizes   []string
 	typed   []string
 	failIO  error // Paste and Keys fail with it, when set
+	failKey error // Keys alone fails with it, when set
 }
 
 func newFakeHost() *fakeHost {
@@ -98,6 +99,9 @@ func (h *fakeHost) Keys(name string, keys ...string) error {
 	defer h.mu.Unlock()
 	if h.failIO != nil {
 		return h.failIO
+	}
+	if h.failKey != nil {
+		return h.failKey
 	}
 	h.keys = append(h.keys, keys)
 	return nil
