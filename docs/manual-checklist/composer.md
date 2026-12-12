@@ -55,7 +55,7 @@ what the video didn't show).
       in, and "Conversation ended · Ns" slides up 19 pt into place above
       the bar.
 - [ ] **Ended row.** Grey wave glyph, bold "Conversation ended", grey
-      seconds; 👍 / 👎 fill white when chosen; × slides it down and away.
+      seconds; no 👍 / 👎; × slides it down and away.
 
 ## Barge-in (talking over a reply)
 

@@ -301,7 +301,7 @@ width and the lower position.
 | Talk while the reply is read | Cuts the reply; the orb goes to listening (not in the video; Decisions) |
 | Tap × during a conversation | Ends it; the "Conversation ended · Ns" row replaces the orb (6.11) |
 | Say "bye" during a conversation | Switchboard says a short goodbye about what is still running, then ends it exactly as × does (not in the video; docs/voice-call.md "Ending with goodbye") |
-| Tap 👍 / 👎 | Rates the conversation (not shown) |
+| ~~Tap 👍 / 👎~~ | Removed: no conversation rating (Luiz, 2026-12-12) |
 | Tap × on the ended row | Dismisses it (not shown) |
 | Sheet: drag the grabber/header up | Large detent (94.35 s); down: back to medium (97.2 s), with a small overshoot |
 | Sheet: tap × | Dismisses it (98.5 s) |
@@ -763,7 +763,7 @@ says why.
 - Voice conversation: `VoiceMode` wraps `CallController` (`Call.swift`), with
   `ServerLine` to the main session. What he says and what it answers land in the
   chat as ordinary messages. Its `Phase` maps to the orb's moods.
-- The ended row's 👍 👎 have no backend; keep them local (or log them) for now.
+- The ended row has no 👍 👎: Luiz removed the conversation rating entirely (2026-12-12). The row is the glyph, "Conversation ended · 15s" and ×.
 - Add to chat: Camera and Add files can feed an attachment upload (none exists yet).
   Plugins and Skills have no backend. **New session** maps to starting a worker
   session (as in the Sessions sheet). Sample content is fine for this pass.

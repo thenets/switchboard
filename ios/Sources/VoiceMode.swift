@@ -498,13 +498,12 @@ struct VoiceModeBar: View {
 
 // MARK: - after it
 
-/// "Conversation ended · 15s" with 👍 👎 × above the input (composer.md
-/// §2.6, §3.5): a `chip` row with a hairline along its top. It slides up
+/// "Conversation ended · 15s" with × above the input (composer.md
+/// §2.6, §3.5; no rating: Luiz removed the 👍 👎): a `chip` row with a hairline along its top. It slides up
 /// 19 pt from behind the bar as it fades in (`motion.fade`), and back.
 struct EndedRow: View {
     let seconds: Int
     let onClose: () -> Void
-    @State private var vote: Bool?
 
     /// The hairline along the top (component-only).
     static let hairline = Color(hex: 0x2B2B2B)
@@ -528,8 +527,6 @@ struct EndedRow: View {
             .padding(.leading, 7.2)
             Spacer(minLength: 0)
             HStack(spacing: Theme.space8) {
-                thumb(up: true)
-                thumb(up: false)
                 Button(action: onClose) {
                     Image(systemName: "xmark")
                         .font(.system(size: ComposerStyle.closeFont(glyph: 11.7), weight: .light))
@@ -553,25 +550,6 @@ struct EndedRow: View {
         }
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("conversationEnded")
-    }
-
-    /// Off: `iconSecondary` outline. Chosen: filled `iconPrimary` (decided,
-    /// composer.md "Decisions").
-    private func thumb(up: Bool) -> some View {
-        let on = vote == up
-        return Button {
-            withAnimation(Motion.fade) { vote = on ? nil : up }
-        } label: {
-            Image(systemName: up ? (on ? "hand.thumbsup.fill" : "hand.thumbsup")
-                                 : (on ? "hand.thumbsdown.fill" : "hand.thumbsdown"))
-                .font(.system(size: 14))
-                .foregroundStyle(on ? Theme.iconPrimary : Theme.iconSecondary)
-                .contentTransition(.symbolEffect(.replace))
-                .frame(width: 44, height: 44)
-                .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .accessibilityLabel(up ? "Good conversation" : "Bad conversation")
     }
 
     static func duration(_ s: Int) -> String {
