@@ -148,7 +148,7 @@ From top to bottom:
 - **×:** dismisses the cover. The pressed glass button lightens and grows slightly:
   `motion.press` (124.9–129.0 s, frames 32–37; `buttonFillPressed`).
 - **⟳:** refreshes. Not tapped in the video.
-- **New session:** not tapped in the video.
+- **New session:** not tapped in the video. Decided: the New session sheet (§6c).
 - **Tap a row:** opens that session's page. **Not in the video.** See Open questions.
 - **Pull down:** not seen.
 
@@ -855,6 +855,73 @@ None is measured; all of it is system motion or a token, chosen to match §5 ([`
   with its `matchedGeometryEffect` (`motion.morph`, not `.snappy(duration: 0.25)`) and the sidebar slides
   away.
 
+## 6c. New session sheet (decided, not in the video)
+
+**Decided by the sessions agent (Phase B), on Luiz's "implement the way you think it's
+better".** The reference never taps "+ New session" (§1 Interaction). It is the New
+channel sheet's sibling (§6b), so the two forms read as one family: same chrome, same
+cards, same folder picker, same motion. Code: `ios/Sources/NewSession.swift`
+(`NewSessionSheet`, `NewSessionFolderPicker`), presented by the Sessions cover's
+"+ New session" capsule.
+
+### Purpose
+Start a worker session from the phone: `POST /sessions` with `{agent, dir, name}`, plus
+`machine` **only when a machine other than this server was chosen**. Agents come from
+`GET /agents` (workers only), folders from `GET /folders` (`?machine=<name>` for a
+machine, docs/machines.md §7), machines from `GET /machines`.
+
+### Anatomy
+
+```
+ ┌────────────────────────────────────────┐
+ │ (Cancel)      New session      (Start) │ Start dimmed until a folder is set
+ │ ┌────────────────────────────────────┐ │
+ │ │ ⌘   Name (optional)                │ │ card 1: one 54 pt row
+ │ └────────────────────────────────────┘ │
+ │   It names itself from its work if …   │ caption
+ │ ┌────────────────────────────────────┐ │
+ │ │ ▭   Machine      This server  ⌃⌄  │ │ only when GET /machines lists any
+ │ │     ─────────────────────────────  │ │
+ │ │ ▭   Folder            dednets   ›  │ │ pushes the folder picker
+ │ │     ─────────────────────────────  │ │
+ │ │ ▦   Agent            opencode  ⌃⌄  │ │ a menu
+ │ └────────────────────────────────────┘ │
+ │   (server error about folder / agent)  │
+ └────────────────────────────────────────┘
+```
+
+### Decisions
+- **Same values as §6b** for the sheet, header, cards, rows, dividers, captions, the
+  agent menu and the picker. Title "New session", confirm label **Start** (a session
+  starts; a channel is created).
+- **Name is optional.** The server takes any name and only refuses one a live session
+  already has. Glyph `character.cursor.ibeam`. Caption: "Optional: without one it
+  names itself from its work." A clash with a live session's name is caught as he
+  types ("A live session is already named “x”."), like the channel names.
+- **No Topic card**: sessions have none.
+- **Machine row, only when there are machines.** `GET /machines` answering 404 (a server
+  without the machines feature), an error, or an empty list hides the row, and the
+  session starts on this server, as today. With machines, the row sits **above Folder**
+  (docs/machines.md §7), glyph `desktopcomputer`, value "This server" by default, a
+  system menu: "This server", then each machine by name; a machine that isn't online
+  shows its state after the name and can't be picked. Changing the machine clears the
+  folder (its roots differ) and, when the machine lists its agents, limits the agent
+  menu to them.
+- **`machine` is sent only when chosen**: "This server" sends no `machine` field, so an
+  older server never sees it.
+- **Errors** go under the card they belong to: "a live session is already named" under
+  Name; folder errors ("dir must be", "project folder", "refusing to mount", "not a
+  directory") turn the Folder value red under card 2; anything else (unknown agent,
+  a lost machine) under card 2.
+- **Success:** the sheet closes, then the new session's page opens from the Sessions
+  cover as any row does.
+- **Starting:** Start's label gives way to a spinner in its capsule, the fields are
+  disabled, the sheet can't be swiped away (as §6b Creating).
+
+### Motion
+As §6b: `motion.sheet` (system sheet), medium → large on focus or when the picker is
+pushed (`motion.morph`), the system push for the picker, captions change at once.
+
 ---
 
 ## 7. Motion summary
@@ -905,7 +972,7 @@ Two families:
     timestamp field (an API gap).
   - The unread dot and strong title need a per-session "seen" flag. Today the code uses
     `isLive`, which is not the same thing.
-  - "+ New session": the server can't start one from the phone yet.
+  - "+ New session": `POST /sessions` from the New session sheet (§6c).
 - **Session page:** the session's tasks (`AgentTask`), with `reply` rendered as
   Markdown. The subtitle icon's dot = `isLive` (green) or not.
 - **More sheet:**

@@ -1,60 +1,59 @@
 import SwiftUI
 
-// OWNER: agent "sessions" (docs/duet-ui.md). The Sessions sheet, a
-// session's page and its More sheet. Sizes are read from the reference
-// recording (pixels ÷ 3); the colours below are the few it shows that the
-// shared Theme doesn't name.
+// OWNER: agent "sessions". The Sessions cover, a session's page and its
+// More sheet: docs/design/sessions.md §1–3, session-native.md (the native
+// transcript, NativeSessionView.swift) and video2-motion.md. Built from the
+// tokens in Theme.swift; values that belong to one component stay here,
+// marked as one-offs.
 
+/// The `</>` tile and the session page's status dot: this area's own colours (sessions.md, area-only values).
 private enum SessionsLook {
-    /// The cards on the Sessions sheet (a touch bluer than Theme.card).
-    static let card = Color(red: 26 / 255, green: 25 / 255, blue: 28 / 255)
-    /// The round × ⟳ ‹ … buttons.
-    static let roundButton = Color(red: 34 / 255, green: 34 / 255, blue: 34 / 255)
-    static let header = Color(red: 132 / 255, green: 131 / 255, blue: 134 / 255)
-    static let rowSeparator = Color(red: 43 / 255, green: 42 / 255, blue: 45 / 255)
-    /// The </> tile and its glyph.
-    static let tile = Color(red: 27 / 255, green: 36 / 255, blue: 51 / 255)
-    static let tileGlyph = Color(red: 94 / 255, green: 140 / 255, blue: 210 / 255)
-    static let chevron = Color(red: 120 / 255, green: 119 / 255, blue: 122 / 255)
-    /// The session page's input field.
-    static let field = Color(red: 31 / 255, green: 31 / 255, blue: 31 / 255)
-    /// The More sheet and its cards.
-    static let sheet = Color(red: 21 / 255, green: 21 / 255, blue: 21 / 255)
-    static let sheetCard = Color(red: 29 / 255, green: 29 / 255, blue: 29 / 255)
-    static let live = Color(red: 0, green: 135 / 255, blue: 0)
+    static let tile = Color(hex: 0x1B2433)
+    static let tileGlyph = Color(hex: 0x5B8ED4)
 }
 
 /// SB_SAMPLE_SESSIONS=1: rows from the recording fill the sheet when the
 /// server has few sessions (for screenshots).
 private let sampleSessions = ProcessInfo.processInfo.environment["SB_SAMPLE_SESSIONS"] == "1"
 
-// MARK: - Round buttons
+// MARK: - Glass buttons
 
-/// The round charcoal buttons of the recording (× ⟳ ‹ …), with a faint rim.
-private struct RoundIcon: View {
+/// A glass circle (× ⟳ on the cover at `sizeSheetButton`, ‹ … on the page
+/// at `sizeTopBarButton`), glyph `iconPrimary`; it grows when pressed
+/// (`motion.press`, the interactive glass).
+private struct GlassCircle: View {
     let systemName: String
-    var size: CGFloat = 44
+    var size: CGFloat = Theme.sizeSheetButton
     var weight: Font.Weight = .regular
-    var iconSize: CGFloat = 19
+    var glyph: CGFloat = 17
 
     var body: some View {
         Image(systemName: systemName)
-            .font(.system(size: iconSize, weight: weight))
-            .foregroundStyle(Theme.text.opacity(0.85))
+            .font(.system(size: glyph, weight: weight))
+            .foregroundStyle(Theme.iconPrimary)
             .frame(width: size, height: size)
-            .background(SessionsLook.roundButton, in: Circle())
-            .overlay(Circle().strokeBorder(Color.white.opacity(0.07), lineWidth: 0.5))
+            .sessionGlass(Circle())
             .contentShape(Circle())
     }
 }
 
-private struct PressDim: ButtonStyle {
+/// By hand where the native glass doesn't: grow to `motion.press.scale`.
+private struct GlassPress: ButtonStyle {
     func makeBody(configuration: Configuration) -> some View {
-        configuration.label.opacity(configuration.isPressed ? 0.6 : 1)
+        configuration.label
+            .scaleEffect(configuration.isPressed ? Motion.press.scale : 1)
+            .brightness(configuration.isPressed ? Motion.press.overlay : 0)
+            .animation(configuration.isPressed ? Motion.press.down : Motion.press.up.animation, value: configuration.isPressed)
     }
 }
 
-// MARK: - The Sessions sheet
+private struct RowPress: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label.background(configuration.isPressed ? Theme.rowPressed : .clear)
+    }
+}
+
+// MARK: - The Sessions cover
 
 /// One row of the sheet: a real session, or a sample from the recording.
 private struct SessionRowItem: Identifiable {
@@ -72,10 +71,14 @@ struct SessionsSheet: View {
     let open: (AgentSession) -> Void
 
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.closeCover) private var closeCover
     @State private var sessions: [AgentSession] = []
+    @State private var loaded = false
     @State private var error: String?
     @State private var spin = 0.0
     @State private var showNew = false
+    /// The session the New session sheet started: opened once the sheet is down.
+    @State private var startedSession: AgentSession?
 
     var body: some View {
         VStack(spacing: 0) {
@@ -83,89 +86,108 @@ struct SessionsSheet: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 0) {
                     newSession
-                        .padding(.top, 45)
+                        .padding(.top, 44.5)
+                    if !loaded && !sampleSessions {
+                        ProgressView()
+                            .tint(Theme.textSecondary)
+                            .frame(maxWidth: .infinity)
+                            .padding(.top, 45)
+                            .accessibilityIdentifier("sessionsLoading")
+                    }
                     if let error {
                         Text(error)
-                            .font(.system(size: 15))
-                            .foregroundStyle(Theme.secondary)
-                            .padding(.horizontal, 21).padding(.top, 20)
+                            .typeStyle(Typography.callout)
+                            .foregroundStyle(Theme.textSecondary)
+                            .padding(.horizontal, 21).padding(.top, Theme.space20)
                     }
-                    section("Needs input", needsInput)
-                    section("Your turn", yourTurn)
-                    section("Working", working)
+                    section("Needs input", needsInput, first: true)
+                    section("Your turn", yourTurn, first: needsInput.isEmpty)
+                    section("Working", working, first: needsInput.isEmpty && yourTurn.isEmpty)
                 }
-                .padding(.horizontal, 16)
-                .padding(.bottom, 24)
+                .padding(.horizontal, Theme.marginScreen)
+                .padding(.bottom, Theme.space20)
             }
             .scrollIndicators(.hidden)
             .refreshable { await load() }
         }
-        .background(Theme.background.ignoresSafeArea())
-        .presentationBackground(Theme.background)
+        .background(Theme.bg.ignoresSafeArea())
+        .presentationBackground(Theme.bg)
         .presentationDragIndicator(.hidden)
         .preferredColorScheme(.dark)
         .task { await poll(every: 3) { await load() } }
-        .alert("New session", isPresented: $showNew) {
-            Button("OK", role: .cancel) {}
-        } message: {
-            Text("Start one on the Mac for now: switchboard start <agent> --dir <folder>")
+        .sheet(isPresented: $showNew, onDismiss: openStarted) {
+            NewSessionSheet(api: api, live: workers.filter(\.isLive).compactMap(\.name), sample: sampleSessions) { s in
+                startedSession = s
+            }
         }
+    }
+
+    private func close() {
+        if let closeCover { closeCover() } else { dismiss() }
+    }
+
+    private func openStarted() {
+        guard let s = startedSession else { return }
+        startedSession = nil
+        Task { await load() }
+        open(s)
     }
 
     private var header: some View {
         ZStack {
             Text("Sessions")
-                .font(.system(size: 17, weight: .semibold))
-                .foregroundStyle(Theme.text)
+                .typeStyle(Typography.headline)
+                .foregroundStyle(Theme.textOnSheetTitle)
             HStack {
-                Button { dismiss() } label: { RoundIcon(systemName: "xmark", iconSize: 18) }
-                    .buttonStyle(PressDim())
+                Button { close() } label: { GlassCircle(systemName: "xmark") }
+                    .buttonStyle(GlassPress())
                     .accessibilityLabel("Close")
                 Spacer()
                 Button {
                     withAnimation(.easeInOut(duration: 0.6)) { spin += 360 }
                     Task { await load() }
                 } label: {
-                    RoundIcon(systemName: "arrow.clockwise", iconSize: 18)
-                        .rotationEffect(.degrees(spin))
+                    GlassCircle(systemName: "arrow.clockwise").rotationEffect(.degrees(spin))
                 }
-                .buttonStyle(PressDim())
+                .buttonStyle(GlassPress())
                 .accessibilityLabel("Refresh")
             }
         }
-        .padding(.horizontal, 16)
-        .padding(.top, 6)
+        .padding(.horizontal, Theme.marginScreen)
+        .padding(.top, 0.5)
     }
 
+    /// "+ New session": a 52 pt `cardSystem` capsule; "+" light `iconSecondary`
+    /// centred 33 pt in, the label `bodyLarge` at 57.3 (sessions.md §1).
     private var newSession: some View {
         Button { showNew = true } label: {
             HStack(spacing: 0) {
                 Image(systemName: "plus")
-                    .font(.system(size: 19, weight: .light))
-                    .frame(width: 33 * 2, alignment: .center)
-                    .padding(.leading, 0)
+                    .font(.system(size: 17, weight: .light))
+                    .foregroundStyle(Theme.iconSecondary)
+                    .frame(width: 66)
                 Text("New session")
-                    .font(.system(size: 17))
-                    .padding(.leading, -9)
+                    .typeStyle(Typography.bodyLarge)
+                    .foregroundStyle(Theme.textPrimary)
+                    .padding(.leading, -8.7)
                 Spacer()
             }
-            .foregroundStyle(Theme.text)
-            .frame(height: 52)
-            .background(SessionsLook.card, in: Capsule())
+            .frame(height: Theme.sizeComposer)
+            .background(Theme.cardSystem, in: Capsule())
             .contentShape(Capsule())
         }
-        .buttonStyle(PressDim())
+        .buttonStyle(RowDim())
         .accessibilityIdentifier("newSession")
     }
 
     @ViewBuilder
-    private func section(_ title: String, _ rows: [SessionRowItem]) -> some View {
+    private func section(_ title: String, _ rows: [SessionRowItem], first: Bool) -> some View {
         if !rows.isEmpty {
             Text(title)
-                .font(.system(size: 17, weight: .medium))
-                .foregroundStyle(SessionsLook.header)
+                .typeStyle(Typography.bodyLarge)
+                .foregroundStyle(Theme.textSystemSecondary)
                 .padding(.leading, 21)
-                .padding(.top, 28)
+                .padding(.top, first ? 25 : 27)
                 .padding(.bottom, 9)
             VStack(spacing: 0) {
                 ForEach(Array(rows.enumerated()), id: \.element.id) { i, row in
@@ -174,7 +196,8 @@ struct SessionsSheet: View {
                     }
                 }
             }
-            .background(SessionsLook.card, in: RoundedRectangle(cornerRadius: 26, style: .continuous))
+            .background(Theme.cardSystem, in: RoundedRectangle(cornerRadius: Theme.radiusGroup, style: .continuous))
+            .clipShape(RoundedRectangle(cornerRadius: Theme.radiusGroup, style: .continuous))
         }
     }
 
@@ -183,7 +206,7 @@ struct SessionsSheet: View {
 
     private var needsInput: [SessionRowItem] {
         let real = workers.filter { $0.status == "waiting" }.map { s in
-            SessionRowItem(id: s.id, title: s.label, detail: s.sheetDetail(), strong: true, session: s)
+            SessionRowItem(id: s.id, title: s.label, detail: s.folder, strong: true, session: s)
         }
         return pad(real, with: SampleSessions.needs)
     }
@@ -215,12 +238,14 @@ struct SessionsSheet: View {
             sessions = try await api.sessions()
             error = nil
         } catch {
-            self.error = "Can't reach the server: \(error.localizedDescription)"
+            if !sampleSessions { self.error = "Can't reach the server: \(error.localizedDescription)" }
         }
+        loaded = true
     }
 }
 
-/// The </> tile.
+/// The `</>` tile, 36 × 36 `radiusTile`; the unread dot (`accentDot`, 7.5)
+/// sits on its top-right corner, 1 pt in, ringed in the card colour.
 private struct CodeTile: View {
     var unread = false
     var body: some View {
@@ -228,18 +253,22 @@ private struct CodeTile: View {
             .font(.system(size: 15, weight: .regular))
             .foregroundStyle(SessionsLook.tileGlyph)
             .frame(width: 36, height: 36)
-            .background(SessionsLook.tile, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+            .background(SessionsLook.tile, in: RoundedRectangle(cornerRadius: Theme.radiusTile, style: .continuous))
             .overlay(alignment: .topTrailing) {
                 if unread {
-                    Circle().fill(Theme.accent)
-                        .frame(width: 8, height: 8)
-                        .overlay(Circle().stroke(SessionsLook.card, lineWidth: 2))
-                        .offset(x: -1, y: -3)
+                    Circle().fill(Theme.accentDot)
+                        .frame(width: 7.5, height: 7.5)
+                        .padding(1.75)
+                        .background(Theme.cardSystem, in: Circle())
+                        .offset(x: 4.5, y: -4.5)
                 }
             }
     }
 }
 
+/// A row: the tile top-aligned 15 pt down, the title `bodyLarge` (or
+/// `headline` when unread or waiting) at x 82.7, the subtitle `footnote`,
+/// the chevron 27 pt from the card's edge (sessions.md §1).
 private struct SessionSheetRow: View {
     let item: SessionRowItem
     let last: Bool
@@ -247,34 +276,34 @@ private struct SessionSheetRow: View {
 
     var body: some View {
         Button(action: tap) {
-            HStack(alignment: .center, spacing: 10) {
+            HStack(alignment: .top, spacing: 10.7) {
                 CodeTile(unread: item.unread)
+                    .padding(.top, 15)
                 VStack(alignment: .leading, spacing: 1) {
                     Text(item.title)
-                        .font(.system(size: 17, weight: item.strong ? .semibold : .regular))
-                        .lineSpacing(3)
-                        .foregroundStyle(Theme.text)
+                        .typeStyle(item.strong ? Typography.headline : Typography.bodyLarge)
+                        .lineSpacing(Typography.bodyLarge.lineSpacing)
+                        .foregroundStyle(Theme.textPrimary)
                         .multilineTextAlignment(.leading)
                         .fixedSize(horizontal: false, vertical: true)
                     Text(item.detail)
-                        .font(.system(size: 14.5))
-                        .foregroundStyle(Theme.secondary)
+                        .typeStyle(Typography.footnote)
+                        .foregroundStyle(Theme.textSecondary)
                         .lineLimit(1)
                 }
+                .padding(.vertical, 13)
                 Spacer(minLength: 8)
                 Image(systemName: "chevron.right")
-                    .font(.system(size: 14, weight: .medium))
-                    .foregroundStyle(SessionsLook.chevron)
-                    .padding(.trailing, 4)
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(Theme.iconTertiary)
+                    .frame(maxHeight: .infinity)
             }
-            .padding(.leading, 20).padding(.trailing, 20)
-            .padding(.vertical, 13)
-            .frame(minHeight: 69)
+            .padding(.leading, Theme.space20)
+            .padding(.trailing, 27)
+            .frame(minHeight: 68.7)
             .overlay(alignment: .bottom) {
                 if !last {
-                    Rectangle().fill(SessionsLook.rowSeparator)
-                        .frame(height: 1)
-                        .padding(.leading, 66).padding(.trailing, 20)
+                    SeparatorLine().padding(.leading, 66).padding(.trailing, Theme.space20)
                 }
             }
             .contentShape(Rectangle())
@@ -284,19 +313,20 @@ private struct SessionSheetRow: View {
     }
 }
 
-private struct RowPress: ButtonStyle {
-    func makeBody(configuration: Configuration) -> some View {
-        configuration.label.background(Color.white.opacity(configuration.isPressed ? 0.05 : 0))
-    }
-}
-
 // MARK: - A session's page
+
+/// "Ran N commands" opened, as a sheet item.
+private struct CommandList: Identifiable {
+    let id = UUID()
+    let members: [NativeItem]
+}
 
 struct SessionPage: View {
     let api: API
     let sessionID: String
 
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.closeCover) private var closeCover
     @Environment(\.openRoute) private var openRoute
     @State private var session: AgentSession?
     @State private var tasks: [AgentTask] = []
@@ -305,39 +335,93 @@ struct SessionPage: View {
     @State private var draft = ""
     @State private var sending = false
     @State private var answering = false
+    @State private var stopping = false
     @FocusState private var typing: Bool
+
+    /// The native transcript; nil keeps the task transcript (terminal sessions).
+    @State private var native: NativeTranscript?
+    /// nil until the first load says whether the session streams natively.
+    @State private var structured: Bool?
+    @State private var panel: PanelMode = .closed
+    @State private var toolItem: NativeItem?
+    @State private var commandList: CommandList?
+    @State private var showHost = false
+    @State private var atBottom = true
+
+    /// Dictation (the mic).
+    @State private var voice = Voice()
+    @State private var beforeDictation = ""
+    @State private var dictated = false
+    @State private var showAdd = false
+
+    #if DEBUG
+    private enum DemoCover: String, Identifiable { case sessions, new; var id: String { rawValue } }
+    @State private var demoCover: DemoCover?
+    #endif
 
     @State private var showMore = false
     /// What the More sheet asked for, done once it has gone down.
     @State private var afterMore: MoreAction?
     @State private var renameShown = false
     @State private var confirmArchive = false
-    @State private var showBackground = false
 
     var body: some View {
         VStack(spacing: 0) {
             header
             transcript
-            if let session, session.status == "waiting", !session.id.hasPrefix("sample-") {
-                PromptCard(session: session, busy: answering) { allow in await answer(allow) }
-            }
-            if let error {
-                Text(error).font(.footnote).foregroundStyle(.red)
-                    .padding(.horizontal, 16).padding(.bottom, 4)
-            }
-            composer
         }
-        .background(Theme.background.ignoresSafeArea())
+        .background(Theme.bg.ignoresSafeArea())
+        .overlay {
+            if panel != .closed {
+                RunningPanel(mode: $panel, transcript: native ?? NativeTranscript(), title: title,
+                             hostLine: AnyView(hostLine(inPanel: true)),
+                             onTool: { toolItem = $0 }, onGroup: { commandList = CommandList(members: $0) })
+            }
+        }
         .toolbar(.hidden, for: .navigationBar)
         .preferredColorScheme(.dark)
         .task { await poll(every: 2) { await load() } }
+        .onAppear { voice.onPause = { if voice.transcript.isEmpty { cancelDictation() } } }
+        .onDisappear { Task { _ = await voice.stopListening() } }
+        .onChange(of: voice.transcript) { _, said in
+            guard voice.state == .listening, !said.isEmpty else { return }
+            draft = join(beforeDictation, said)
+            dictated = true
+        }
+        .onChange(of: draft) { _, now in if now.isEmpty { dictated = false } }
         .sheet(isPresented: $showMore, onDismiss: runAfterMore) {
             MoreSheet(title: title, detail: detail, agent: agentName) { action in
                 afterMore = action
                 showMore = false
             }
         }
-        .sheet(isPresented: $showBackground) { BackgroundTasksSheet() }
+        .sheet(item: $toolItem) { item in
+            ToolSheet(item: item)
+                .presentationDetents([.medium, .large])
+                .presentationBackground(Theme.sheet)
+                .presentationDragIndicator(.visible)
+                .preferredColorScheme(.dark)
+        }
+        .sheet(item: $commandList) { list in
+            CommandListSheet(members: list.members)
+                .presentationDetents([.medium, .large])
+                .presentationBackground(Theme.sheet)
+                .presentationDragIndicator(.visible)
+                .preferredColorScheme(.dark)
+        }
+        .sheet(isPresented: $showHost) {
+            HostDetailsSheet(api: api, host: hostName, online: session?.isLive ?? true)
+                .preferredColorScheme(.dark)
+        }
+        .sheet(isPresented: $showAdd) { AddToChatSheet() }
+        #if DEBUG
+        .sessionsCover(isPresented: Binding(get: { demoCover == .sessions }, set: { if !$0 { demoCover = nil } })) {
+            SessionsSheet(api: api) { _ in demoCover = nil }
+        }
+        .sheet(isPresented: Binding(get: { demoCover == .new }, set: { if !$0 { demoCover = nil } })) {
+            NewSessionSheet(api: api, live: [], sample: true) { _ in }
+        }
+        #endif
         .renameAlert(api: api, session: session, shown: $renameShown) { await load() }
         .confirmationDialog("Archive this session?", isPresented: $confirmArchive, titleVisibility: .visible) {
             Button("Archive session", role: .destructive) { Task { await archive() } }
@@ -356,54 +440,112 @@ struct SessionPage: View {
         guard let a = session?.agent, !a.isEmpty else { return "the agent" }
         return a
     }
+    /// The machine's name when the native state gives it, else the folder.
+    private var hostName: String { native?.state.host ?? detail }
+    /// The agent is working: the native state, or the terminal session's status.
+    private var busy: Bool { native?.state.busy ?? (session?.status == "busy") }
+    private var runningCount: Int { native?.runningCount ?? 0 }
+
+    private func close() {
+        if let closeCover { closeCover() } else { dismiss() }
+    }
 
     // MARK: Header
 
+    /// ‹ and … glass at `sizeTopBarButton`, the title `bodyStrong`, the
+    /// subtitle, then a 1 px `separator` at y ≈140 (session-native.md §3.2).
     private var header: some View {
-        HStack(spacing: 0) {
-            Button { dismiss() } label: {
-                RoundIcon(systemName: "chevron.left", size: 48, weight: .medium, iconSize: 18)
+        HStack(alignment: .top, spacing: 0) {
+            Button { close() } label: {
+                GlassCircle(systemName: "chevron.left", size: Theme.sizeTopBarButton, weight: .medium, glyph: 18)
             }
-            .buttonStyle(PressDim())
+            .buttonStyle(GlassPress())
             .accessibilityLabel("Back")
-            VStack(spacing: 2) {
+            VStack(spacing: 3) {
                 Text(title)
-                    .font(.system(size: 17, weight: .semibold))
-                    .foregroundStyle(Theme.text)
+                    .typeStyle(Typography.bodyStrong)
+                    .foregroundStyle(Theme.textPrimary)
                     .lineLimit(1)
                     .accessibilityIdentifier("sessionTitle")
-                HStack(spacing: 6) {
-                    Image(systemName: "laptopcomputer")
-                        .font(.system(size: 12))
-                        .foregroundStyle(Theme.secondary)
-                        .overlay(alignment: .bottomTrailing) {
-                            Circle()
-                                .fill(session?.isLive == false ? Theme.secondary : SessionsLook.live)
-                                .frame(width: 7.5, height: 7.5)
-                                .offset(x: 3, y: 3)
-                        }
-                    Text(detail)
-                        .font(.system(size: 15))
-                        .foregroundStyle(Theme.secondary)
-                        .lineLimit(1)
-                }
+                subtitle
             }
+            .padding(.top, 6)
             .frame(maxWidth: .infinity)
-            .padding(.horizontal, 8)
+            .padding(.horizontal, Theme.space8)
             Button { showMore = true } label: {
-                RoundIcon(systemName: "ellipsis", size: 48, weight: .bold, iconSize: 17)
+                GlassCircle(systemName: "ellipsis", size: Theme.sizeTopBarButton, weight: .bold, glyph: 17)
             }
-            .buttonStyle(PressDim())
+            .buttonStyle(GlassPress())
             .accessibilityLabel("More")
         }
-        .padding(.horizontal, 16)
-        .padding(.top, 24)
-        .padding(.bottom, 5)
-        .background(Theme.background)
-        .overlay(alignment: .bottom) {
-            Rectangle().fill(Color.white.opacity(0.05)).frame(height: 0.5)
-        }
+        .padding(.horizontal, Theme.marginScreen)
+        .padding(.top, Theme.space24)
+        .padding(.bottom, 5.7)
+        .background(Theme.bg)
+        .overlay(alignment: .bottom) { HairLine() }
         .zIndex(1)
+    }
+
+    /// "N running ⌄" while helpers or jobs run, else the host line; they
+    /// cross-fade with a 3 pt rise (`motion.fade`, video2-motion.md §6.4).
+    private var subtitle: some View {
+        ZStack {
+            if runningCount > 0 {
+                Button {
+                    panel = .list
+                } label: {
+                    HStack(spacing: 7.7) {
+                        Text("\(runningCount) running")
+                        Image(systemName: "chevron.down").font(.system(size: 9, weight: .semibold))
+                    }
+                    .typeStyle(Typography.footnote)
+                    .foregroundStyle(Theme.textSecondary)
+                    .frame(minHeight: 22)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityIdentifier("sessionRunning")
+                .transition(.asymmetric(insertion: .offset(y: 3).combined(with: .opacity),
+                                        removal: .offset(y: -2).combined(with: .opacity)))
+            } else {
+                hostLine(inPanel: false)
+                    .transition(.asymmetric(insertion: .offset(y: 3).combined(with: .opacity),
+                                            removal: .offset(y: -2).combined(with: .opacity)))
+            }
+        }
+        .animation(Motion.fade, value: runningCount > 0)
+    }
+
+    /// The laptop glyph with its `online` dot, the host (underlined, a link
+    /// to its Details when native), then " · Working" while busy.
+    private func hostLine(inPanel: Bool) -> some View {
+        HStack(spacing: 6) {
+            Image(systemName: "laptopcomputer")
+                .font(.system(size: 12))
+                .foregroundStyle(Theme.iconSecondary)
+                .overlay(alignment: .bottomTrailing) {
+                    Circle()
+                        .fill(session?.isLive == false ? Theme.textTertiary : Theme.online)
+                        .frame(width: 5, height: 5)
+                        .offset(x: 2, y: 1.5)
+                }
+            HStack(spacing: 0) {
+                if native != nil {
+                    Button { showHost = true } label: {
+                        Text(hostName).underline()
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityIdentifier("sessionHost")
+                } else {
+                    Text(hostName)
+                }
+                if busy { Text(" · Working") }
+            }
+            .typeStyle(Typography.footnote)
+            .foregroundStyle(Theme.textSecondary)
+            .lineLimit(1)
+        }
+        .frame(minHeight: inPanel ? 18 : 22)
     }
 
     // MARK: Transcript
@@ -412,27 +554,70 @@ struct SessionPage: View {
         ScrollViewReader { proxy in
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 0) {
-                    if shownTasks.isEmpty && loaded {
-                        Text("Nothing sent yet.")
-                            .font(.system(size: 17))
-                            .foregroundStyle(Theme.secondary)
+                    if !loaded {
+                        ProgressView()
+                            .tint(Theme.textSecondary)
                             .frame(maxWidth: .infinity)
-                            .padding(.top, 40)
-                    }
-                    ForEach(shownTasks) { t in
-                        TranscriptTurn(task: t)
+                            .padding(.top, 20)
+                    } else if let native {
+                        NativeTranscriptView(transcript: native,
+                                             onTool: { toolItem = $0 },
+                                             onGroup: { commandList = CommandList(members: $0) },
+                                             onHelper: { panel = .details($0.id) })
+                    } else {
+                        if shownTasks.isEmpty {
+                            Text("Nothing sent yet.")
+                                .typeStyle(Typography.bodyLarge)
+                                .foregroundStyle(Theme.textSecondary)
+                                .frame(maxWidth: .infinity)
+                                .padding(.top, 40)
+                        }
+                        ForEach(shownTasks) { t in
+                            TranscriptTurn(task: t)
+                        }
                     }
                     Color.clear.frame(height: 1).id("bottom")
                 }
-                .padding(.horizontal, 16)
-                .padding(.top, 8)
-                .padding(.bottom, 12)
+                .padding(.horizontal, Theme.marginScreen)
+                .padding(.top, Theme.space8)
+                .padding(.bottom, Theme.space12)
             }
             .scrollDismissesKeyboard(.interactively)
             .defaultScrollAnchor(.bottom)
-            .onChange(of: tasks) { withAnimation(.snappy) { proxy.scrollTo("bottom", anchor: .bottom) } }
+            .onScrollGeometryChange(for: Bool.self) { g in
+                g.contentOffset.y + g.containerSize.height >= g.contentSize.height - 40
+            } action: { _, now in
+                withAnimation(Motion.fade) { atBottom = now }
+            }
+            .onChange(of: tasks) { if atBottom { withAnimation(Motion.list.animation) { proxy.scrollTo("bottom", anchor: .bottom) } } }
+            .onChange(of: native?.seq) { if atBottom { withAnimation(Motion.list.animation) { proxy.scrollTo("bottom", anchor: .bottom) } } }
             .onChange(of: typing) { _, now in
-                if now { withAnimation(.snappy) { proxy.scrollTo("bottom", anchor: .bottom) } }
+                if now { withAnimation(Motion.keyboard.animation) { proxy.scrollTo("bottom", anchor: .bottom) } }
+            }
+            .safeAreaInset(edge: .bottom, spacing: 0) {
+                VStack(spacing: 0) {
+                    if !atBottom {
+                        HStack {
+                            Spacer()
+                            Button {
+                                withAnimation(Motion.list.animation) { proxy.scrollTo("bottom", anchor: .bottom) }
+                            } label: {
+                                Image(systemName: "arrow.down")
+                                    .font(.system(size: 17, weight: .medium))
+                                    .foregroundStyle(Theme.iconPrimary)
+                                    .frame(width: 40, height: 40)
+                                    .sessionGlass(Circle())
+                            }
+                            .buttonStyle(GlassPress())
+                            .accessibilityLabel("Scroll to the end")
+                            .accessibilityIdentifier("scrollToEnd")
+                        }
+                        .padding(.horizontal, Theme.marginScreen)
+                        .padding(.bottom, Theme.space16)
+                        .transition(.opacity)
+                    }
+                    bottom
+                }
             }
         }
     }
@@ -444,61 +629,111 @@ struct SessionPage: View {
 
     // MARK: Composer
 
-    private var composer: some View {
-        let empty = draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-        return HStack(alignment: .bottom, spacing: 0) {
-            Button {} label: {
-                Image(systemName: "plus")
-                    .font(.system(size: 21, weight: .light))
-                    .foregroundStyle(Theme.text.opacity(0.85))
-                    .frame(width: 44, height: 50)
+    /// The prompt card while it waits, an error, then the composer, over a
+    /// fade from `bg` to `bgBottom` (session-native.md §3.1).
+    private var bottom: some View {
+        VStack(spacing: 0) {
+            if let session, session.status == "waiting", !session.id.hasPrefix("sample-") {
+                PromptCard(session: session, busy: answering) { allow in await answer(allow) }
             }
-            .buttonStyle(PressDim())
-            .accessibilityLabel("Add")
-            .padding(.leading, 3)
-            TextField(text: $draft, axis: .vertical) {
-                Text("Message \(agentName)").foregroundStyle(Theme.secondary)
+            if let error = error ?? voice.problem {
+                Text(error)
+                    .typeStyle(Typography.footnote)
+                    .foregroundStyle(Theme.destructive)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal, Theme.marginScreen)
+                    .padding(.bottom, Theme.space4)
             }
-                .font(.system(size: 17))
-                .foregroundStyle(Theme.text)
-                .tint(Theme.text)
-                .focused($typing)
-                .lineLimit(1...6)
-                .padding(.vertical, 14)
-                .accessibilityIdentifier("sessionField")
-            Group {
-                if empty {
-                    Image(systemName: "mic")
-                        .font(.system(size: 19))
-                        .foregroundStyle(Theme.text.opacity(0.85))
-                        .frame(width: 44, height: 50)
-                        .accessibilityLabel("Dictate")
-                } else {
-                    Button { Task { await send() } } label: {
-                        Image(systemName: "arrow.up")
-                            .font(.system(size: 16, weight: .bold))
-                            .foregroundStyle(.white)
-                            .frame(width: 34, height: 34)
-                            .background(Theme.accent.opacity(sending ? 0.4 : 1), in: Circle())
-                            .frame(width: 44, height: 50)
-                    }
-                    .buttonStyle(PressDim())
-                    .disabled(sending)
-                    .accessibilityLabel("Send")
-                    .transition(.scale.combined(with: .opacity))
-                }
-            }
-            .padding(.trailing, 6)
-            .animation(.snappy(duration: 0.2), value: empty)
+            composer
         }
-        .background(SessionsLook.field, in: RoundedRectangle(cornerRadius: 25, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: 25, style: .continuous).strokeBorder(Color.white.opacity(0.06), lineWidth: 0.5))
-        // It widens a little while the keyboard is up, as in the recording.
-        .padding(.horizontal, typing ? 8 : 16)
-        .animation(.snappy(duration: 0.3), value: typing)
-        .padding(.top, 6)
-        .padding(.bottom, 9)
+        .background(alignment: .top) {
+            LinearGradient(colors: [Theme.bg.opacity(0), Theme.bgBottom], startPoint: .top, endPoint: .bottom)
+                .padding(.top, -Theme.space24)
+                .ignoresSafeArea(edges: .bottom)
+                .allowsHitTesting(false)
+        }
     }
+
+    private var empty: Bool { draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+    private var listening: Bool { voice.state != .idle }
+
+    /// "+ Message <agent>  🎙  (■)": a `glassField` capsule, + 26 pt in,
+    /// the placeholder at 50.7, the mic in the trailing slot or 70.2 in when
+    /// the trailing slot holds ■ (while the agent works) or ↑ (with text).
+    /// composer.md §3.7, session-native.md §3.11.
+    private var composer: some View {
+        let trailing: Trailing = !empty ? .send : (busy && !listening ? .stop : .none)
+        return HStack(alignment: .bottom, spacing: 0) {
+            Button { showAdd = true } label: {
+                Image(systemName: "plus")
+                    .font(.system(size: 19, weight: .light))
+                    .foregroundStyle(Theme.iconPrimary)
+                    .frame(width: 52, height: Theme.sizeComposer)
+            }
+            .buttonStyle(RowDim())
+            .accessibilityLabel("Add")
+            TextField(text: $draft, axis: .vertical) {
+                Text(listening ? "Listening…" : "Message \(agentName)").foregroundStyle(Theme.textPlaceholder)
+            }
+            .typeStyle(Typography.bodyLarge)
+            .foregroundStyle(Theme.textPrimary)
+            .tint(Theme.textSecondary)
+            .focused($typing)
+            .lineLimit(1...6)
+            .padding(.vertical, 14.5)
+            .accessibilityIdentifier("sessionField")
+            Button { Task { await toggleDictation() } } label: {
+                Image(systemName: listening ? "waveform" : "mic")
+                    .font(.system(size: Theme.glyphComposer))
+                    .foregroundStyle(Theme.iconPrimary)
+                    .symbolEffect(.variableColor.iterative, isActive: listening)
+                    .frame(width: 44, height: Theme.sizeComposer)
+            }
+            .buttonStyle(RowDim())
+            .accessibilityLabel(listening ? "Stop dictation" : "Dictate")
+            .padding(.trailing, trailing == .none ? 4 : 0)
+            switch trailing {
+            case .send:
+                Button { Task { await send() } } label: {
+                    Image(systemName: "arrow.up")
+                        .font(.system(size: 17, weight: .medium))
+                        .foregroundStyle(Theme.iconOnLight)
+                        .frame(width: Theme.sizeSmallButton, height: Theme.sizeSmallButton)
+                        .background(sending ? Theme.onLightDisabled : Theme.onLight, in: Circle())
+                        .frame(width: 52, height: Theme.sizeComposer)
+                }
+                .buttonStyle(RowDim())
+                .disabled(sending)
+                .accessibilityLabel("Send")
+                .transition(.scale(scale: 0.8).combined(with: .opacity))
+            case .stop:
+                Button { Task { await stop() } } label: {
+                    RoundedRectangle(cornerRadius: 2, style: .continuous)
+                        .fill(Theme.textPrimary)
+                        .frame(width: 12, height: 12)
+                        .frame(width: Theme.sizeSmallButton, height: Theme.sizeSmallButton)
+                        .background(Theme.bg, in: Circle())
+                        .opacity(stopping ? 0.5 : 1)
+                        .frame(width: 52, height: Theme.sizeComposer)
+                }
+                .buttonStyle(RowDim())
+                .disabled(stopping)
+                .accessibilityLabel("Stop")
+                .accessibilityIdentifier("sessionStop")
+                .transition(.scale(scale: 0.8).combined(with: .opacity))
+            case .none:
+                EmptyView()
+            }
+        }
+        .sessionGlass(RoundedRectangle(cornerRadius: Theme.radiusGroup, style: .continuous), fill: Theme.glassField)
+        .animation(Motion.morph.animation, value: trailing)
+        .padding(.horizontal, typing ? Theme.marginKeyboard : Theme.marginScreen)
+        .animation(Motion.keyboard.animation, value: typing)
+        .padding(.top, 6)
+        .padding(.bottom, Theme.marginKeyboard)
+    }
+
+    private enum Trailing { case none, send, stop }
 
     // MARK: Actions
 
@@ -507,7 +742,7 @@ struct SessionPage: View {
         afterMore = nil
         switch action {
         case .rename: renameShown = true
-        case .background: showBackground = true
+        case .background: panel = .background
         case .archive: confirmArchive = true
         case .open: openRoute(Route(id: sessionID, terminal: true))
         }
@@ -525,10 +760,17 @@ struct SessionPage: View {
             }
         }
         error = nil
-        dismiss()
+        close()
     }
 
     private func load() async {
+        if NativeSample.enabled, native == nil {
+            native = NativeSample.transcript()
+            structured = true
+            #if DEBUG
+            showDemo()
+            #endif
+        }
         if sampleSessions, let sample = SampleSessions.session(id: sessionID) {
             session = sample
             loaded = true
@@ -544,17 +786,40 @@ struct SessionPage: View {
         } catch {
             if !sampleSessions { self.error = error.localizedDescription }
         }
+        if !NativeSample.enabled, structured != false {
+            if let t = await api.nativeTranscript(session: sessionID) {
+                if t != native { native = t }
+                structured = true
+            } else if structured == nil {
+                structured = false
+            }
+        }
         loaded = true
     }
 
     private func send() async {
+        if listening { _ = await voice.stopListening() }
         let text = draft.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty else { return }
         sending = true
         defer { sending = false }
         do {
-            try await api.send(session: sessionID, text: text)
+            try await api.send(session: sessionID, text: text, voice: dictated)
             draft = ""
+            dictated = false
+            await load()
+        } catch {
+            self.error = error.localizedDescription
+        }
+    }
+
+    private func stop() async {
+        stopping = true
+        defer { stopping = false }
+        if sessionID.hasPrefix("sample-") { return }
+        do {
+            try await api.interrupt(session: sessionID)
+            error = nil
             await load()
         } catch {
             self.error = error.localizedDescription
@@ -571,175 +836,96 @@ struct SessionPage: View {
             self.error = error.localizedDescription
         }
     }
+
+    #if DEBUG
+    /// SB_SESSION_DEMO (with SB_SAMPLE_NATIVE=1), for screenshots: panel,
+    /// details, background, tool, commands, host.
+    private func showDemo() {
+        guard let demo = ProcessInfo.processInfo.environment["SB_SESSION_DEMO"], let items = native?.items else { return }
+        Task {
+            try? await Task.sleep(for: .milliseconds(600))
+            switch demo {
+            case "panel": panel = .list
+            case "details": panel = .details("a1")
+            case "background": panel = .background
+            case "tool": toolItem = items.first { $0.id == "t2" }
+            case "failed": toolItem = items.first { $0.id == "t5" }
+            case "commands": commandList = CommandList(members: items.filter { $0.id == "t3" || $0.id == "t4" })
+            case "host": showHost = true
+            case "sessions": demoCover = .sessions
+            case "new": demoCover = .new
+            default: break
+            }
+        }
+    }
+    #endif
+
+    // MARK: Dictation
+
+    /// The mic: listen, putting what is heard into the field; tap again to stop.
+    private func toggleDictation() async {
+        if listening {
+            let said = await voice.stopListening()
+            if !said.isEmpty { draft = join(beforeDictation, said); dictated = true }
+            return
+        }
+        typing = false
+        error = nil
+        beforeDictation = draft
+        await voice.startListening()
+    }
+
+    private func cancelDictation() {
+        Task { _ = await voice.stopListening() }
+        draft = beforeDictation
+    }
+
+    private func join(_ a: String, _ b: String) -> String {
+        let a = a.trimmingCharacters(in: .whitespaces)
+        return a.isEmpty ? b : a + " " + b
+    }
 }
 
-// MARK: - Transcript
+/// The header's 1 px `separator` (the list separator is 2 px).
+private struct HairLine: View {
+    @Environment(\.displayScale) private var scale
+    var body: some View {
+        Rectangle().fill(Theme.separator).frame(height: 1 / scale)
+    }
+}
 
-/// One exchange: what was sent (an orange bubble), then the worker's reply
-/// as plain text, bold lead-ins and bullets kept.
+// MARK: - Transcript (terminal sessions)
+
+/// One exchange of a session without a native stream: what was sent (an
+/// inbound card, left-aligned), then the reply as Markdown. No "Working…"
+/// line: the ■ and the header carry the state (session-native.md §7.5).
 private struct TranscriptTurn: View {
     let task: AgentTask
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             if !task.text.isEmpty {
-                HStack {
-                    Spacer(minLength: 60)
-                    Text(task.text)
-                        .font(.system(size: 17))
-                        .foregroundStyle(Theme.text)
-                        .padding(.horizontal, 14).padding(.vertical, 9)
-                        .background(Theme.accentDeep, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
-                }
-                .padding(.top, 18)
-                .padding(.bottom, 14)
+                InboundBody(text: task.text)
+                    .padding(.top, Theme.space20)
+                    .padding(.bottom, Theme.space16)
             }
             if let reply = task.reply, !reply.isEmpty {
                 SessionMarkdown(source: reply)
-            } else {
-                status
+            } else if let note = statusNote {
+                Text(note)
+                    .typeStyle(Typography.footnote)
+                    .foregroundStyle(Theme.textTertiary)
+                    .padding(.vertical, Theme.space4)
             }
         }
     }
 
-    @ViewBuilder private var status: some View {
-        HStack(spacing: 8) {
-            switch task.status {
-            case "queued": Text("Queued…")
-            case "running": ProgressView().controlSize(.small); Text("Working…")
-            case "waiting": Image(systemName: "hand.raised.fill"); Text("Waiting for your answer")
-            default: Text(task.note ?? task.status)
-            }
+    private var statusNote: String? {
+        switch task.status {
+        case "queued": "Queued"
+        case "running", "waiting": nil
+        default: task.note ?? (task.status == "done" ? nil : task.status.capitalized)
         }
-        .font(.system(size: 15))
-        .foregroundStyle(Theme.secondary)
-        .padding(.vertical, 6)
-    }
-}
-
-/// A small Markdown reader for replies: paragraphs, bullet and numbered
-/// lists, headings, fenced code; bold, italics and `code` inline.
-private struct SessionMarkdown: View {
-    let source: String
-
-    enum Block: Hashable {
-        case paragraph(String)
-        case heading(String)
-        case bullet(String)
-        case numbered(String, String)
-        case code(String)
-    }
-
-    var body: some View {
-        let blocks = Self.blocks(source)
-        VStack(alignment: .leading, spacing: 0) {
-            ForEach(Array(blocks.enumerated()), id: \.offset) { i, b in
-                view(b)
-                    .padding(.top, i == 0 ? 0 : gap(blocks[i - 1], b))
-            }
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .textSelection(.enabled)
-    }
-
-    private func gap(_ a: Block, _ b: Block) -> CGFloat {
-        switch (a, b) {
-        case (.bullet, .bullet), (.numbered, .numbered): 5
-        default: 18
-        }
-    }
-
-    @ViewBuilder private func view(_ b: Block) -> some View {
-        switch b {
-        case .paragraph(let s):
-            inline(s)
-        case .heading(let s):
-            inline(s).fontWeight(.bold)
-        case .bullet(let s):
-            HStack(alignment: .firstTextBaseline, spacing: 0) {
-                Circle().fill(Theme.text).frame(width: 6, height: 6)
-                    .frame(width: 24, alignment: .center)
-                    .alignmentGuide(.firstTextBaseline) { d in d[VerticalAlignment.center] + 5.5 }
-                inline(s)
-            }
-        case .numbered(let n, let s):
-            HStack(alignment: .firstTextBaseline, spacing: 0) {
-                Text(n).font(.system(size: 17)).foregroundStyle(Theme.text)
-                    .frame(width: 24, alignment: .trailing).padding(.trailing, 6)
-                inline(s)
-            }
-        case .code(let s):
-            ScrollView(.horizontal, showsIndicators: false) {
-                Text(s).font(.system(size: 13.5, design: .monospaced)).foregroundStyle(Theme.text)
-                    .padding(12)
-            }
-            .background(Theme.card, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-        }
-    }
-
-    private func inline(_ s: String) -> some View {
-        Text(Self.attributed(s))
-            .font(.system(size: 17))
-            .lineSpacing(3)
-            .foregroundStyle(Theme.text)
-            .fixedSize(horizontal: false, vertical: true)
-    }
-
-    static func attributed(_ s: String) -> AttributedString {
-        var a = (try? AttributedString(markdown: s, options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace)))
-            ?? AttributedString(s)
-        for run in a.runs {
-            guard let intent = run.inlinePresentationIntent else { continue }
-            if intent.contains(.code) {
-                a[run.range].font = .system(size: 15, design: .monospaced)
-                a[run.range].backgroundColor = Color.white.opacity(0.07)
-            } else if intent.contains(.stronglyEmphasized) {
-                a[run.range].font = .system(size: 17, weight: .semibold)
-            }
-        }
-        return a
-    }
-
-    static func blocks(_ text: String) -> [Block] {
-        var out: [Block] = []
-        var para: [String] = []
-        var code: [String]?
-        func flush() {
-            if !para.isEmpty { out.append(.paragraph(para.joined(separator: " "))); para = [] }
-        }
-        for raw in text.components(separatedBy: "\n") {
-            let line = raw.trimmingCharacters(in: .whitespaces)
-            if line.hasPrefix("```") {
-                if let c = code { out.append(.code(c.joined(separator: "\n"))); code = nil }
-                else { flush(); code = [] }
-                continue
-            }
-            if code != nil { code!.append(raw); continue }
-            if line.isEmpty { flush(); continue }
-            if let r = line.range(of: #"^[-*•]\s+"#, options: .regularExpression) {
-                flush(); out.append(.bullet(String(line[r.upperBound...]))); continue
-            }
-            if let r = line.range(of: #"^\d+[.)]\s+"#, options: .regularExpression) {
-                flush()
-                let n = line[..<r.upperBound].trimmingCharacters(in: .whitespaces)
-                out.append(.numbered(n, String(line[r.upperBound...]))); continue
-            }
-            if let r = line.range(of: #"^#{1,6}\s+"#, options: .regularExpression) {
-                flush(); out.append(.heading(String(line[r.upperBound...]))); continue
-            }
-            // A continuation line of a list item (indented in the source).
-            if para.isEmpty, raw.hasPrefix("  "), let last = out.last {
-                switch last {
-                case .bullet(let s): out[out.count - 1] = .bullet(s + " " + line); continue
-                case .numbered(let n, let s): out[out.count - 1] = .numbered(n, s + " " + line); continue
-                default: break
-                }
-            }
-            para.append(line)
-        }
-        if let c = code { out.append(.code(c.joined(separator: "\n"))) }
-        flush()
-        return out
     }
 }
 
@@ -796,6 +982,8 @@ private enum SampleTranscript {
 
 private enum MoreAction { case rename, background, archive, open }
 
+/// × / More, the session card, then Rename, Background tasks, Archive
+/// session and Open in <agent> (sessions.md §3).
 private struct MoreSheet: View {
     let title: String
     let detail: String
@@ -806,34 +994,32 @@ private struct MoreSheet: View {
         VStack(spacing: 0) {
             ZStack {
                 Text("More")
-                    .font(.system(size: 17, weight: .semibold))
-                    .foregroundStyle(Theme.text)
+                    .typeStyle(Typography.headline)
+                    .foregroundStyle(Theme.textOnSheetTitle)
                 HStack {
-                    Button { pick(nil) } label: {
-                        RoundIcon(systemName: "xmark", iconSize: 18)
-                    }
-                    .buttonStyle(PressDim())
-                    .accessibilityLabel("Close")
+                    Button { pick(nil) } label: { GlassCircle(systemName: "xmark") }
+                        .buttonStyle(GlassPress())
+                        .accessibilityLabel("Close")
                     Spacer()
                 }
             }
-            .padding(.horizontal, 14)
-            .padding(.top, 12)
+            .padding(.horizontal, Theme.marginInSheet - 0.3)
+            .padding(.top, Theme.space12)
 
-            VStack(alignment: .leading, spacing: 2) {
+            VStack(alignment: .leading, spacing: Theme.space2) {
                 Text(title)
-                    .font(.system(size: 16, weight: .semibold))
-                    .foregroundStyle(Theme.text)
+                    .typeStyle(Typography.bodyStrong)
+                    .foregroundStyle(Theme.textPrimary)
                     .lineLimit(2)
                 Text(detail)
-                    .font(.system(size: 13.5))
-                    .foregroundStyle(Theme.secondary)
+                    .typeStyle(Typography.footnote)
+                    .foregroundStyle(Theme.textSecondary)
             }
             .frame(maxWidth: .infinity, minHeight: 66, alignment: .leading)
-            .padding(.horizontal, 20)
-            .background(SessionsLook.sheetCard, in: RoundedRectangle(cornerRadius: 24, style: .continuous))
-            .padding(.horizontal, 16)
-            .padding(.top, 31)
+            .padding(.horizontal, Theme.space20)
+            .background(Theme.sheetCard, in: RoundedRectangle(cornerRadius: Theme.radiusGroup, style: .continuous))
+            .padding(.horizontal, Theme.marginInSheet)
+            .padding(.top, 25)
 
             VStack(spacing: 0) {
                 item("pencil", "Rename", .rename)
@@ -841,13 +1027,14 @@ private struct MoreSheet: View {
                 item("archivebox", "Archive session", .archive)
                 item("arrow.up.right", "Open in \(agent)", .open, last: true)
             }
-            .background(SessionsLook.sheetCard, in: RoundedRectangle(cornerRadius: 24, style: .continuous))
-            .padding(.horizontal, 16)
-            .padding(.top, 16)
+            .background(Theme.sheetCard, in: RoundedRectangle(cornerRadius: Theme.radiusGroup, style: .continuous))
+            .clipShape(RoundedRectangle(cornerRadius: Theme.radiusGroup, style: .continuous))
+            .padding(.horizontal, Theme.marginInSheet)
+            .padding(.top, Theme.space16)
             Spacer(minLength: 0)
         }
-        .presentationDetents([.height(437)])
-        .presentationBackground(SessionsLook.sheet)
+        .presentationDetents([.height(451)])
+        .presentationBackground(Theme.sheet)
         .presentationDragIndicator(.visible)
         .preferredColorScheme(.dark)
     }
@@ -856,68 +1043,25 @@ private struct MoreSheet: View {
         Button { pick(action) } label: {
             HStack(spacing: 0) {
                 Image(systemName: icon)
-                    .font(.system(size: 15))
-                    .foregroundStyle(Theme.text.opacity(0.8))
+                    .font(.system(size: Theme.glyphRow))
+                    .foregroundStyle(Theme.iconSecondary)
                     .frame(width: 26)
                     .padding(.leading, 15)
                 Text(label)
-                    .font(.system(size: 17))
-                    .padding(.leading, 5)
+                    .typeStyle(Typography.bodyLarge)
+                    .foregroundStyle(Theme.textPrimary)
+                    .padding(.leading, 6.4)
                 Spacer()
             }
-            .foregroundStyle(Theme.text)
-            .frame(height: 51)
+            .frame(height: 49.3)
             .overlay(alignment: .bottom) {
                 if !last {
-                    Rectangle().fill(Color.white.opacity(0.09)).frame(height: 1)
-                        .padding(.leading, 46).padding(.trailing, 19)
+                    SeparatorLine().padding(.leading, 46).padding(.trailing, 19)
                 }
             }
             .contentShape(Rectangle())
         }
         .buttonStyle(RowPress())
         .accessibilityIdentifier("more-\(label)")
-    }
-}
-
-/// "Background tasks": UI only for now.
-private struct BackgroundTasksSheet: View {
-    @Environment(\.dismiss) private var dismiss
-
-    var body: some View {
-        VStack(spacing: 0) {
-            ZStack {
-                Text("Background tasks")
-                    .font(.system(size: 17, weight: .semibold))
-                    .foregroundStyle(Theme.text)
-                HStack {
-                    Button { dismiss() } label: { RoundIcon(systemName: "xmark", iconSize: 18) }
-                        .buttonStyle(PressDim())
-                        .accessibilityLabel("Close")
-                    Spacer()
-                }
-            }
-            .padding(.horizontal, 14)
-            .padding(.top, 12)
-            Spacer()
-            Image(systemName: "rhombus")
-                .font(.system(size: 30, weight: .light))
-                .foregroundStyle(Theme.secondary)
-            Text("Nothing running in the background")
-                .font(.system(size: 17, weight: .semibold))
-                .foregroundStyle(Theme.text)
-                .padding(.top, 12)
-            Text("Commands the worker leaves running show up here.")
-                .font(.system(size: 15))
-                .foregroundStyle(Theme.secondary)
-                .multilineTextAlignment(.center)
-                .padding(.top, 4)
-                .padding(.horizontal, 40)
-            Spacer()
-        }
-        .presentationDetents([.height(437)])
-        .presentationBackground(SessionsLook.sheet)
-        .presentationDragIndicator(.visible)
-        .preferredColorScheme(.dark)
     }
 }
