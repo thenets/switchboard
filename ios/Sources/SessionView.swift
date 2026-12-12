@@ -25,6 +25,7 @@ struct SessionView: View {
     /// The hands-free conversation (main session only), in the input bar.
     /// SB_CALL=1 starts it at launch.
     @State private var voiceMode = VoiceMode()
+    @State private var renameShown = false
 
     var body: some View {
         VStack(spacing: 0) {
@@ -73,6 +74,10 @@ struct SessionView: View {
         }
         .navigationTitle(session?.label ?? sessionID)
         .navigationBarTitleDisplayMode(.inline)
+        .toolbarTitleMenu {
+            Button { renameShown = true } label: { Label("Rename…", systemImage: "pencil") }
+        }
+        .renameAlert(api: api, session: session, shown: $renameShown) { await load() }
         .sheet(isPresented: $showTasks) { AllTasksView(api: api) }
         .toolbar {
             if session?.agent == "main" {

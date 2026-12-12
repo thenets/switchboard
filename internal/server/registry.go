@@ -36,8 +36,10 @@ type Session struct {
 	// Title is a short human name written by a model from the session's
 	// work (titles.go); TitledAt is how many tasks had finished when it
 	// was last checked.
-	Title     string `json:"title,omitempty"`
-	TitledAt  int    `json:"titled_at,omitempty"`
+	Title    string `json:"title,omitempty"`
+	TitledAt int    `json:"titled_at,omitempty"`
+	// TitleSet: Luiz named it by hand; the model never renames it then.
+	TitleSet  bool   `json:"title_set,omitempty"`
 	Agent     string `json:"agent"`
 	Dir       string `json:"dir"`
 	Terminal  string `json:"terminal"` // host terminal name

@@ -158,3 +158,92 @@ func TestAFailedTitleWaitsForMoreWork(t *testing.T) {
 		t.Fatalf("title %q", got.Title)
 	}
 }
+
+func TestARenamedSessionKeepsItsName(t *testing.T) {
+	h := newFakeHost()
+	s := newTestServer(t, t.TempDir(), h)
+	block := make(chan struct{})
+	titler := &slowTitler{fakeTitler: fakeTitler{answers: []string{"Model's idea"}}, gate: block}
+	s.cfg.Titler = titler
+	sess, err := s.StartSession("fake", t.TempDir(), "demo", luiz)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.set(sess.Terminal, "> ")
+	s.Tick()
+	round := func(text string) {
+		t.Helper()
+		if _, err := s.Send("demo", text); err != nil {
+			t.Fatal(err)
+		}
+		s.Tick()
+		if _, err := s.Speak(sess.ID, "ok"); err != nil {
+			t.Fatal(err)
+		}
+		s.Tick()
+	}
+
+	// The model is asked, and Luiz renames it before it answers: his name wins.
+	round("list the files")
+	for i := 0; i < 200 && titler.count() == 0; i++ {
+		time.Sleep(5 * time.Millisecond)
+	}
+	if _, err := s.Rename("demo", "  My   docs work "); err != nil {
+		t.Fatal(err)
+	}
+	close(block)
+	time.Sleep(30 * time.Millisecond)
+	got, _ := s.Session("demo")
+	if got.Title != "My docs work" || !got.TitleSet {
+		t.Fatalf("after rename: %q set=%v", got.Title, got.TitleSet)
+	}
+
+	// Many more tasks: never asked again.
+	for i := 0; i < 2*TitleEvery; i++ {
+		round("more")
+	}
+	time.Sleep(30 * time.Millisecond)
+	if n := titler.count(); n != 1 {
+		t.Fatalf("the model was asked %d times after a rename", n)
+	}
+	if got, _ := s.Session("demo"); got.Title != "My docs work" {
+		t.Fatalf("title %q", got.Title)
+	}
+
+	// Clearing it hands it back to the model.
+	if _, err := s.Rename("demo", ""); err != nil {
+		t.Fatal(err)
+	}
+	s.Tick()
+	for i := 0; i < 200 && titler.count() < 2; i++ {
+		time.Sleep(5 * time.Millisecond)
+	}
+	for i := 0; i < 200; i++ {
+		if got, _ := s.Session("demo"); got.Title == "Model's idea" {
+			break
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	if got, _ := s.Session("demo"); got.Title != "Model's idea" || got.TitleSet {
+		t.Fatalf("after clearing: %q set=%v", got.Title, got.TitleSet)
+	}
+	if _, err := s.Rename("demo", strings.Repeat("x", 61)); err == nil {
+		t.Fatal("a 61-character title was taken")
+	}
+}
+
+// slowTitler answers only once gate is closed.
+type slowTitler struct {
+	fakeTitler
+	gate chan struct{}
+}
+
+func (s *slowTitler) Title(ctx context.Context, current, work string) (string, error) {
+	s.mu.Lock()
+	s.calls = append(s.calls, current)
+	s.mu.Unlock()
+	<-s.gate
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.answers[0], nil
+}

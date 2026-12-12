@@ -135,6 +135,16 @@ func (s *Server) Handler() http.Handler {
 		cols, rows, err := s.Resize(r.PathValue("id"), in.Cols, in.Rows)
 		reply(w, map[string]int{"cols": cols, "rows": rows}, err)
 	})
+	handle("POST /sessions/{id}/title", owner, func(w http.ResponseWriter, r *http.Request) {
+		var in struct {
+			Title string `json:"title"`
+		}
+		if !decode(w, r, &in) {
+			return
+		}
+		sess, err := s.Rename(r.PathValue("id"), in.Title)
+		reply(w, sess, err)
+	})
 	handle("GET /sessions/{id}/attach", owner, func(w http.ResponseWriter, r *http.Request) {
 		argv, err := s.Attach(r.PathValue("id"))
 		reply(w, map[string][]string{"command": argv}, err)

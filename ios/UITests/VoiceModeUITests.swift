@@ -7,7 +7,7 @@ import XCTest
 final class VoiceModeUITests: XCTestCase {
     func testTalkingStaysInTheChat() throws {
         let app = XCUIApplication()
-        let main = ProcessInfo.processInfo.environment["SB_MAIN"].flatMap { $0.isEmpty ? nil : $0 } ?? "sdc42e0"
+        let main = ProcessInfo.processInfo.environment["SB_MAIN"].flatMap { $0.isEmpty ? nil : $0 } ?? "s58c0f3"
         let question = "In one short sentence, how many workers are running right now?"
         app.launchEnvironment = ["SB_OPEN": main, "SB_CALL_SAY": "\(question)|end call"]
         app.launch()

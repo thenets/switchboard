@@ -6,7 +6,7 @@ import XCTest
 final class FloatingUITests: XCTestCase {
     func testCardMovesShufflesTucksAndOpens() throws {
         let app = XCUIApplication()
-        let main = ProcessInfo.processInfo.environment["SB_MAIN"].flatMap { $0.isEmpty ? nil : $0 } ?? "sdc42e0"
+        let main = ProcessInfo.processInfo.environment["SB_MAIN"].flatMap { $0.isEmpty ? nil : $0 } ?? "s58c0f3"
         app.launchEnvironment = ["SB_OPEN": main, "SB_FLOAT_RESET": "1"]
         app.launch()
 
@@ -80,7 +80,7 @@ final class FloatingUITests: XCTestCase {
     /// Types into scratch's input box and deletes it again (no Enter).
     func testTerminalScrollsAndTakesTyping() throws {
         let app = XCUIApplication()
-        let main = ProcessInfo.processInfo.environment["SB_MAIN"].flatMap { $0.isEmpty ? nil : $0 } ?? "sdc42e0"
+        let main = ProcessInfo.processInfo.environment["SB_MAIN"].flatMap { $0.isEmpty ? nil : $0 } ?? "s58c0f3"
         let worker = ProcessInfo.processInfo.environment["SB_WORKER"].flatMap { $0.isEmpty ? nil : $0 } ?? "s994f1c"
         app.launchEnvironment = ["SB_OPEN": "\(main),\(worker):terminal"]
         app.launch()

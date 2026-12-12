@@ -18,6 +18,8 @@ struct AgentSession: Decodable, Identifiable, Hashable, Sendable {
     /// A short human name a cheap model wrote from its work (the server
     /// refreshes it as the work moves on).
     var title: String? = nil
+    /// Luiz named it by hand: it keeps that title.
+    var title_set: Bool? = nil
 
     /// What to call it on screen: the written title, else its name.
     var label: String {

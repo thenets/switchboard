@@ -30,7 +30,7 @@ type Titler interface {
 
 // maybeTitleLocked starts a title check for sess if one is due. s.mu held.
 func (s *Server) maybeTitleLocked(sess *Session) {
-	if s.cfg.Titler == nil || sess == nil || sess.Agent == "main" || s.titling[sess.ID] {
+	if s.cfg.Titler == nil || sess == nil || sess.Agent == "main" || sess.TitleSet || s.titling[sess.ID] {
 		return
 	}
 	done := 0
@@ -60,6 +60,9 @@ func (s *Server) maybeTitleLocked(sess *Session) {
 		}
 		// Checked, even when it failed: try again after the next few tasks,
 		// not after every one.
+		if sess.TitleSet {
+			return // he named it while the model was thinking: his wins
+		}
 		sess.TitledAt = done
 		if err != nil {
 			log.Printf("switchboard: titling %s: %v", id, err) // never holds the key
@@ -72,6 +75,29 @@ func (s *Server) maybeTitleLocked(sess *Session) {
 		s.emit(Event{Type: "session.title", Session: id, Text: title})
 		s.saveLocked()
 	}()
+}
+
+// Rename sets a session's title by hand; the model leaves it alone from
+// then on. An empty title hands it back to the model.
+func (s *Server) Rename(ref, title string) (Session, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	sess, err := s.findLocked(ref)
+	if err != nil {
+		return Session{}, err
+	}
+	title = strings.Join(strings.Fields(title), " ")
+	if utf8.RuneCountInString(title) > 60 {
+		return Session{}, fmt.Errorf("a title is at most 60 characters")
+	}
+	if title == "" {
+		sess.Title, sess.TitleSet, sess.TitledAt = "", false, 0 // titled again at the next tick
+	} else {
+		sess.Title, sess.TitleSet = title, true
+	}
+	s.emit(Event{Type: "session.title", Session: sess.ID, Text: sess.Title})
+	s.saveLocked()
+	return *sess, nil
 }
 
 // workLocked describes a session's recent work for the titler: its folder

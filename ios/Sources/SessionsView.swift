@@ -44,6 +44,7 @@ struct SessionsView: View {
                 if let main = mainSession {
                     Section("Main session") {
                         NavigationLink(value: Route(id: main.id)) { SessionRow(session: main) }
+                            .contextMenu { renameButton(main) }
                     }
                 }
                 if !activeChannels.isEmpty {
@@ -56,6 +57,7 @@ struct SessionsView: View {
                 Section {
                     ForEach(live) { s in
                         NavigationLink(value: Route(id: s.id)) { SessionRow(session: s) }
+                            .contextMenu { renameButton(s) }
                     }
                 } header: {
                     if !live.isEmpty { Text("Workers") }
@@ -77,6 +79,7 @@ struct SessionsView: View {
                     Section(isExpanded: $showEnded) {
                         ForEach(ended) { s in
                             NavigationLink(value: Route(id: s.id)) { SessionRow(session: s) }
+                            .contextMenu { renameButton(s) }
                         }
                     } header: {
                         Text("Ended (\(ended.count))")
@@ -114,6 +117,7 @@ struct SessionsView: View {
             }
         }
         .environment(\.openRoute) { path.append($0) }
+        .renameAlert(api: api, session: renaming, shown: $renameShown) { await load() }
     }
 
     /// The live main session, shown on its own at the top.
@@ -123,6 +127,13 @@ struct SessionsView: View {
     private var activeChannels: [Channel] { channels.filter { !$0.isArchived } }
     private var archivedChannels: [Channel] { channels.filter(\.isArchived) }
     private var ended: [AgentSession] { sessions.filter { !$0.isLive } }
+
+    @State private var renaming: AgentSession?
+    @State private var renameShown = false
+
+    private func renameButton(_ s: AgentSession) -> some View {
+        Button { renaming = s; renameShown = true } label: { Label("Rename…", systemImage: "pencil") }
+    }
 
     private func load() async {
         do {
