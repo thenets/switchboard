@@ -842,7 +842,7 @@ struct TaskPage: View {
                     if loaded {
                         ForEach(Array(story.messages.enumerated()), id: \.offset) { i, m in
                             if i == story.newFrom && i > 0 { NewDivider().padding(.vertical, 28) }
-                            ReplyCard(text: m)
+                            TaskReplyCard(text: m)
                                 .transition(.opacity)
                         }
                     } else {
@@ -963,7 +963,7 @@ struct TaskPage: View {
     }
 }
 
-private struct ReplyCard: View {
+private struct TaskReplyCard: View {
     let text: String
 
     var body: some View {
