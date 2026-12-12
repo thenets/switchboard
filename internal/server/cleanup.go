@@ -47,7 +47,12 @@ type Turn struct {
 }
 
 // spoken marks a message that came from speech: Raw is what was heard.
-type spoken struct{ raw string }
+//
+// interrupted: a voice-conversation turn he began by talking over a reply.
+type spoken struct {
+	raw         string
+	interrupted bool
+}
 
 // glossaryTerms are always in the glossary.
 var glossaryTerms = []string{
@@ -258,10 +263,17 @@ func wordEdge(text string, i, j int) bool {
 
 // pasteText is what the agent gets for a task: the text, and the raw
 // transcript on its own line when the cleanup changed it.
+// interruptedLine goes under a turn Luiz began by talking over the phone's
+// spoken reply: the replies to his earlier messages were not read aloud.
+const interruptedLine = "[interrupted: Luiz talked over the spoken reply; your replies to his earlier messages were not read aloud]"
+
 func pasteText(t *Task) string {
 	text := "[voice] " + t.Text
 	if t.Raw != "" && t.Raw != t.Text {
 		text += "\n[as heard: " + t.Raw + "]"
+	}
+	if t.Interrupted {
+		text += "\n" + interruptedLine
 	}
 	return text
 }
@@ -341,6 +353,7 @@ func (sp *spoken) mark(t *Task) {
 		return
 	}
 	t.Voice = true
+	t.Interrupted = sp.interrupted
 	if sp.raw != t.Text {
 		t.Raw = sp.raw
 	}

@@ -334,6 +334,55 @@ final class BargeInTests: XCTestCase {
         await until("sent") { [self] in line.sent == ["wait use the other branch"] }
     }
 
+    /// He sent three messages; their replies come one by one. He cuts the
+    /// first: the others are never read, even when they arrive after his new
+    /// turn, and only the reply to that turn is spoken. The new turn tells
+    /// the main session he interrupted.
+    func testAfterABargeInOnlyTheReplyToHisNewTurnIsSpoken() async throws {
+        call.start()
+        for (i, words) in ["check the build", "and the tests", "and the docs"].enumerated() {
+            await until("listening") { [self] in ear.parkedNow }
+            ear.say(words)
+            await until("sent") { [self] in line.sent.count == i + 1 }
+            await until("waiting") { [self] in call.phase == .waiting }
+            call.interrupt() // add something while it works
+        }
+        call.muted = true // stop listening; the replies come
+        call.muted = false
+        await until("listening") { [self] in ear.parkedNow }
+        line.push(.reply(task: "t1", text: "The build passed."))
+        line.push(.reply(task: "t2", text: "The tests are green."))
+        await until("the first reply") { [self] in mouth.talking && call.phase == .speaking }
+        XCTAssertEqual(mouth.said, ["The build passed."])
+
+        XCTAssertNotNil(says("wait stop"))
+        await until("listening to him") { [self] in ear.parkedNow }
+        // A stale reply arriving mid-turn neither takes the turn nor is queued.
+        line.push(.reply(task: "t3", text: "The docs are fine."))
+        try? await Task.sleep(for: .milliseconds(50))
+        XCTAssertTrue(ear.parkedNow, "still his turn")
+
+        ear.say("just tell me the latest")
+        await until("his new turn") { [self] in line.sent.count == 4 }
+        XCTAssertEqual(line.interrupted, [false, false, false, true], "the new turn says he interrupted")
+        // The main session answers the old ones too, late: never read aloud.
+        line.push(.taskClosed(task: "t2", status: "done", note: "", spoken: false))
+        line.push(.reply(task: "t3", text: "The docs are fine."))
+        line.push(.taskClosed(task: "t3", status: "done", note: "The docs are fine.", spoken: false))
+        line.push(.reply(task: "t4", text: "All good; the docs needed nothing."))
+        await until("the reply to his new turn") { [self] in mouth.said.count == 2 }
+        XCTAssertEqual(mouth.said, ["The build passed.", "All good; the docs needed nothing."])
+        line.push(.taskClosed(task: "t1", status: "done", note: "The build passed.", spoken: false))
+        line.push(.taskClosed(task: "t4", status: "done", note: "All good; the docs needed nothing.", spoken: false))
+        mouth.finish()
+        await until("listening again") { [self] in ear.parkedNow }
+        XCTAssertEqual(mouth.said.count, 2, "nothing stale after it either")
+
+        ear.say("thanks")
+        await until("sent") { [self] in line.sent.count == 5 }
+        XCTAssertEqual(line.interrupted.last, false, "only the one turn is marked")
+    }
+
     func testTheConversationContinuesAfterABargeIn() async throws {
         await speaking()
         XCTAssertNotNil(says("stop there"))

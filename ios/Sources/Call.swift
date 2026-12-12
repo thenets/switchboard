@@ -60,8 +60,10 @@ struct StartRequest: Equatable, Sendable {
 
 @MainActor protocol Line: AnyObject {
     func events() -> AsyncStream<LineEvent>
-    /// Sends what Luiz said; returns the new task's id.
-    func send(_ text: String) async throws -> String
+    /// Sends what Luiz said; returns the new task's id. `interrupted`: the
+    /// turn he began by talking over a reply (the server tells the main
+    /// session the replies to his earlier messages weren't read aloud).
+    func send(_ text: String, interrupted: Bool) async throws -> String
     func answerStart(_ session: String, allow: Bool) async throws
 }
 
@@ -99,7 +101,14 @@ final class CallController {
     private let now: () -> Date
 
     private var toSay: [String] = []
+    /// Tasks whose reply is not to be read: read already, or stale (a
+    /// barge-in cut the conversation after them).
     private var spokenTasks: Set<String> = []
+    /// The tasks his turns in this call became.
+    private var sentTasks: Set<String> = []
+    /// He barged in and his next turn hasn't been sent yet: it goes with
+    /// `interrupted`.
+    private var interrupting = false
     private var openTasks: Set<String> = []
     private var mainBusy = false
     private var starts: [StartRequest] = []
@@ -161,9 +170,15 @@ final class CallController {
 
     /// He started talking over the reply (BargeIn.swift): cut it and
     /// everything queued, and listen at once, with no "your turn" tone.
+    /// Replies to anything he said before are stale from now on: the queued
+    /// ones are dropped, and ones still to come are never read (they stay
+    /// in the chat). Only replies to his new turn, and later, are spoken.
     func bargeIn() {
         guard phase == .speaking else { return }
         toSay.removeAll()
+        spokenTasks.formUnion(sentTasks)
+        spokenTasks.formUnion(openTasks)
+        interrupting = true
         bargedIn = true
         phase = .listening
         mouth.stop() // the loop is in its say(): it returns now
@@ -289,7 +304,9 @@ final class CallController {
         lastSaid = text
         await mouth.cue(.sent)
         do {
-            let task = try await line.send(text)
+            let task = try await line.send(text, interrupted: interrupting)
+            interrupting = false
+            sentTasks.insert(task)
             if !spokenTasks.contains(task) { openTasks.insert(task) }
             problem = nil
         } catch {

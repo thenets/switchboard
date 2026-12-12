@@ -52,6 +52,8 @@ final class FakeMouth: Mouth {
 @MainActor
 final class FakeLine: Line {
     private(set) var sent: [String] = []
+    /// Each sent turn's `interrupted`.
+    private(set) var interrupted: [Bool] = []
     private(set) var answers: [(String, Bool)] = []
     private var cont: AsyncStream<LineEvent>.Continuation?
     var failSend = false
@@ -62,9 +64,10 @@ final class FakeLine: Line {
 
     func push(_ e: LineEvent) { cont?.yield(e) }
 
-    func send(_ text: String) async throws -> String {
+    func send(_ text: String, interrupted: Bool) async throws -> String {
         if failSend { throw APIError(message: "offline") }
         sent.append(text)
+        self.interrupted.append(interrupted)
         return "t\(sent.count)"
     }
 

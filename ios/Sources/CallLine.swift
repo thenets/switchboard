@@ -16,8 +16,9 @@ final class ServerLine: Line {
         self.mainID = mainID
     }
 
-    func send(_ text: String) async throws -> String {
-        try await api.sendTask(session: mainID, text: text, voice: true, conversation: true).id
+    func send(_ text: String, interrupted: Bool) async throws -> String {
+        try await api.sendTask(session: mainID, text: text, voice: true, conversation: true,
+                               interrupted: interrupted).id
     }
 
     func answerStart(_ session: String, allow: Bool) async throws {

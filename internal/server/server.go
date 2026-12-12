@@ -605,16 +605,26 @@ func (s *Server) SendFrom(ref, text, origin string) (Task, error) {
 
 // SendSpoken is Send for words Luiz said: the cleanup fixes misheard words
 // first (cleanup.go), outside the lock, and the task keeps what was heard.
-func (s *Server) SendSpoken(ref, text string) (Task, error) { return s.sendSpoken(ref, text, false) }
+func (s *Server) SendSpoken(ref, text string) (Task, error) {
+	return s.sendSpoken(ref, text, false, false)
+}
 
 // SendConversation is SendSpoken for a turn of a voice conversation (the
 // app's voice mode): there, a short goodbye to the main session ends it
 // (goodbye.go).
 func (s *Server) SendConversation(ref, text string) (Task, error) {
-	return s.sendSpoken(ref, text, true)
+	return s.sendSpoken(ref, text, true, false)
 }
 
-func (s *Server) sendSpoken(ref, text string, conversation bool) (Task, error) {
+// SendInterrupting is SendConversation for the turn Luiz began by talking
+// over a spoken reply (the app's barge-in): the phone read no reply to his
+// earlier messages after that, so the task is marked Interrupted and its
+// paste says so (pasteText).
+func (s *Server) SendInterrupting(ref, text string) (Task, error) {
+	return s.sendSpoken(ref, text, true, true)
+}
+
+func (s *Server) sendSpoken(ref, text string, conversation, interrupted bool) (Task, error) {
 	text = strings.TrimSpace(text)
 	if text == "" {
 		return Task{}, errors.New("empty message")
@@ -642,7 +652,7 @@ func (s *Server) sendSpoken(ref, text string, conversation bool) (Task, error) {
 	if in != nil {
 		cleaned = s.cleanVoice(in)
 	}
-	return s.send(ref, cleaned, &spoken{raw: text})
+	return s.send(ref, cleaned, &spoken{raw: text, interrupted: interrupted})
 }
 
 func (s *Server) send(ref, text string, sp *spoken) (Task, error) {

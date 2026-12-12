@@ -87,6 +87,14 @@ never noise.
 - [ ] **The conversation goes on.** The main session answers the new turn
       and the answer is read as usual; the rest of the cut reply is not
       read.
+- [ ] **Only the latest is read.** Ask three things in a row, each while
+      the main session is still working ("check the build", tap, "and the
+      tests", tap, "and the docs"). When the first answer starts, say
+      "wait, just tell me the latest". The other two answers are never
+      read aloud, even when they come later (they are in the chat as
+      text); only the answer to your new turn is read, and it may mention
+      something important from the ones you missed. In the chat, that turn
+      is your words alone, with no note.
 - [ ] **Noise never cuts it.** During one long reply, each of these, and
       the reply plays to the end: rub or tap the phone and the table near
       the microphone for a few seconds; cough (once, then several times);

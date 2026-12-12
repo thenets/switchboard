@@ -70,6 +70,18 @@ own (Detection, below). The price is reaction time: the cut comes when
 the recognizer's first words arrive, typically half a second to a second
 after he starts, instead of 200 ms.
 
+**Decision: after a barge-in, only the reply to his new turn is read.**
+Luiz: "if I have queued up three messages and then I interrupt … it
+continues speaking every single one individually, which doesn't make
+sense. It should simply tell me the latest one. And if something is
+important, create a new message talking about the old stuff." So a cut
+makes every reply to what he said before it stale: queued ones are
+dropped, and ones the main session sends later for those earlier
+messages are never read aloud (they stay in the chat as text). His new
+turn goes with a note saying he interrupted, so the main session's one
+spoken answer can mention anything important from the replies he
+didn't hear (step 6, below).
+
 How it was before. Replies are spoken on the phone (`AVSpeechSynthesizer`
 renders them, the call's engine plays them; the server sends text, not
 audio). The microphone's tap was always on and always measured, but the
@@ -150,6 +162,20 @@ probe running then is cancelled).
    the first words may not be recognised yet). It is queued and read after
    his turn is sent.
 5. His turn ends and is sent like any other; the conversation goes on.
+6. Stale replies. Every reply belongs to a task (`speak` and `task.done`
+   carry its id; a reply to his message carries the id `line.send`
+   returned). At the cut, every task his turns in this call became, and
+   every main-session task still open, is marked as not to be read
+   (`spokenTasks`): a reply for one is dropped when it comes, before or
+   after his new turn, and its `task.done` doesn't produce "No spoken
+   answer came back" either. Replies to his new turn and anything newer
+   (including the main session speaking on its own) are read as usual.
+   The new turn is sent with `interrupted: true` (docs/contract.md,
+   "Sending"); the server pastes it with a line `[interrupted: …]`, and the
+   main session's prompt says to answer that message and, in the same
+   speak, mention in a few words anything that matters from the replies he
+   didn't hear. The call still waits (`working`) until those stale tasks
+   close, since the main session works through them first.
 
 A false trigger now costs nothing: a loud noise only starts a probe, and
 a probe that hears no words is dropped. What can still cut by mistake is
@@ -157,15 +183,14 @@ the recognizer turning noise or a mangled echo into a real-looking word
 of four letters (a TV saying full sentences, for one); then the call
 simply listens, as for any turn.
 
-**The server.** Nothing is sent about the cut. The reply is spoken on the
-phone, so stopping playback stops the whole of it; the server's
-`POST /sessions/{id}/interrupt` sends the agent its interrupt key, which
-would abort the main session's work, not just its speech, so it isn't
-used. The new turn carries no "(interrupted)" marker: the paste text is
-built on the server (`pasteText`), so a marker would need a new message
-field through `SendSpoken`; and his words usually say what he wants
-anyway. Left for later if the main session turns out to assume he heard
-the whole answer.
+**The server.** Nothing is sent at the moment of the cut. The reply is
+spoken on the phone, so stopping playback stops the whole of it; the
+server's `POST /sessions/{id}/interrupt` sends the agent its interrupt
+key, which would abort the main session's work, not just its speech, so
+it isn't used. The new turn carries `interrupted` (step 6): a message
+field (`SendInterrupting`, `Task.Interrupted`) rather than a text prefix,
+so the chat shows his words as he said them and the voice cleanup never
+sees the note.
 
 **Visuals.** None new. The orb goes from speaking to listening on the
 same rules as any turn change: the disc takes the listening size on the
@@ -292,7 +317,9 @@ What the app does:
   microphone with no tone, handing the probe's audio to the turn; a probe
   times out or ends on quiet and re-arms; shorter bursts, quiet levels,
   the first 300 ms of a reply, a muted call and the setting off don't
-  start one; a reply arriving mid-barge-in waits.
+  start one; a reply arriving mid-barge-in waits; with three replies
+  pending, a cut drops the queued ones and the late ones, reads only the
+  reply to his new turn, and sends that turn with `interrupted`.
 - Echo cancellation can only be checked on the iPhone:
   `docs/manual-checklist/composer.md`, "Barge-in".
 - `SB_OPEN=<main> SB_CALL=1 SB_CALL_SAY="first|second|End call."`: a real
