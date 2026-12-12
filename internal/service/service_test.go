@@ -176,6 +176,7 @@ func newFixture(t *testing.T, goos string) *fixture {
 	os.WriteFile(filepath.Join(nd, "sb-node"), []byte("node"), 0o755)
 	os.WriteFile(filepath.Join(repo, "share", "switchboard", "sb-node", "SHA256SUMS"), []byte("sums"), 0o644)
 	f.run.ans[f.bin+" version --json"] = answer{out: `{"version":"1.4.0","build":812}`}
+	f.run.ans["launchctl kickstart"] = answer{}
 	f.layout = Layout{
 		GOOS: goos, Home: f.home, UID: 501,
 		DataDir:    filepath.Join(f.home, ".local", "share", "switchboard"),
@@ -187,7 +188,8 @@ func newFixture(t *testing.T, goos string) *fixture {
 	}
 	f.sys = System{
 		Run:  f.run,
-		Busy: func(string) bool { return f.busy },
+		// The started service listens: the port is taken once it is kickstarted.
+		Busy: func(string) bool { return f.busy || f.run.called("launchctl kickstart") },
 		Signal: func(pid int, sig syscall.Signal) error {
 			if sig != syscall.SIGTERM {
 				return fmt.Errorf("signal %v", sig)

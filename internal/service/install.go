@@ -303,6 +303,22 @@ func PlanInstall(o InstallOptions, sys System) (*Plan, error) {
 			}
 			return nil
 		})
+		// bootstrap can load the job without starting it (seen live: runs = 0
+		// despite RunAtLoad), which left the server down. Start it explicitly
+		// and wait until it listens.
+		p.add(fmt.Sprintf("start it: launchctl kickstart %s/%s, and wait up to %s for %s", l.Domain(), Label, StopWait, addr), func() error {
+			if out, err := sys.Run.Run("launchctl", "kickstart", l.Domain()+"/"+Label); err != nil {
+				return fmt.Errorf("launchctl kickstart: %v: %s", err, strings.TrimSpace(string(out)))
+			}
+			const tick = 250 * time.Millisecond
+			for waited := time.Duration(0); !sys.Busy(addr); waited += tick {
+				if waited >= StopWait {
+					return fmt.Errorf("the service did not start listening on %s within %s: see %s", addr, StopWait, spec.LogFile)
+				}
+				sys.Sleep(tick)
+			}
+			return nil
+		})
 		p.Notes = append(p.Notes, "It starts at login (a LaunchAgent), not at boot: after a reboot it waits until you log in.\n"+
 			"Colima must come up too; serve waits for Docker, and switchboard doctor says if Colima won't start at login.")
 	} else {
