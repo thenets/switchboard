@@ -14,18 +14,24 @@ struct MachineInfo: Decodable, Hashable, Sendable, Identifiable {
     let name: String
     /// online, reconnecting, key refused, … (nil: unknown, treated as online).
     var state: String?
-    /// The harnesses found there; empty: unknown.
+    /// The harnesses found there; empty: unknown, unless `probed`.
     var agents: [String]
+    /// The server has probed it (the owner's view says when): `agents` is
+    /// then the whole truth, and empty means none.
+    var probed = false
     var id: String { name }
     var isOnline: Bool { state == nil || state == "online" }
+    /// The agents to offer there: nil when unknown (use the server's).
+    var knownAgents: [String]? { probed || !agents.isEmpty ? agents : nil }
 
-    private enum Keys: String, CodingKey { case name, state, agents }
+    private enum Keys: String, CodingKey { case name, state, agents, probed }
     private struct Named: Decodable { let name: String }
 
-    init(name: String, state: String? = nil, agents: [String] = []) {
+    init(name: String, state: String? = nil, agents: [String] = [], probed: Bool = false) {
         self.name = name
         self.state = state
         self.agents = agents
+        self.probed = probed
     }
 
     init(from decoder: Decoder) throws {
@@ -39,7 +45,24 @@ struct MachineInfo: Decodable, Hashable, Sendable, Identifiable {
         } else {
             agents = []
         }
+        probed = ((try? c.decodeIfPresent(String.self, forKey: .probed)) ?? nil) != nil
     }
+
+    /// A sample machine (SB_SAMPLE_MACHINES) as the sheets see it.
+    init(_ m: Machine) {
+        self.init(name: m.name, state: m.state, agents: m.agents, probed: m.probed != nil)
+    }
+}
+
+extension MachineInfo {
+    /// What the New session and New channel sheets list: the sample machines, or the server's.
+    static func load(_ api: API) async -> [MachineInfo] {
+        if MachineSamples.enabled { return MachineSamples.machines().map(MachineInfo.init) }
+        return await api.machines()
+    }
+
+    /// The menu's line for a machine: its name, and its state when it can't be picked.
+    var menuTitle: String { isOnline ? name : "\(name) · \(state ?? "offline")" }
 }
 
 /// POST /sessions. `machine` goes only when one was chosen.
@@ -143,7 +166,7 @@ struct NewSessionSheet: View {
     @FocusState private var focused: Bool
 
     private var nameProblem: String? { NewSessionRules.problem(name, live: live) }
-    private var canStart: Bool { nameProblem == nil && folder != nil && !starting }
+    private var canStart: Bool { nameProblem == nil && folder != nil && !starting && !agentNames.isEmpty }
 
     var body: some View {
         NavigationStack(path: $path) {
@@ -154,6 +177,8 @@ struct NewSessionSheet: View {
                     placeCard.padding(.top, Theme.space20)
                     if let e = serverError, e.field != .name {
                         caption(e.message, error: true, id: "newSessionError")
+                    } else if agentNames.isEmpty, let machine {
+                        caption("No agents on \(machine): see Machines on the access page.", error: false, id: "newSessionNoAgents")
                     } else if agentsFailed {
                         caption("Couldn't load the agents: opencode is the default.", error: false, id: nil)
                     }
@@ -274,7 +299,7 @@ struct NewSessionSheet: View {
                     Picker("Machine", selection: machineSelection) {
                         Text("This server").tag("")
                         ForEach(machines) { m in
-                            Text(m.isOnline ? m.name : "\(m.name) · \(m.state ?? "offline")")
+                            Text(m.menuTitle)
                                 .tag(m.name)
                                 .selectionDisabled(!m.isOnline)
                         }
@@ -303,7 +328,7 @@ struct NewSessionSheet: View {
             .buttonStyle(.plain)
             .accessibilityIdentifier("newSessionFolder")
             divider
-            menuRow(glyph: "cpu", label: "Agent", value: agent, id: "newSessionAgent") {
+            menuRow(glyph: "cpu", label: "Agent", value: agentNames.isEmpty ? "None" : agent, id: "newSessionAgent") {
                 Picker("Agent", selection: $agent) {
                     ForEach(agentNames, id: \.self) { Text($0).tag($0) }
                 }
@@ -349,8 +374,8 @@ struct NewSessionSheet: View {
 
     /// The machine's harnesses when it lists them, else the server's worker agents.
     private var agentNames: [String] {
-        if let m = machine, let info = machines.first(where: { $0.name == m }), !info.agents.isEmpty {
-            return info.agents
+        if let m = machine, let known = machines.first(where: { $0.name == m })?.knownAgents {
+            return known
         }
         let names = agents.filter(\.isWorker).map(\.name)
         return names.isEmpty ? [agent] : names
@@ -397,15 +422,16 @@ struct NewSessionSheet: View {
 
     private func load() async {
         async let a = try? api.agents()
-        async let m = api.machines()
+        async let m = sample && !MachineSamples.enabled
+            ? [MachineInfo(name: "lab", state: "online", agents: ["opencode", "pi"]), MachineInfo(name: "w2", state: "reconnecting")]
+            : MachineInfo.load(api)
         if let list = await a {
             agents = list.filter(\.isWorker)
             fitAgent()
         } else {
             agentsFailed = true
         }
-        machines = sample ? [MachineInfo(name: "lab", state: "online", agents: ["opencode", "claude"]),
-                             MachineInfo(name: "w2", state: "reconnecting")] : await m
+        machines = await m
     }
 
     private func start() async {
@@ -588,7 +614,12 @@ struct NewSessionFolderPicker: View {
     private func load() async {
         loading = true
         defer { loading = false }
-        if ProcessInfo.processInfo.environment["SB_SAMPLE_SESSIONS"] == "1" {
+        if ProcessInfo.processInfo.environment["SB_SAMPLE_SESSIONS"] == "1" || MachineSamples.enabled {
+            if machine != nil {  // a sample machine's roots
+                folders = [ProjectFolder(name: "api", path: "/home/luiz/work/api", git: true),
+                           ProjectFolder(name: "site", path: "/home/luiz/work/site", git: false)]
+                return
+            }
             folders = [ProjectFolder(name: "switchboard", path: "/Users/luiz/projects/switchboard", git: true),
                        ProjectFolder(name: "dednets", path: "/Users/luiz/projects/dednets", git: true),
                        ProjectFolder(name: "notes", path: "/Users/luiz/notes", git: false)]

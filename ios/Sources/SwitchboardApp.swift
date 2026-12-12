@@ -13,8 +13,21 @@ struct SwitchboardApp: App {
 /// the Camera app) always asks before it pairs, so another app can't quietly
 /// point this iPhone at another server.
 struct RootView: View {
-    @State private var api: API? = Pairing.load().map { API(conn: Connection(base: $0.0.url, pin: $0.0.pin), token: $0.1) }
-    @State private var pairing: Pairing? = Pairing.load()?.0
+    @State private var api: API? = RootView.offline.map { API(conn: Connection(base: $0.url, pin: $0.pin), token: "offline") }
+        ?? Pairing.load().map { API(conn: Connection(base: $0.0.url, pin: $0.0.pin), token: $0.1) }
+    @State private var pairing: Pairing? = RootView.offline ?? Pairing.load()?.0
+
+    /// SB_OFFLINE=1 (DEBUG): a dead address in place of the paired server, so
+    /// screenshots and UI tests on sample data reach no server at all. The
+    /// saved pairing is left alone.
+    private static var offline: Pairing? {
+        #if DEBUG
+        if ProcessInfo.processInfo.environment["SB_OFFLINE"] == "1" {
+            return Pairing(url: "https://127.0.0.1:9", pin: "offline", device: "offline")
+        }
+        #endif
+        return nil
+    }
     @State private var incoming: PairLink?
 
     var body: some View {

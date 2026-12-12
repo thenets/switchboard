@@ -64,6 +64,8 @@ private struct SessionRowItem: Identifiable {
     /// Needs input, or something new since he last looked: a bold title.
     var strong = false
     var session: AgentSession?
+    /// Its machine is lost: dimmed, "lab: connection lost" (sessions.md §6d).
+    var stale = false
 }
 
 struct SessionsSheet: View {
@@ -206,7 +208,8 @@ struct SessionsSheet: View {
 
     private var needsInput: [SessionRowItem] {
         let real = workers.filter { $0.status == "waiting" }.map { s in
-            SessionRowItem(id: s.id, title: s.label, detail: s.folder, strong: true, session: s)
+            SessionRowItem(id: s.id, title: s.label, detail: s.isStale ? s.sheetDetail() : s.place, strong: true, session: s,
+                           stale: s.isStale)
         }
         return pad(real, with: SampleSessions.needs)
     }
@@ -217,14 +220,14 @@ struct SessionsSheet: View {
             .map { s in
                 SessionRowItem(id: s.id, title: s.label,
                                detail: s.sheetDetail(),
-                               unread: s.isLive, strong: s.isLive, session: s)
+                               unread: s.isLive, strong: s.isLive, session: s, stale: s.isStale)
             }
         return pad(real, with: SampleSessions.turn)
     }
 
     private var working: [SessionRowItem] {
         workers.filter { !["waiting", "idle", "done", "exited", "lost"].contains($0.status) }.map { s in
-            SessionRowItem(id: s.id, title: s.label, detail: s.sheetDetail(), session: s)
+            SessionRowItem(id: s.id, title: s.label, detail: s.sheetDetail(), session: s, stale: s.isStale)
         }
     }
 
@@ -238,7 +241,11 @@ struct SessionsSheet: View {
             sessions = try await api.sessions()
             error = nil
         } catch {
-            if !sampleSessions { self.error = "Can't reach the server: \(error.localizedDescription)" }
+            if !sampleSessions && !MachineSamples.enabled { self.error = "Can't reach the server: \(error.localizedDescription)" }
+        }
+        if MachineSamples.enabled {  // sessions on the sample machines (SB_SAMPLE_MACHINES)
+            sessions.removeAll { $0.id.hasPrefix("sample-m") }
+            sessions += MachineSamples.sessions()
         }
         loaded = true
     }
@@ -289,7 +296,7 @@ private struct SessionSheetRow: View {
                     Text(item.detail)
                         .typeStyle(Typography.footnote)
                         .foregroundStyle(Theme.textSecondary)
-                        .lineLimit(1)
+                        .lineLimit(item.stale ? 2 : 1)
                 }
                 .padding(.vertical, 13)
                 Spacer(minLength: 8)
@@ -298,6 +305,7 @@ private struct SessionSheetRow: View {
                     .foregroundStyle(Theme.iconTertiary)
                     .frame(maxHeight: .infinity)
             }
+            .opacity(item.stale ? Theme.staleOpacity : 1)
             .padding(.leading, Theme.space20)
             .padding(.trailing, 27)
             .frame(minHeight: 68.7)
@@ -435,7 +443,7 @@ struct SessionPage: View {
         if let session { return session.label }
         return loaded ? sessionID : " "
     }
-    private var detail: String { session?.folder ?? (sampleSessions ? "sandbox" : "") }
+    private var detail: String { session?.place ?? (sampleSessions ? "sandbox" : "") }
     private var agentName: String {
         guard let a = session?.agent, !a.isEmpty else { return "the agent" }
         return a

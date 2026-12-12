@@ -27,27 +27,46 @@ struct AgentSession: Decodable, Identifiable, Hashable, Sendable {
     var stop_asked: String? = nil
     var stop_why: String? = nil
 
+    /// The remote machine it runs on (nil: this server, docs/machines.md).
+    var machine: String? = nil
+    /// Its machine can't be reached now: stale, not failed (§7).
+    var stale: Bool? = nil
+    /// When its machine was last heard from, RFC 3339.
+    var last_heard: String? = nil
+    var machine_removed: Bool? = nil
+
     /// What to call it on screen: the written title, else its name.
     var label: String {
         if let title, !title.isEmpty { return title }
         return name?.isEmpty == false ? name! : agent == "main" ? "main" : id
     }
     var folder: String { URL(fileURLWithPath: dir).lastPathComponent }
+    /// The folder, with its machine when it isn't this server: "lab · api" (sessions.md §6d).
+    var place: String {
+        if machine_removed == true { return "machine removed · \(folder)" }
+        guard let machine, !machine.isEmpty else { return folder }
+        return "\(machine) · \(folder)"
+    }
+    var isStale: Bool { stale == true && isLive }
     var isLive: Bool { status != "exited" && status != "lost" }
 
     /// The Sessions sheet's line under the title, as the recording has it:
     /// "Needs input · folder", "Working · folder", "Stopped 12 min ago · folder".
     func sheetDetail(now: Date = Date()) -> String {
+        if isStale, let machine {
+            let heard = ServerTime.parse(last_heard).map { " · last heard \(Ago.text($0, now: now))" } ?? ""
+            return "\(machine): connection lost\(heard) · \(folder)"
+        }
         switch status {
         case "waiting":
-            return "Needs input · \(folder)"
+            return "Needs input · \(place)"
         case "idle", "done", "exited", "lost":
             if let at = ServerTime.parse(active_at) {
-                return "Stopped \(Ago.text(at, now: now)) · \(folder)"
+                return "Stopped \(Ago.text(at, now: now)) · \(place)"
             }
-            return "\(isLive ? "Idle" : "Stopped") · \(folder)"
+            return "\(isLive ? "Idle" : "Stopped") · \(place)"
         default:
-            return "Working · \(folder)"
+            return "Working · \(place)"
         }
     }
 }
@@ -177,8 +196,9 @@ struct API: Sendable {
         conn.stream("/events", token: token)
     }
 
-    func call<T: Decodable>(_ method: String, _ path: String, body: (any Encodable & Sendable)? = nil) async throws -> T {
-        try await conn.call(method, path, token: token, body: body)
+    func call<T: Decodable>(_ method: String, _ path: String, body: (any Encodable & Sendable)? = nil,
+                            timeout: TimeInterval? = nil) async throws -> T {
+        try await conn.call(method, path, token: token, body: body, timeout: timeout)
     }
 }
 
@@ -225,11 +245,14 @@ final class Connection: Sendable {
         }
     }
 
-    func call<T: Decodable>(_ method: String, _ path: String, token: String?, body: (any Encodable & Sendable)? = nil) async throws -> T {
+    /// `timeout`: for the few calls that wait on purpose (a machine's check), longer than the default 8 s.
+    func call<T: Decodable>(_ method: String, _ path: String, token: String?, body: (any Encodable & Sendable)? = nil,
+                            timeout: TimeInterval? = nil) async throws -> T {
         guard base.hasPrefix("https://"), let url = URL(string: base + path) else {
             throw APIError(message: "Bad server address: \(base)")
         }
         var req = URLRequest(url: url)
+        if let timeout { req.timeoutInterval = timeout }
         req.httpMethod = method
         if let token { req.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization") }
         if let body {

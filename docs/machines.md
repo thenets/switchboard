@@ -1,8 +1,9 @@
 # Remote machines over SSH
 
-Status: **phase 1 built** (server, sb-node, CLI, API, test setup). Not
-built yet: the iPhone app screens and Windows machines. §13 lists what
-changed from this design while building it, and why.
+Status: **phase 1 built** (server, sb-node, CLI, API, test setup), and
+**phase 2's iPhone screens** (docs/design/sessions.md §6d,
+docs/manual-checklist/machines.md). Not built yet: Windows machines. §13
+lists what changed from this design while building it, and why.
 
 ## 0. What Luiz decided
 

@@ -140,6 +140,8 @@ enum Theme {
     static let online = Color(hex: 0x008700)
     static let codeString = Color(hex: 0x90E15B)
     static let codeKeyword = Color(hex: 0xF0A057)
+    /// A lost machine's row and its sessions' rows (sessions.md §6d): waiting, not failed.
+    static let staleOpacity: Double = 0.5
     /// The sheet grabber's fill (`sizeGrabber`). The page grabber is `textTertiary`.
     static let grabber = Color(hex: 0x504F54)
 

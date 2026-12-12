@@ -94,3 +94,6 @@ schemes:
     test:
       config: Debug
       targets: [SwitchboardTests]
+      # The unit tests' host app reaches no server (SwitchboardApp.swift, SB_OFFLINE).
+      environmentVariables:
+        SB_OFFLINE: "1"
