@@ -1,13 +1,16 @@
 import XCTest
 
-/// The floating worker cards in the real app, against the live server
-/// (the simulator must be paired; two or more workers running).
+/// The floating "needs you" cards over the main chat, in the real app,
+/// against the live server (the simulator must be paired; two or more of
+/// the main session's workers running).
 @MainActor
 final class FloatingUITests: XCTestCase {
+    /// The terminal page's own button: it is showing.
+    private func terminal(_ app: XCUIApplication) -> XCUIElement { app.buttons["Type into the terminal"].firstMatch }
+
     func testCardMovesShufflesTucksAndOpens() throws {
         let app = XCUIApplication()
-        let main = ProcessInfo.processInfo.environment["SB_MAIN"].flatMap { $0.isEmpty ? nil : $0 } ?? "s58c0f3"
-        app.launchEnvironment = ["SB_OPEN": main, "SB_FLOAT_RESET": "1"]
+        app.launchEnvironment = ["SB_FLOAT_RESET": "1"]
         app.launch()
 
         let card = app.otherElements["floatCard"]
@@ -24,8 +27,8 @@ final class FloatingUITests: XCTestCase {
             .press(forDuration: 0.05, thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.35, dy: 0.55)),
                    withVelocity: .slow, thenHoldForDuration: 0.2)
         sleep(1)
-        XCTAssertFalse(app.buttons["Chat"].exists, "a drag must never open the terminal")
-        XCTAssertEqual(card.frame.minX, 8, accuracy: 4, "snapped to the left edge")
+        XCTAssertFalse(terminal(app).exists, "a drag must never open the terminal")
+        XCTAssertEqual(card.frame.minX, 16, accuracy: 4, "snapped to the left edge")
         XCTAssertEqual(card.frame.midY, screen.height * 0.55, accuracy: 30)
         shot("2-moved")
         // And from the middle again to the right of center: the right edge.
@@ -33,8 +36,8 @@ final class FloatingUITests: XCTestCase {
             .press(forDuration: 0.05, thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.6, dy: 0.45)),
                    withVelocity: .slow, thenHoldForDuration: 0.2)
         sleep(1)
-        XCTAssertFalse(app.buttons["Chat"].exists, "a drag must never open the terminal")
-        XCTAssertEqual(card.frame.maxX, screen.maxX - 8, accuracy: 4, "snapped to the right edge")
+        XCTAssertFalse(terminal(app).exists, "a drag must never open the terminal")
+        XCTAssertEqual(card.frame.maxX, screen.maxX - 16, accuracy: 4, "snapped to the right edge")
 
         // 2. The arrows: halfway down each side, with a finger-sized target.
         let next = app.buttons["Next worker"].firstMatch, prev = app.buttons["Previous worker"].firstMatch
@@ -69,22 +72,34 @@ final class FloatingUITests: XCTestCase {
         XCTAssertLessThanOrEqual(card.frame.maxX, screen.maxX, "back on screen")
         shot("5-back")
 
-        // 4. Tap the card: the worker's terminal opens, sized to the phone.
+        // 4. Hold the card: it opens enlarged in the middle; Close puts it back.
+        card.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).press(forDuration: 0.8)
+        let large = app.otherElements["needsYouLarge"].firstMatch
+        XCTAssertTrue(large.waitForExistence(timeout: 5), "enlarged card")
+        sleep(1)
+        XCTAssertEqual(large.frame.midX, screen.midX, accuracy: 4, "in the middle")
+        XCTAssertGreaterThan(large.frame.width, 240)
+        shot("6-enlarged")
+        app.buttons["Close"].firstMatch.tap()
+        sleep(1)
+        XCTAssertFalse(large.exists, "closed")
+        XCTAssertFalse(terminal(app).exists, "holding does not open the terminal")
+
+        // 5. Tap the card: the worker's terminal opens, sized to the phone.
         card.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
-        XCTAssertTrue(app.buttons["Chat"].firstMatch.waitForExistence(timeout: 5), "terminal page")
+        XCTAssertTrue(terminal(app).waitForExistence(timeout: 5), "terminal page")
         sleep(4)
-        shot("6-terminal")
+        shot("7-terminal")
     }
 
     /// The worker terminal page: fits the screen, scrolls, takes typing.
     /// Types into scratch's input box and deletes it again (no Enter).
     func testTerminalScrollsAndTakesTyping() throws {
         let app = XCUIApplication()
-        let main = ProcessInfo.processInfo.environment["SB_MAIN"].flatMap { $0.isEmpty ? nil : $0 } ?? "s58c0f3"
         let worker = ProcessInfo.processInfo.environment["SB_WORKER"].flatMap { $0.isEmpty ? nil : $0 } ?? "s994f1c"
-        app.launchEnvironment = ["SB_OPEN": "\(main),\(worker):terminal"]
+        app.launchEnvironment = ["SB_OPEN": "\(worker):terminal"]
         app.launch()
-        XCTAssertTrue(app.buttons["Chat"].firstMatch.waitForExistence(timeout: 10), "terminal page")
+        XCTAssertTrue(terminal(app).waitForExistence(timeout: 10), "terminal page")
         sleep(5) // sized, re-rendered, read
         shot("t1-fitted")
         let before = visibleText(app)
@@ -111,16 +126,52 @@ final class FloatingUITests: XCTestCase {
         }
         sleep(2)
 
-        // Type, see it on the terminal, delete it (no Enter).
-        app.typeText("hello")
+        // Type, see it on the terminal, delete it (no Enter). A word no
+        // screen shows already ("hello" is in scratch's own files).
+        app.typeText("zqxjv")
         sleep(2)
-        XCTAssertTrue(visibleText(app).contains("hello"), "typed text on the terminal")
+        XCTAssertTrue(visibleText(app).contains("zqxjv"), "typed text on the terminal")
         shot("t4-typed")
         app.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: 5))
         sleep(2)
-        XCTAssertFalse(visibleText(app).contains("hello"), "deleted again")
+        XCTAssertFalse(visibleText(app).contains("zqxjv"), "deleted again")
         app.buttons["Hide the keyboard"].firstMatch.tap()
         sleep(1)
+    }
+
+    /// × on the card tucks it into the strip; the strip brings it back.
+    func testCloseTucksIntoTheStrip() throws {
+        let app = XCUIApplication()
+        app.launchEnvironment = ["SB_FLOAT_RESET": "1"]
+        app.launch()
+        let card = app.otherElements["floatCard"]
+        XCTAssertTrue(card.waitForExistence(timeout: 15), "no floating card")
+        sleep(2)
+        shot("c1-chat")
+        app.buttons["Tuck the workers away"].firstMatch.tap()
+        let strip = app.buttons["floatStrip"].exists ? app.buttons["floatStrip"] : app.otherElements["floatStrip"]
+        XCTAssertTrue(strip.waitForExistence(timeout: 5), "tucked strip")
+        sleep(1)
+        XCTAssertGreaterThan(card.frame.minX, app.frame.maxX - 40, "only the strip on screen")
+        shot("c2-tucked")
+        strip.tap()
+        sleep(1)
+        XCTAssertEqual(card.frame.maxX, app.frame.maxX - 16, accuracy: 4, "back at the right edge")
+    }
+
+    /// A channel's chat (sample tasks: SB_CHANNEL=demo): the header pill,
+    /// "Needs input" rows and quick replies. Nothing is sent.
+    func testChannelChat() throws {
+        let app = XCUIApplication()
+        app.launchEnvironment = ["SB_CHANNEL": "demo", "SB_FLOAT_RESET": "1"]
+        app.launch()
+        XCTAssertTrue(app.otherElements["channelHeader"].firstMatch.waitForExistence(timeout: 10)
+                      || app.staticTexts["dednets"].firstMatch.exists, "channel header")
+        XCTAssertTrue(app.buttons["needsRow"].firstMatch.waitForExistence(timeout: 10), "needs input row")
+        XCTAssertTrue(app.buttons["sentRow"].firstMatch.exists, "sent to row")
+        XCTAssertTrue(app.buttons["quickReply-Allow"].firstMatch.exists, "quick replies")
+        sleep(2)
+        shot("ch1-channel")
     }
 
     private func visibleText(_ app: XCUIApplication) -> String {

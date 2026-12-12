@@ -20,7 +20,7 @@ struct RootView: View {
     var body: some View {
         Group {
             if let api, let pairing {
-                SessionsView(api: api, pairing: pairing) {
+                AppShell(api: api, pairing: pairing) {
                     Pairing.forget()
                     self.api = nil
                     self.pairing = nil
