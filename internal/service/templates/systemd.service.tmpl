@@ -1,0 +1,31 @@
+# Written by `switchboard install` (internal/service/templates/systemd.service.tmpl).
+# Remove it with `switchboard uninstall`, not by hand. docs/production.md, step 2.
+# A user unit runs while the user is logged in; to keep it running after
+# logout and start it at boot, lingering must be on (switchboard doctor
+# prints the command).
+[Unit]
+Description=Switchboard server
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=simple
+ExecStart={{systemdArgs .Argv}}
+WorkingDirectory={{systemdPath .Home}}
+{{- range .Env}}
+Environment={{systemdEnv .Name .Value}}
+{{- end}}
+Restart=always
+RestartSec={{.Throttle}}
+# Only serve itself is stopped: tmux and the docker CLI outlive it.
+KillMode=process
+KillSignal=SIGTERM
+# serve's graceful stop takes up to 15 s.
+TimeoutStopSec={{.StopTimeout}}
+# The server log is {{oneline .LogFile}} (rotated by serve itself); only what
+# bypasses it (a panic) reaches the journal: journalctl --user -u switchboard
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=default.target

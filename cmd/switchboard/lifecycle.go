@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"flag"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"os"
 	"strings"
@@ -26,14 +27,14 @@ import (
 // error that brought it here (nil: a signal).
 func gracefulStop(srv *server.Server, stop func(), servers []*http.Server, runDone <-chan struct{}, failed error) error {
 	stop()
-	fmt.Fprintf(os.Stderr, "switchboard: stopping (up to %s; sessions keep running; a second Ctrl-C quits at once)\n", server.ShutdownTimeout)
+	slog.Info("stopping; sessions keep running; a second Ctrl-C quits at once", "within", server.ShutdownTimeout.String())
 	sctx, cancel := context.WithTimeout(context.Background(), server.ShutdownTimeout)
 	defer cancel()
 	start := time.Now()
 	if err := srv.Shutdown(sctx, servers, runDone); err != nil {
-		fmt.Fprintln(os.Stderr, "switchboard: stopped with loose ends:", err)
+		slog.Warn("stopped with loose ends", "err", err)
 	} else {
-		fmt.Fprintf(os.Stderr, "switchboard: stopped cleanly in %s\n", time.Since(start).Round(time.Millisecond))
+		slog.Info("stopped cleanly", "took", time.Since(start).Round(time.Millisecond).String())
 	}
 	return failed
 }

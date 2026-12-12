@@ -1,0 +1,47 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- Written by `switchboard install` (internal/service/templates/launchd.plist.tmpl).
+     Remove it with `switchboard uninstall`, not by hand. docs/production.md, step 2. -->
+<plist version="1.0">
+<dict>
+	<key>Label</key>
+	<string>{{xml .Label}}</string>
+	<key>ProgramArguments</key>
+	<array>
+{{- range .Argv}}
+		<string>{{xml .}}</string>
+{{- end}}
+	</array>
+	<key>WorkingDirectory</key>
+	<string>{{xml .Home}}</string>
+	<key>EnvironmentVariables</key>
+	<dict>
+{{- range .Env}}
+		<key>{{xml .Name}}</key>
+		<string>{{xml .Value}}</string>
+{{- end}}
+	</dict>
+	<!-- Start at login, and again whenever it exits: a crash or a stop. -->
+	<key>RunAtLoad</key>
+	<true/>
+	<key>KeepAlive</key>
+	<true/>
+	<!-- Crash backoff: launchd waits this long between starts. -->
+	<key>ThrottleInterval</key>
+	<integer>{{.Throttle}}</integer>
+	<!-- tmux and the docker CLI outlive the job: never kill its process group. -->
+	<key>AbandonProcessGroup</key>
+	<true/>
+	<!-- serve's graceful stop takes up to 15 s; SIGKILL only after this. -->
+	<key>ExitTimeOut</key>
+	<integer>{{.StopTimeout}}</integer>
+	<key>ProcessType</key>
+	<string>Interactive</string>
+	<!-- The server log is {{comment .LogFile}} (rotated by serve itself);
+	     only what bypasses it (a panic) lands here. -->
+	<key>StandardOutPath</key>
+	<string>{{xml .CrashLog}}</string>
+	<key>StandardErrorPath</key>
+	<string>{{xml .CrashLog}}</string>
+</dict>
+</plist>

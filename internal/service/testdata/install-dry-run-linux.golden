@@ -1,0 +1,16 @@
+switchboard would:
+  1. copy $ROOT/repo/bin/switchboard to $ROOT/home/.local/share/switchboard/versions/1.4.0/bin/switchboard
+  2. copy the sb-node builds $ROOT/repo/share/switchboard/sb-node to $ROOT/home/.local/share/switchboard/versions/1.4.0/share/switchboard/sb-node
+  3. point $ROOT/home/.local/share/switchboard/current at versions/1.4.0
+  4. make the log folder $ROOT/home/.local/state/switchboard/log
+  5. write $ROOT/home/.config/systemd/user/switchboard.service
+  6. load it: systemctl --user daemon-reload && systemctl --user enable --now switchboard.service
+
+A user unit stops when you log out and starts only when you log in. To keep it running
+and start it at boot, turn lingering on (needs sudo; switchboard never runs it):
+
+sudo loginctl enable-linger ana
+
+Check it with: switchboard health   (logs: switchboard logs -f, $ROOT/home/.local/state/switchboard/log/server.log)
+
+(dry run: nothing was changed)

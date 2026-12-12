@@ -98,7 +98,7 @@ type scratch struct {
 func (s *scratch) start() {
 	s.t.Helper()
 	s.cmd = exec.Command(s.sb, "serve", "--addr", s.addr, "--state", s.state, "--tmux-socket", s.sock,
-		"--no-sandbox", "--allow-host-agents", "--agents", filepath.Join(s.state, "..", "agents"),
+		"--no-sandbox", "--allow-host-agents", "--log", "-", "--agents", filepath.Join(s.state, "..", "agents"),
 		"--channels-dir", filepath.Join(s.state, "..", "channels"), "--sb-node-dir", filepath.Join(s.state, "..", "sb-node"))
 	s.log = &syncBuf{}
 	s.cmd.Env, s.cmd.Stdout, s.cmd.Stderr = s.env, s.log, s.log

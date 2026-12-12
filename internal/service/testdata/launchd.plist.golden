@@ -1,0 +1,49 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- Written by `switchboard install` (internal/service/templates/launchd.plist.tmpl).
+     Remove it with `switchboard uninstall`, not by hand. docs/production.md, step 2. -->
+<plist version="1.0">
+<dict>
+	<key>Label</key>
+	<string>org.thenets.switchboard</string>
+	<key>ProgramArguments</key>
+	<array>
+		<string>/Users/ana/.local/share/switchboard/current/bin/switchboard</string>
+		<string>serve</string>
+		<string>--lan</string>
+		<string>--log</string>
+		<string>/tmp/a b/100%&amp;&lt;x&gt;.log</string>
+	</array>
+	<key>WorkingDirectory</key>
+	<string>/Users/ana</string>
+	<key>EnvironmentVariables</key>
+	<dict>
+		<key>PATH</key>
+		<string>/opt/homebrew/bin:/opt/homebrew/sbin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin</string>
+		<key>XDG_CONFIG_HOME</key>
+		<string>/Users/ana/.cfg</string>
+	</dict>
+	<!-- Start at login, and again whenever it exits: a crash or a stop. -->
+	<key>RunAtLoad</key>
+	<true/>
+	<key>KeepAlive</key>
+	<true/>
+	<!-- Crash backoff: launchd waits this long between starts. -->
+	<key>ThrottleInterval</key>
+	<integer>10</integer>
+	<!-- tmux and the docker CLI outlive the job: never kill its process group. -->
+	<key>AbandonProcessGroup</key>
+	<true/>
+	<!-- serve's graceful stop takes up to 15 s; SIGKILL only after this. -->
+	<key>ExitTimeOut</key>
+	<integer>30</integer>
+	<key>ProcessType</key>
+	<string>Interactive</string>
+	<!-- The server log is /Users/ana/Library/Logs/Switchboard/server.log (rotated by serve itself);
+	     only what bypasses it (a panic) lands here. -->
+	<key>StandardOutPath</key>
+	<string>/Users/ana/Library/Logs/Switchboard/crash.log</string>
+	<key>StandardErrorPath</key>
+	<string>/Users/ana/Library/Logs/Switchboard/crash.log</string>
+</dict>
+</plist>

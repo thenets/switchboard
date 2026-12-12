@@ -14,7 +14,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
-	"log"
+	"log/slog"
 	"net"
 	"net/http"
 	"os"
@@ -31,9 +31,11 @@ import (
 	"switchboard/internal/auth"
 	"switchboard/internal/client"
 	"switchboard/internal/host"
+	"switchboard/internal/logx"
 	"switchboard/internal/machines"
 	"switchboard/internal/server"
 	"switchboard/internal/tlsx"
+	"switchboard/internal/version"
 )
 
 const defaultAddr = "127.0.0.1:7317"
@@ -51,6 +53,10 @@ Server:
                                            a test server: no container agents,
                                            and the Docker VM's firewall left alone
                                            SIGTERM/SIGINT stop it gracefully (15 s)
+        [--log FILE]                       its log, rotated at 10 MB x 5 (default
+                                           ~/Library/Logs/Switchboard/server.log on
+                                           macOS, $XDG_STATE_HOME/switchboard/log/
+                                           server.log elsewhere; - for stderr)
   version [--json]                         this binary's version, build, commit
                                            and protocol numbers
   health [--json]                          ask the server how it is (GET /health);
@@ -65,6 +71,21 @@ Clients:
   join PAIRING-LINK [--name NAME]          pair this CLI with a server elsewhere
   devices                                  list paired clients
   revoke DEVICE                            unpair a client; its token stops working
+
+Service (docs/production.md, step 2):
+  install [--lan] [--addr A]... [--binary PATH] [--no-copy] [--log FILE]
+          [--dry-run] [--takeover] [-- SERVE-FLAGS...]
+                                           run serve as a LaunchAgent (macOS) or a
+                                           systemd user unit (Linux), from a copy
+                                           under ~/.local/share/switchboard/current;
+                                           --takeover stops a server started by hand
+  uninstall [--dry-run]                    unload and remove it (state, logs and
+                                           sessions are kept)
+  doctor                                   check what the server needs; print the
+                                           fixes to copy; exit 1 if a must-have is
+                                           missing
+  logs [-f] [-n N] [--log FILE]            the server log (serve --log; default
+                                           ~/Library/Logs/Switchboard/server.log)
 
 Sessions:
   agents                                   list known agents (key files)
@@ -185,6 +206,14 @@ func main() {
 	switch cmd {
 	case "serve":
 		err = serve(args)
+	case "install":
+		err = cmdInstall(args)
+	case "uninstall":
+		err = cmdUninstall(args)
+	case "doctor":
+		err = cmdDoctor(args)
+	case "logs":
+		err = cmdLogs(args)
 	case "agents":
 		err = cmdAgents()
 	case "start":
@@ -277,7 +306,7 @@ func main() {
 
 // ---- server ----
 
-func serve(args []string) error {
+func serve(args []string) (err error) {
 	fs := flag.NewFlagSet("serve", flag.ExitOnError)
 	var addrs []string
 	fs.Func("addr", "listen address, repeatable; private IPs only (default "+defaultAddr+")", func(v string) error {
@@ -294,7 +323,20 @@ func serve(args []string) error {
 	channelsDir := fs.String("channels-dir", "", "where channels' clones go (default ~/projects/.switchboard-channels)")
 	nodeDir := fs.String("sb-node-dir", "", "the sb-node builds for remote machines (default: share/switchboard/sb-node beside the binary)")
 	forceSchema := fs.Bool("force-schema", false, "start even if registry.json, auth.json or machines.json was written by a newer switchboard (newer schema)")
+	logPath := fs.String("log", "", "the server log, rotated (default "+logx.DefaultPath()+"; - for stderr)")
 	_ = fs.Parse(args)
+
+	stopLog, err := startServeLog(serveLogPath(*logPath))
+	if err != nil {
+		return err
+	}
+	defer stopLog()
+	defer func() {
+		if err != nil {
+			slog.Error("serve stopped", "err", err)
+		}
+	}()
+	slog.Info("starting", "version", version.String(), "pid", os.Getpid())
 
 	if len(addrs) == 0 {
 		addrs = []string{defaultAddr}
@@ -354,21 +396,23 @@ func serve(args []string) error {
 	}
 	exe, _ = filepath.EvalSymlinks(exe)
 	var sandbox server.Sandbox
+	sandboxCtx, endSandboxWait := context.WithCancel(context.Background())
+	defer endSandboxWait()
 	if *noSandbox {
 		// The firewall rules name one server port: a second server must not
 		// rewrite them under the real one.
-		fmt.Fprintln(os.Stderr, "switchboard: --no-sandbox: container agents are off")
+		slog.Info("--no-sandbox: container agents are off")
 	} else {
 		sb := host.DefaultSandbox()
 		if _, port, err := net.SplitHostPort(local); err == nil {
 			fmt.Sscan(port, &sb.ServerPort) // the main session's one way in
 		}
-		if err := sb.Prepare(); err != nil {
-			// Not fatal: container sessions retry it and refuse to start without it.
-			fmt.Fprintln(os.Stderr, "switchboard: warning:", err)
-		} else {
-			fmt.Fprintf(os.Stderr, "switchboard: sandbox ready (docker network %s, LAN and Mac firewalled off)\n", sb.Network)
-		}
+		// Not fatal: Docker may still be starting (Colima after a login).
+		// It is retried with a backoff; container sessions refuse to start
+		// until then, and /health's docker check says why.
+		prepareSandbox(sandboxCtx, sb.Prepare, func() {
+			slog.Info("sandbox ready (LAN and Mac firewalled off)", "network", sb.Network)
+		})
 		sandbox = sb
 	}
 	agentCmds := map[string]string{}
@@ -381,7 +425,8 @@ func serve(args []string) error {
 		*nodeDir = defaultNodeDir(exe)
 	}
 	mgr, err := machines.New(machines.Config{StateDir: *state, NodeDir: *nodeDir, Agents: agentCmds,
-		Log: log.New(os.Stderr, "switchboard: ", 0), ForceSchema: *forceSchema})
+		Log:         slog.NewLogLogger(slog.Default().Handler().WithAttrs([]slog.Attr{slog.String("part", "machines")}), slog.LevelInfo),
+		ForceSchema: *forceSchema})
 	if err != nil {
 		return fmt.Errorf("machines: %w", err)
 	}
@@ -440,12 +485,11 @@ func serve(args []string) error {
 			up[i].Store(false)
 			errs <- err
 		}()
-		fmt.Fprintf(os.Stderr, "switchboard: listening on https://%s\n", a)
+		slog.Info("listening", "url", "https://"+a)
 	}
 	srv.AddCheck(func() server.Check { return listenersCheck(addrs, up) })
-	fmt.Fprintf(os.Stderr, "switchboard: state %s, agents: %s\n", *state, strings.Join(agent.Names(defs), ", "))
-	fmt.Fprintln(os.Stderr, "switchboard: sessions keep running when the server stops")
-	fmt.Fprintf(os.Stderr, "switchboard: TLS key pin %s; %d paired client(s); pair another with: switchboard pair\n", tlsx.Short(pin), len(store.Devices()))
+	slog.Info("ready; sessions keep running when the server stops", "state", *state, "agents", strings.Join(agent.Names(defs), ","))
+	slog.Info("pair another client with: switchboard pair", "tls_pin", tlsx.Short(pin), "paired", len(store.Devices()))
 	var failed error
 	select {
 	case <-ctx.Done():

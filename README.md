@@ -15,6 +15,7 @@ Needs Go, tmux and Docker (Colima here).
 ```sh
 make build agent-images
 bin/switchboard serve &                          # 127.0.0.1:7317, state in ~/.local/state/switchboard
+                                                 # log: ~/Library/Logs/Switchboard/server.log (bin/switchboard logs -f)
 
 bin/switchboard start opencode --dir ~/projects/foo --name foo
 bin/switchboard send foo "what does this repo do?"
@@ -128,6 +129,21 @@ launch environment sends a recording through the same path as the mic.
 bin/switchboard serve --lan        # loopback + this Mac's LAN/Tailscale IPs
 make ios-install IOS_TEAM_ID=<team> IOS_DEVICE=<iPhone name or id>
 ```
+
+## Running it for real
+
+Started by hand, nothing restarts the server after a crash or a reboot.
+Run it as a service instead (a LaunchAgent; a systemd user unit on Linux),
+which also leaves the sessions running whenever it stops:
+
+```sh
+bin/switchboard doctor                  # what's missing, with the commands to fix it
+bin/switchboard install --lan --dry-run # what install would do
+bin/switchboard install --lan           # --takeover if a server started by hand holds the port
+bin/switchboard logs -f
+```
+
+Details: [docs/production.md](docs/production.md) "Step 2: service, install, logs".
 
 ## Authentication and encryption
 

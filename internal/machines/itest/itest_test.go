@@ -41,7 +41,7 @@ func startServer(t *testing.T, ver string) *srv {
 	t.Helper()
 	s := &srv{t: t, ver: ver, log: &bytes.Buffer{}}
 	s.cmd = exec.Command(bin(ver), "serve", "--addr", addr, "--state", state, "--tmux-socket", "sb-itest",
-		"--no-sandbox", "--agents", "/itest/agents")
+		"--no-sandbox", "--log", "-", "--agents", "/itest/agents")
 	s.cmd.Env = append(os.Environ(), "XDG_CONFIG_HOME="+cfgHome)
 	s.cmd.Stdout, s.cmd.Stderr = s.log, s.log
 	if err := s.cmd.Start(); err != nil {
