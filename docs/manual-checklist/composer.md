@@ -1,0 +1,71 @@
+# Manual checklist: composer and voice mode
+
+What to tap on the iPhone and what you should see. Specs:
+`docs/design/composer.md` (its "Decisions for the rebuild" section covers
+what the video didn't show).
+
+## The bar
+
+- [ ] **Everything, idle.** The bar is Liquid Glass (dark, lit rim along the
+      top and bottom, no shadow): + · "Message Switchboard" · mic · white
+      voice button. The page is black from just above the bar down.
+- [ ] **Tap the field.** The keyboard comes up and the bar rides on it with
+      8 pt side margins and 8 pt above the keyboard; the caret is warm grey,
+      not orange.
+- [ ] **Type one letter.** The bar grows into a 98 pt panel (text on its own
+      line, + · mic · ↑ below) in ≈0.2 s with no bounce; ↑ replaces the voice
+      button. Delete it: the panel collapses back, the voice button returns.
+- [ ] **A channel.** Open a channel from the sidebar: its composer also has
+      the white voice button.
+
+## Dictation
+
+- [ ] **Tap the mic.** The keyboard drops, the dictation panel rises; for a
+      moment ↑ is dark grey and there is no hint, then (≈0.3 s) the "Say
+      “okay send” to send" pill fades in and ↑ turns white.
+- [ ] **Speak.** Words appear in a dim grey; the waveform scrolls left
+      steadily (about two seconds to cross), quiet moments are dots, loud
+      ones white pills that grow in, and the left end tapers.
+- [ ] **Tap ■.** × turns into ✳, ↑ greys, the waveform fades, then the
+      panel shrinks to the typed-text layout and the words turn white.
+- [ ] **Tap × on the hint.** The hint fades out.
+- [ ] **Tap × (left disc).** Dictation is cancelled and the field restored.
+
+## Voice conversation (Everything)
+
+- [ ] **Tap the voice button.** It greys for a quarter second. Then the
+      × disc buds off the bar's right end and the mic disc a beat later;
+      the field shrinks, the + and placeholder don't move.
+- [ ] **The orb.** A small dim disc rises from behind the bar, pops to full
+      size in two jumps, and a white line draws in left to right;
+      "Connecting…" (grey, letter-spaced) fades in under it and out when
+      connected. The drawing jitters at a slow, hand-drawn rate, never a
+      smooth 60 fps wobble.
+- [ ] **Talk.** 15 white pills across the dim orb, the middle ones jumping
+      with your voice.
+- [ ] **Stop talking.** The line goes flat and the orb starts turning orange
+      slowly (≈1.5 s) before the reply is heard.
+- [ ] **The reply.** The orb is bright orange and a little larger, with a
+      tall looping wave inside it that follows the voice; flat outside.
+      After it, the orb fades back to dim over ≈1.7 s.
+- [ ] **Mute.** Tap the mic disc: it swells, and the glyph swaps to a
+      slashed mic. Tap again to unmute.
+- [ ] **End.** Tap ×: the disc swells and lightens, the orb flies up and
+      vanishes, the discs merge back into the bar, the voice button fades
+      in, and "Conversation ended · Ns" slides up 19 pt into place above
+      the bar.
+- [ ] **Ended row.** Grey wave glyph, bold "Conversation ended", grey
+      seconds; 👍 / 👎 fill white when chosen; × slides it down and away.
+
+## Add to chat
+
+- [ ] **Tap +.** A floating sheet at the medium detent: grabber, glass ×
+      disc, "Add to chat" in white, "Photos" in grey. The strip shows a
+      spinner and "Loading…" briefly, then photos that run off the right
+      edge and scroll sideways.
+- [ ] Camera / Add files card, then Plugins / Skills / New session with grey
+      chevrons; grey icons, hairline dividers that start under the labels.
+- [ ] **Drag up**: the sheet goes to full height; **down**: back to medium.
+      **×**: it closes.
+- [ ] **Plugins / Skills / New session** push sample lists in the same
+      style.
