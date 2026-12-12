@@ -113,6 +113,50 @@ never noise.
 - [ ] **Locked screen.** Lock the phone during a reply and talk over it:
       it stops and your turn is sent.
 
+## Failure situations
+
+Spec: `docs/voice-call.md`, "Failure situations". In each, the
+conversation should carry on by itself, with nothing to tap. If one goes
+wrong, note the time and run `switchboard diag` for the timeline.
+
+- [ ] **A phone call mid-reply.** Ask something with a long answer and
+      have someone call you while it is read. The reply stops at once and
+      the orb shows muted. Decline the call (once), and once answer it
+      and hang up: the reply is read again from the start, then the "your
+      turn" tone, and it hears you.
+- [ ] **A phone call mid-listen.** Same, while it waits for you to talk:
+      after the call, the tone, and it hears you.
+- [ ] **Siri.** Mid-listen, then mid-reply, hold the side button for Siri
+      and dismiss it: as for a phone call.
+- [ ] **AirPods mid-listen.** While it listens, put AirPods in; talk:
+      it hears you through them. Take them out; talk: it hears you through
+      the phone. Do it again while you are mid-sentence: your sentence is
+      sent whole.
+- [ ] **AirPods mid-reply.** Put them in or take them out during a reply:
+      the reply carries on (moving to the new output) and ends normally.
+- [ ] **A long silence.** Say nothing for over a minute (two or three):
+      the orb keeps listening, no tones, no red text; then speak: it hears
+      you at once.
+- [ ] **Hearing problems are shown.** Turn on Airplane Mode with a
+      language that has no on-device recognition (or turn off Siri &
+      Dictation): within a few seconds "Can't hear you: …" in red above
+      the bar and one low tone; turn it back: the text goes away and it
+      hears you.
+- [ ] **Double tap.** Double-tap the white voice button quickly: one
+      conversation starts (one orb, replies read once, not twice).
+- [ ] **Start, end, start.** Start a conversation and end it with × as
+      soon as the bar appears; start again at once: it connects and hears
+      you.
+- [ ] **Dictation, then conversation, then dictation.** Dictate a message
+      with the mic and send it; start a conversation and talk; end it;
+      dictate again: each works.
+- [ ] **Dictation during a conversation.** With a conversation on, open a
+      session page: its composer has no white voice button, and tapping its
+      mic shows "You're in a voice conversation: just say it there."; back
+      on the main chat, the conversation still hears you.
+- [ ] **Offline.** Turn on Airplane Mode mid-conversation: "Reconnecting
+      to the server…" shows above the bar; turn it off: it goes away.
+
 ## Add to chat
 
 - [ ] **Tap +.** A floating sheet at the medium detent: grabber, glass ×

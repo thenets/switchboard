@@ -217,6 +217,88 @@ probe's slot in the gate, `MicEar.recognizer` (shared with the probe).
 `CallController.bargeIn()`: the cut and the turn. `VoiceMode` only
 creates and stops the watcher.
 
+## Failure situations
+
+Luiz: "my microphone stopped working but it was expecting me to talk, or
+I press the button it does not start the recording, or when it is
+answering, it stops answering midway through." Each case below is a
+test in `ios/Tests/CallFailureTests.swift` (fakes for the microphone,
+speaker and server; MicEar's decision and the engine's retries as pure
+functions), and a step to try on the phone in
+`docs/manual-checklist/composer.md`, "Failure situations".
+
+**The microphone or the recognizer fails.** A listen now ends one of
+four ways: words, a quiet room (`silence`), stopped (`cancelled`), or
+`failed` with a reason. MicEar reports a failure when the recognizer
+isn't available, when it ends with an error that isn't just "nothing
+said" (1110 no speech, 216/301 cancelled, 203 retry are quiet), or when
+the microphone has delivered no buffer at all for 2 s (the engine or its
+tap is dead: it also reactivates the session and restarts the engine).
+Decision: **a failed listen is retried after a second, never in a tight
+loop; two in a row show "Can't hear you: …" in red above the bar, with
+one problem tone; the message goes away once a listen works again.** One
+failure alone is shown nowhere (a blip). A recognizer that stops at its
+time limit mid-sentence keeps the words so far: they are the turn.
+
+**AirPods in or out, a configuration change.** The engine restart now
+tells the call (`audioRestarted`): a listen that has heard nothing yet is
+replaced by a fresh recognition request (the old one was opened on the
+old input format and may never hear again), with no new tone; a listen
+with words in it ends on its own pause, so nothing he said is lost; a
+reply plays on. When the input has no format yet (mid-switch) or the
+engine won't start, the restart is tried again after 0.25, 0.5, 1, 2, 2,
+2 s, then given up.
+
+**A phone call, Siri, another app.** Decision: **an interruption pauses
+the call, separately from his own mute.** It begins: a reply being read
+is cut and put back at the front of the queue, to be **read again from
+the start** when the interruption ends (a reply resumed mid-word after a
+phone call would make no sense); a listen is closed; nothing is read or
+heard while it lasts (the orb shows muted), and replies that arrive wait.
+It ends: the session is reactivated, the engine restarted, and the call
+goes on (a "your turn" tone if it was listening). iOS doesn't always send
+the end (a call answered and hung up, Siri dismissed with the app
+behind), so the app coming back to the front counts as the end. The end
+of an interruption never unmutes him if he had muted himself, and an end
+with no begin changes nothing.
+
+**A reply never reported as finished.** The engine reports a reply's
+end when its last buffer has played. If the engine stalls for good, that
+never came and the call sat on "speaking": now the call goes on once the
+reply should have finished, plus 5 s.
+
+**A reply whose task end never comes.** `speak` finishes its task on the
+server, so a reply now closes its task in the call too. Before, if the
+event stream dropped after the reply (the resync brings the reply, not
+`task.done`), the task stayed open and the call waited with the
+microphone closed for good.
+
+**Starting.** Decision: **a tap while a conversation is starting does
+nothing; a stop while it is starting cancels it; a start right after one
+ended starts a fresh one.** Before, a second start during the permission
+prompts or the audio start built a second call with a second engine on
+the same microphone (the first one orphaned, never stopped), and a call
+that had ended but wasn't cleared yet made the button do nothing. The
+call's own problems ("Reconnecting to the server…", "Can't hear you")
+are now shown above the bar, not only the start's.
+
+**Dictation during a conversation.** Decision: **while a conversation
+is on, dictation is refused** ("You're in a voice conversation: just say
+it there.") and the other screens' composers don't show the voice button
+(the voice row is the way back). Dictation sets its own audio mode and,
+when done, switches the audio session off: under a running conversation,
+that left its microphone dead while it showed listening. Dictation before
+and after a conversation works as always.
+
+**Ruled out (by reading the code, and tests that pass as they are).** A
+listen that never returns: MicEar polls every 100 ms and always ends at
+its 45 s window. A new reply cutting the one playing: it is queued. The
+stale-reply rule dropping the reply to his newest turn: it isn't, even
+when that reply arrives before his turn has been sent. The 4 s render
+watchdog: it fires only when nothing at all was rendered, and then the
+synthesizer reads the reply itself. A tap on the field while a reply is
+read still cuts it, on purpose.
+
 ## Approving starts by voice
 
 A worker start the main session asks for waits for Luiz (the setting
@@ -283,8 +365,9 @@ What the app does:
   input between turns fails in the background, so it isn't done.
 - The tones are synthesized and played by a player node on the same engine
   (system sounds follow the ringer switch).
-- AirPods in or out (`AVAudioEngineConfigurationChange`) reinstall the tap;
-  an interruption (a phone call, Siri) mutes the call until it ends.
+- AirPods in or out (`AVAudioEngineConfigurationChange`) reinstall the tap
+  and give the listen a fresh request; an interruption (a phone call, Siri)
+  pauses the call until it ends (see Failure situations).
 - Background audio (`UIBackgroundModes: audio`) keeps the call going with
   the screen locked; the screen doesn't dim while the call screen is shown.
 - On the iPhone, recognition is on-device whenever the language supports
@@ -302,6 +385,7 @@ What the app does:
 - `BargeIn.swift`: talking over a reply (see Barge-in).
 - `ios/Tests/CallTests.swift`: the controller with fakes (`make ios-test`),
   goodbye included (`GoodbyeCallTests`).
+- `ios/Tests/CallFailureTests.swift`: failure situations (see above).
 - `ios/Tests/BargeInTests.swift`: the detector, the word rule and the
   barge-in turn, with made-up levels, a fake probe's words and a fake
   clock.

@@ -26,11 +26,85 @@ final class VoiceMode {
 
     var active: Bool { call != nil && call?.phase != .ended }
 
+    /// What a conversation is made of. `audio` is nil in tests.
+    struct Parts {
+        var ear: Ear
+        var mouth: Mouth
+        var line: Line
+        var audio: CallAudio?
+        var files = 0
+    }
+
+    /// Asks for the permissions and starts the audio: the parts, or why not.
+    /// Tests replace it (no microphone, no prompts).
+    var assemble: @MainActor (_ api: API, _ mainID: String, _ language: String) async -> Result<Parts, StartProblem>
+        = VoiceMode.realParts
+
+    struct StartProblem: Error { let message: String }
+
+    /// A start is in flight (permission prompts, the audio starting): a
+    /// second tap does nothing.
+    private var starting = false
+    /// Stopped while it was starting: it doesn't come up.
+    private var startCancelled = false
+    /// A conversation is on somewhere in the app (dictation stays off then:
+    /// it would take the audio session from under it).
+    static private(set) var onAir = false
+
     func start(api: API, mainID: String, language: String) async {
-        if let call { Diag.log("voice.start_ignored", ["reason": "already_running", "phase": "\(call.phase)"]) }
-        guard call == nil else { return }
+        if let call, call.phase != .ended {
+            Diag.log("voice.start_ignored", ["reason": "already_running", "phase": "\(call.phase)"])
+            return
+        }
+        guard !starting else {
+            Diag.log("voice.start_ignored", ["reason": "starting"])
+            return
+        }
+        // One that has ended but isn't cleared yet: clear it, start afresh.
+        if call != nil { stop() }
+        starting = true
+        startCancelled = false
+        defer { starting = false }
         problem = nil
         Diag.shared.beginConversation(["language": language, "barge_in": BargeIn.isOn()])
+        let parts: Parts
+        switch await assemble(api, mainID, language) {
+        case let .failure(p):
+            problem = p.message
+            Diag.shared.endConversation("start_failed", ["problem": p.message])
+            return
+        case let .success(p):
+            parts = p
+        }
+        guard !startCancelled else {
+            parts.audio?.stop()
+            return
+        }
+        let audio = parts.audio
+        let call = CallController(ear: parts.ear, mouth: parts.mouth, line: parts.line)
+        audio?.onInterruption = { began in call.interruption(began: began) }
+        audio?.onRestart = { call.audioRestarted() }
+        // However it ends (a spoken goodbye, "end call", the idle limit),
+        // stop as the × does, on whatever screen is showing.
+        call.onEnd = { [weak self, weak call] in
+            Task { @MainActor in
+                if let self, let call, self.call === call { self.stop() }
+            }
+        }
+        self.audio = audio
+        self.call = call
+        if let audio { bargeIn = BargeIn.watch(call, audio: audio, language: language) }
+        measuresInput = audio.map { $0.usesMicrophone || parts.files > 0 } ?? false
+        startedAt = Date()
+        Self.onAir = true
+        UIApplication.shared.isIdleTimerDisabled = true
+        call.start()
+        Diag.log("voice.started", ["mic": audio?.usesMicrophone, "echo_cancelled": audio?.echoCancelled, "barge_in_watch": bargeIn != nil])
+        print("switchboard: voice mode started (microphone: \(audio?.usesMicrophone ?? false), files: \(parts.files))")
+    }
+
+    /// The phone's parts: permissions, the call's audio, its ear and mouth.
+    static func realParts(api: API, mainID: String, language: String) async -> Result<Parts, StartProblem> {
         let env = ProcessInfo.processInfo.environment
         // Relative paths are in the app's own folder (copied there with
         // `devicectl device copy to --domain-type appDataContainer`).
@@ -44,43 +118,24 @@ final class VoiceMode {
             if audio.usesMicrophone {
                 let voice = Voice()
                 guard await voice.authorize() else {
-                    problem = voice.problem
-                    Diag.shared.endConversation("start_failed", ["problem": problem])
-                    return
+                    return .failure(StartProblem(message: voice.problem ?? "No microphone."))
                 }
             } else if script == nil, await !Voice.speechAuthorized() {
-                problem = "Speech recognition is off for Switchboard (Settings → Privacy → Speech Recognition)."
-                Diag.shared.endConversation("start_failed", ["problem": problem])
-                return
+                return .failure(StartProblem(message: "Speech recognition is off for Switchboard (Settings → Privacy → Speech Recognition)."))
             }
             try audio.start()
         } catch {
-            problem = "Couldn't start the audio: \(error.localizedDescription)"
-            Diag.shared.endConversation("start_failed", Diag.error(error, ["problem": problem]))
-            return
+            return .failure(StartProblem(message: "Couldn't start the audio: \(error.localizedDescription)"))
         }
         let mouth = SpeechMouth(audio: audio)
         mouth.warmUp()
         let ear: Ear = script.map { ScriptEar($0) } ?? MicEar(audio: audio, language: language)
-        let call = CallController(ear: ear, mouth: mouth, line: ServerLine(api: api, mainID: mainID))
-        audio.onInterruption = { began in call.muted = began }
-        // However it ends (a spoken goodbye, "end call", the idle limit),
-        // stop as the × does, on whatever screen is showing.
-        call.onEnd = { [weak self, weak call] in
-            Task { @MainActor in
-                if let self, let call, self.call === call { self.stop() }
-            }
-        }
-        self.audio = audio
-        self.call = call
-        bargeIn = BargeIn.watch(call, audio: audio, language: language)
-        measuresInput = audio.usesMicrophone || !files.isEmpty
-        startedAt = Date()
-        UIApplication.shared.isIdleTimerDisabled = true
-        call.start()
-        Diag.log("voice.started", ["mic": audio.usesMicrophone, "echo_cancelled": audio.echoCancelled, "barge_in_watch": bargeIn != nil])
-        print("switchboard: voice mode started (microphone: \(audio.usesMicrophone), files: \(files.count))")
+        return .success(Parts(ear: ear, mouth: mouth, line: ServerLine(api: api, mainID: mainID),
+                              audio: audio, files: files.count))
     }
+
+    /// What the screen should say is wrong, if anything.
+    var shownProblem: String? { problem ?? call?.problem }
 
     /// How loud the turn is, for the orb: the microphone while he talks,
     /// the playback while the reply is read. nil: nothing to measure.
@@ -97,6 +152,8 @@ final class VoiceMode {
     @discardableResult
     func stop() -> TimeInterval? {
         let lasted = startedAt.map { Date().timeIntervalSince($0) }
+        if starting { startCancelled = true }
+        if call != nil { Self.onAir = false }
         Diag.shared.endConversation("stop", ["lasted_s": lasted, "phase": call.map { "\($0.phase)" }])
         bargeIn?.stop()
         bargeIn = nil

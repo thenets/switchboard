@@ -75,7 +75,7 @@ struct SessionView: View {
                     }
                 }
             }
-            if let error = error ?? voice.problem ?? voiceMode.problem {
+            if let error = error ?? voice.problem ?? voiceMode.shownProblem {
                 Text(error).font(.footnote).foregroundStyle(.red).padding(.horizontal)
             }
             composer

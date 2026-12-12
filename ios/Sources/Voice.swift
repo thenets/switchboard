@@ -32,6 +32,8 @@ final class Voice {
     private var task: SFSpeechRecognitionTask?
     private var finished: CheckedContinuation<String, Never>?
 
+    static let busyInConversation = "You're in a voice conversation: just say it there."
+
     /// How long a silence after speech counts as "done talking".
     static let pauseToSend: TimeInterval = 1.5
     /// Nothing heard at all for this long: stop listening.
@@ -78,6 +80,14 @@ final class Voice {
         guard state == .idle else { Diag.log("dict.ignored", ["reason": "not_idle", "state": "\(state)"]); return }
         problem = nil
         transcript = ""
+        // A voice conversation owns the microphone and the audio session:
+        // dictation would reconfigure it and, when done, switch it off under
+        // the call (its microphone dead while it shows listening).
+        guard !VoiceMode.onAir else {
+            Diag.log("dict.ignored", ["reason": "conversation_on"])
+            problem = Self.busyInConversation
+            return
+        }
         stopSpeaking()
         guard await authorize(), let rec = recognizer(), rec.isAvailable else {
             if problem == nil { problem = "Speech recognition is not available right now." }

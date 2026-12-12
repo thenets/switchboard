@@ -15,6 +15,9 @@ enum Heard: Equatable, Sendable {
     case silence
     /// `stop()` was called (an event wants the turn).
     case cancelled
+    /// The microphone or the recognizer couldn't listen (the reason, for
+    /// the screen): the call waits a moment and tries again.
+    case failed(String)
 }
 
 @MainActor protocol Ear: AnyObject {
@@ -94,6 +97,8 @@ final class CallController {
 
     /// Nothing heard, said or in flight for this long: hang up.
     var idleLimit: TimeInterval = 300
+    /// After a listen that failed, wait this long before the next.
+    var retryDelay: Duration = .seconds(1)
 
     private let ear: Ear
     private let mouth: Mouth
@@ -101,6 +106,12 @@ final class CallController {
     private let now: () -> Date
 
     private var toSay: [String] = []
+    /// The reply being read right now (read again after an interruption).
+    private var speakingNow: String?
+    /// Listens in a row that failed (the microphone or the recognizer).
+    private var failures = 0
+    /// The problem shown is a hearing one (cleared once it hears again).
+    private var hearingProblem = false
     /// Tasks whose reply is not to be read: read already, or stale (a
     /// barge-in cut the conversation after them).
     private var spokenTasks: Set<String> = []
@@ -186,6 +197,40 @@ final class CallController {
         mouth.stop() // the loop is in its say(): it returns now
     }
 
+    /// A phone call, Siri or another app has the audio: the call pauses
+    /// (shown as muted). His own mute is separate: the end of a phone call
+    /// never unmutes him.
+    private(set) var interrupted = false
+
+    /// A phone call, Siri or another app took the audio (`began`), or gave
+    /// it back. A reply being read is cut and read again from the start
+    /// afterwards; a listen is closed and opens again with a tone. An end
+    /// with no begin (the app coming back to the front) changes nothing.
+    func interruption(began: Bool) {
+        guard began != interrupted else { return }
+        interrupted = began
+        Diag.log("call.interruption", ["began": began, "phase": "\(phase)"])
+        if began {
+            if phase == .speaking, let current = speakingNow {
+                toSay.insert(current, at: 0)
+                mouth.stop()
+            }
+            ear.stop()
+        } else {
+            wake()
+        }
+    }
+
+    /// The audio engine restarted (AirPods in or out, a configuration
+    /// change): the input may have a new format, and a request opened on the
+    /// old one may never hear anything again. A listen that has heard nothing
+    /// yet starts over on a fresh request (same turn, no tone); one with
+    /// words in it ends on its own pause. A reply plays on.
+    func audioRestarted() {
+        Diag.log("call.audio_restarted", ["phase": "\(phase)", "heard": !partial.isEmpty])
+        if phase == .listening, partial.isEmpty, !bargedIn { ear.stop() }
+    }
+
     // MARK: events
 
     func handle(_ e: LineEvent) {
@@ -194,6 +239,9 @@ final class CallController {
             Diag.log("call.reply", ["task": task, "skipped": spokenTasks.contains(task) || text.isEmpty, "queued": toSay.count, "phase": "\(phase)"], text: text)
             guard !spokenTasks.contains(task), !text.isEmpty else { return }
             spokenTasks.insert(task)
+            // A reply finishes its task on the server (`speak`), so the call
+            // doesn't wait for a `task.done` a dropped stream may never bring.
+            openTasks.remove(task)
             toSay.append(text)
             lastActivity = now()
         case let .taskOpened(task):
@@ -213,6 +261,7 @@ final class CallController {
         case let .connected(up):
             online = up
             problem = up ? nil : "Reconnecting to the server…"
+            hearingProblem = false
         case let .goodbye(task):
             // Its line came first (`speak`), so it is queued already.
             closing = true
@@ -234,6 +283,11 @@ final class CallController {
 
     private func loop() async {
         while phase != .ended {
+            if interrupted {
+                phase = .muted
+                await sleepUntilWoken()
+                continue
+            }
             if bargedIn {
                 await listenOnce()
                 continue
@@ -244,7 +298,9 @@ final class CallController {
                 lastReply = text
                 print("switchboard: call: saying \"\(text)\"")
                 Diag.log("call.say", ["left": toSay.count], text: text)
+                speakingNow = text
                 await mouth.say(text)
+                speakingNow = nil
                 continue
             }
             if closing {
@@ -285,6 +341,11 @@ final class CallController {
         partial = ""
         bargedIn = false
         guard phase != .ended else { return }
+        if case let .failed(why) = heard {
+            await failed(why)
+            return
+        }
+        if heard != .cancelled { heardAgain() }
         switch heard {
         case let .said(text):
             lastActivity = now()
@@ -301,8 +362,31 @@ final class CallController {
                 await mouth.say("Ending the call.")
                 end()
             }
-        case .cancelled:
+        case .cancelled, .failed:
             break
+        }
+    }
+
+    /// The microphone or the recognizer couldn't listen. Once could be a
+    /// blip; twice in a row is shown on the screen, with one problem tone,
+    /// so he knows it isn't hearing him. Each retry waits `retryDelay`, so a
+    /// broken recognizer is never asked again in a tight loop.
+    private func failed(_ why: String) async {
+        failures += 1
+        if failures == 2 {
+            problem = "Can't hear you: \(why)"
+            hearingProblem = true
+            await mouth.cue(.problem)
+        }
+        try? await Task.sleep(for: retryDelay)
+    }
+
+    /// A listen worked (words, or a quiet room): any hearing problem is over.
+    private func heardAgain() {
+        failures = 0
+        if hearingProblem {
+            hearingProblem = false
+            problem = nil
         }
     }
 

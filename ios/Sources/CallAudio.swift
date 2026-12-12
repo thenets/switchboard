@@ -1,5 +1,6 @@
 import AVFoundation
 import Speech
+import UIKit
 
 // The phone's side of a call: one audio session and one engine for the whole
 // call (restarting input between turns fails once the app is in the
@@ -127,10 +128,19 @@ final class Gate: @unchecked Sendable {
         if handOver { prerollNext = keepsPreroll }
     }
 
+    /// Buffers the microphone has delivered so far (a listen with none for
+    /// a while: the engine or its tap is dead).
+    var received: Int {
+        lock.lock(); defer { lock.unlock() }
+        return count
+    }
+    private var count = 0
+
     func append(_ buffer: AVAudioPCMBuffer) {
         level.measure(buffer)
         Diag.shared.micBuffer(level.latest)
         lock.lock()
+        count &+= 1
         let r = request
         let p = r == nil ? probe : nil
         if r == nil, keepsPreroll, let copy = Self.copy(buffer) {
@@ -189,11 +199,21 @@ final class CallAudio {
     /// Which speech is current: a cut one's late buffers are dropped.
     private var speechGen = 0
     private var speechHeard = false
+    /// When the reply's first buffer was scheduled, and how much it holds.
+    private var speechStarted: Date?
+    private var speechSeconds: TimeInterval = 0
     private let toneFormat = AVAudioFormat(standardFormatWithSampleRate: 44_100, channels: 1)!
     /// Recorded questions instead of the microphone (SB_CALL_FILES).
     private(set) var files: [URL]
     private var observers: [NSObjectProtocol] = []
     var onInterruption: ((Bool) -> Void)?
+    /// The engine restarted (a route or configuration change): the call
+    /// opens a fresh recognition request (CallController.audioRestarted).
+    var onRestart: (() -> Void)?
+    /// An interruption began and hasn't ended yet.
+    private var interrupted = false
+    /// Restarts in a row that didn't bring the microphone back.
+    private var restartTries = 0
     private(set) var running = false
 
     /// False: neither the microphone nor recorded files (SB_CALL_SAY).
@@ -285,8 +305,21 @@ final class CallAudio {
         observers.append(nc.addObserver(forName: AVAudioSession.interruptionNotification, object: nil, queue: .main) { [weak self] note in
             let began = (note.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt) == AVAudioSession.InterruptionType.began.rawValue
             MainActor.assumeIsolated {
-                if !began { self?.restartEngine() }
+                self?.interrupted = began
+                if !began { self?.recover() }
                 self?.onInterruption?(began)
+            }
+        })
+        // iOS doesn't always send the end of an interruption (a phone call
+        // answered and hung up, Siri dismissed while the app was behind):
+        // back in the front, the call takes the audio again.
+        observers.append(nc.addObserver(forName: UIApplication.didBecomeActiveNotification, object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self, self.interrupted else { return }
+                Diag.log("audio.interruption.assumed_ended")
+                self.interrupted = false
+                self.recover()
+                self.onInterruption?(false)
             }
         })
         observers.append(nc.addObserver(forName: AVAudioSession.mediaServicesWereResetNotification, object: nil, queue: .main) { [weak self] _ in
@@ -298,12 +331,26 @@ final class CallAudio {
         })
     }
 
+    /// The audio again after an interruption or a dead microphone: the
+    /// session back on, the engine and its tap restarted.
+    func recover() {
+        guard running else { return }
+        do { try AVAudioSession.sharedInstance().setActive(true) } catch { Diag.log("audio.reactivate_failed", Diag.error(error)) }
+        restartEngine()
+    }
+
     private func restartEngine() {
         guard running else { return }
+        var tapped = !usesMicrophone
         if usesMicrophone {
             engine.inputNode.removeTap(onBus: 0)
             let format = engine.inputNode.outputFormat(forBus: 0)
-            if format.sampleRate > 0 { Self.tap(engine.inputNode, format: format, into: gate) }
+            // Mid-switch (AirPods coming or going) the input can report no
+            // format for a moment: then the tap goes back on a moment later.
+            if format.sampleRate > 0, format.channelCount > 0 {
+                Self.tap(engine.inputNode, format: format, into: gate)
+                tapped = true
+            }
         }
         engine.mainMixerNode.removeTap(onBus: 0)
         Self.meter(engine.mainMixerNode, into: outLevel)
@@ -318,6 +365,25 @@ final class CallAudio {
             player.play()
             if speechDone != nil { speechPlayer.play() }
         }
+        if let wait = Self.retryAfter(tapped: tapped, running: engine.isRunning, tries: restartTries) {
+            restartTries += 1
+            Diag.log("audio.engine.retry", ["tries": restartTries])
+            Task { [weak self] in
+                try? await Task.sleep(for: wait)
+                self?.restartEngine()
+            }
+        } else {
+            restartTries = 0
+        }
+        onRestart?()
+    }
+
+    /// After a restart that didn't bring the microphone back (no input
+    /// format yet, or the engine wouldn't start): how long until the next
+    /// try; nil when it worked, or after 6 tries (≈ 8 s).
+    nonisolated static func retryAfter(tapped: Bool, running: Bool, tries: Int) -> Duration? {
+        guard !(tapped && running), tries < 6 else { return nil }
+        return .milliseconds(250 << min(tries, 3))
     }
 
     /// The next recorded question, fed to the gate at real-time pace and
@@ -381,6 +447,8 @@ final class CallAudio {
         speechGen += 1
         let gen = speechGen
         speechHeard = false
+        speechStarted = nil
+        speechSeconds = 0
         return await withCheckedContinuation { (c: CheckedContinuation<Bool, Never>) in
             speechDone = { c.resume(returning: $0) }
             let chunks = AsyncStream<SpeechChunk> { cont in Self.render(u, with: synth, into: cont) }
@@ -420,9 +488,24 @@ final class CallAudio {
         guard current() else { return }
         guard let last = held else { return finishSpeech(false, gen: gen) }
         schedule(last, last: true, gen: gen)
+        // Its end is reported when the last buffer has played. If the engine
+        // stalls for good (a restart that failed), that never comes and the
+        // call would sit on "speaking": go on once it should long be over.
+        let left = speechSeconds - Date().timeIntervalSince(speechStarted ?? Date())
+        Task { [weak self] in
+            try? await Task.sleep(for: .seconds(max(0, left) + Self.playbackSlack))
+            guard let self, self.speechGen == gen, self.speechDone != nil else { return }
+            Diag.log("tts.playback_timeout", ["seconds": self.speechSeconds])
+            self.finishSpeech(true, gen: gen)
+        }
     }
 
+    /// How late a reply's end may come before the call goes on without it.
+    static let playbackSlack: TimeInterval = 5
+
     private func schedule(_ buffer: AVAudioPCMBuffer, last: Bool, gen: Int) {
+        if speechStarted == nil { speechStarted = Date() }
+        speechSeconds += Double(buffer.frameLength) / buffer.format.sampleRate
         if speechFormat != buffer.format {
             engine.disconnectNodeOutput(speechPlayer)
             engine.connect(speechPlayer, to: engine.mainMixerNode, format: buffer.format)
@@ -543,7 +626,7 @@ final class MicEar: Ear {
         guard let (rec, req) = Self.recognizer(language) else {
             Diag.log("asr.unavailable", ["language": language])
             try? await Task.sleep(for: .seconds(1))
-            return .silence
+            return .failed("speech recognition isn't available right now.")
         }
         onDevice = req.requiresOnDeviceRecognition
         Diag.shared.asrStart(["on_device": onDevice, "language": language, "pause": pause, "window": window])
@@ -560,6 +643,7 @@ final class MicEar: Ear {
         }
 
         let started = Date()
+        let firstBuffer = audio.gate.received
         var transcript = ""
         var lastChange = Date()
         while true {
@@ -575,13 +659,62 @@ final class MicEar: Ear {
                 Diag.shared.asrPartial()
                 onPartial(text)
             }
-            let quiet = Date().timeIntervalSince(lastChange)
-            if !transcript.isEmpty && (quiet >= pause || done) { return .said(transcript) }
-            let elapsed = Date().timeIntervalSince(started)
-            // A recognizer that gives up at once is not let to spin: 1 s at least.
-            if transcript.isEmpty && (done && elapsed >= 1 || elapsed >= window) { return .silence }
+            let failure = box.failure
+            // Recorded files start after a moment of their own: only the
+            // microphone is expected to deliver at once.
+            let buffers = audio.usesMicrophone ? audio.gate.received &- firstBuffer : 1
+            let poll = Poll(transcript: transcript, quiet: Date().timeIntervalSince(lastChange),
+                            elapsed: Date().timeIntervalSince(started), done: done,
+                            error: failure?.code, errorText: failure?.text ?? "", buffers: buffers)
+            if let heard = Self.verdict(poll, pause: pause, window: window) {
+                if buffers == 0 {
+                    // The engine or its tap is dead (a route change it didn't
+                    // survive, the session switched off under it): restart.
+                    Diag.log("asr.no_buffers", ["elapsed": poll.elapsed])
+                    audio.recover()
+                }
+                return heard
+            }
         }
     }
+
+    /// One look at a listen in progress.
+    struct Poll: Equatable, Sendable {
+        var transcript = ""
+        /// Since the words last changed.
+        var quiet: TimeInterval = 0
+        /// Since the listen started.
+        var elapsed: TimeInterval = 0
+        /// The recognizer ended (a final result or an error).
+        var done = false
+        /// Its error code, if it ended with one.
+        var error: Int?
+        var errorText = ""
+        /// Microphone buffers that reached the gate since the listen started.
+        var buffers = 1
+    }
+
+    /// What a listen comes to at this poll; nil: keep listening.
+    nonisolated static func verdict(_ p: Poll, pause: TimeInterval, window: TimeInterval) -> Heard? {
+        // Words, then a pause, or the recognizer ending (its ~1 minute
+        // limit, an error): the words so far are the turn.
+        if !p.transcript.isEmpty && (p.quiet >= pause || p.done) { return .said(p.transcript) }
+        guard p.transcript.isEmpty else { return nil }
+        if p.buffers == 0 && p.elapsed >= noSoundAfter { return .failed("The microphone isn't sending any sound.") }
+        // A recognizer that gives up at once is not let to spin: 1 s at least.
+        if p.done && p.elapsed >= 1 {
+            if let code = p.error, !quietErrors.contains(code) { return .failed(p.errorText) }
+            return .silence
+        }
+        if p.elapsed >= window { return .silence }
+        return nil
+    }
+
+    /// Errors that only mean nothing was said: no speech (1110), cancelled
+    /// (216, 301), retry (203).
+    nonisolated static let quietErrors: Set<Int> = [1110, 216, 301, 203]
+    /// A microphone that has delivered nothing for this long is dead.
+    nonisolated static let noSoundAfter: TimeInterval = 2
 
     /// The call's recognizer for `language` (or US English) and a request
     /// for it: on-device when it can be, partial results, punctuation. Also
@@ -608,7 +741,8 @@ final class MicEar: Ear {
             if let error { print("switchboard: call recognition: \(error.localizedDescription)"); Diag.log("asr.error", Diag.error(error)) }
             if let result, result.isFinal { Diag.log("asr.final", ["len": result.bestTranscription.formattedString.count]) }
             // No speech (1110), cancelled (301, 216): a quiet turn, not a problem.
-            box.write(result?.bestTranscription.formattedString, done: (result?.isFinal ?? false) || error != nil)
+            box.write(result?.bestTranscription.formattedString, done: (result?.isFinal ?? false) || error != nil,
+                      error: error as NSError?)
         }
     }
 }
@@ -619,17 +753,24 @@ extension Heard {
         private let lock = NSLock()
         private var text = ""
         private var done = false
+        private var error: (code: Int, text: String)?
 
-        func write(_ t: String?, done d: Bool) {
+        func write(_ t: String?, done d: Bool, error e: NSError? = nil) {
             lock.lock()
             if let t, !t.isEmpty { text = t }
             if d { done = true }
+            if let e, error == nil { error = (e.code, e.localizedDescription) }
             lock.unlock()
         }
 
         func read() -> (String, Bool) {
             lock.lock(); defer { lock.unlock() }
             return (text, done)
+        }
+
+        var failure: (code: Int, text: String)? {
+            lock.lock(); defer { lock.unlock() }
+            return error
         }
     }
 }

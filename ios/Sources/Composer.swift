@@ -174,7 +174,7 @@ struct Composer: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            if let error = error ?? voice.problem ?? voiceMode.problem {
+            if let error = error ?? voice.problem ?? voiceMode.shownProblem {
                 Text(error)
                     .typeStyle(Typography.footnote)
                     .foregroundStyle(Theme.destructive)
@@ -289,7 +289,9 @@ struct Composer: View {
     /// from a channel's composer (composer.md §1, 133–144 s), not from a
     /// worker session's.
     private var canTalk: Bool {
-        sessionID == nil || agent == "main"
+        // Not while one is on elsewhere (the voice row shows it): the
+        // button would do nothing.
+        (sessionID == nil || agent == "main") && !voiceMode.active
     }
 
     // MARK: the panel
