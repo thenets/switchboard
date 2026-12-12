@@ -4,334 +4,478 @@ Status: **design only, waiting for Luiz's review. Nothing here is built.**
 
 ## 0. What Luiz decided
 
-These come from his own words on the 2026-12-12 call, and the design is
-built around them:
+All of these come from his own words on the 2026-12-12 call:
 
-- **Purpose: compute.** One server is the single control point. The phone,
-  the main session, the inbox, the task list and the floating cards all stay
-  there. Other machines add computing power, or separate places to work in
-  ("a hub for additional computing or for other type of environments where
-  they would have isolated work").
-- **Transport: SSH.** The server connects out to each machine with SSH. A
-  machine runs nothing of ours that listens for connections.
-- **The user sets it up, never the agent.** Luiz plans, adds and configures
-  each machine: host, user, key, folders. The main session and the workers
-  get no tool that adds, edits or removes a machine. They may only *use* a
-  machine Luiz has already added.
-- **Warn, don't block.** Luiz may connect however he wants, as root
-  included. Switchboard names the risk in plain words, and if he goes ahead,
-  it works. The warnings are in §7.
-- **No credentials are exchanged.** Each machine uses whatever harness,
-  account and login are already set up there for that SSH user. For
-  example, the server may run opencode while a remote runs Claude Code on a
-  different Claude account. Switchboard never copies the API key, a harness
-  login or any other credential to a machine, and never brings one back.
+- **Purpose: compute.** One server is the single control point: the phone,
+  the main session, the inbox, tasks and floating cards stay there. Other
+  machines are "a hub for additional computing or for other type of
+  environments where they would have isolated work".
+- **Transport: SSH.** The server connects out to each machine with SSH.
+- **The user sets each machine up.** He plans and configures each
+  connection (host, user, key, folders). The main session and the workers
+  get no tool that adds, edits or removes a machine.
+- **Both ways in.** Machines can be added from a server CLI command and
+  through the API, so the iPhone app or any future client can do it too.
+  Clients offer suggestions from the SSH config file.
+- **Warn, don't block.** The user may connect however he wants, as root
+  included. Switchboard names the risk, in the CLI and in the app, then
+  goes ahead.
+- **No credentials are exchanged.** Each machine uses the harness, account
+  and login already set up there for that SSH user. Switchboard never copies
+  the API key or a login to a machine.
+- **Missing harnesses: guide, don't install.** If a supported harness is
+  missing, Switchboard says so and links to its official docs page. It shows
+  no install commands and installs nothing.
+- **A lost machine is stale, not failed.** A clear signal that the
+  connection was lost, then wait. Sessions are never killed or failed for
+  it. On every reconnect, resync.
+- **A thin layer of our own on each machine.** It is a custom Switchboard
+  binary, not tmux and not anything else the user installs. It owns the
+  sessions there and keeps their output in small local storage while the
+  connection is down, so the server can pull it back.
+- **The layer is copied automatically.** The server carries prebuilt
+  binaries for Linux, macOS and Windows on x86_64 and ARM64. Each time the
+  SSH connection is made, it copies the right one if it's missing or a
+  different version. Where it lives was left to us (§5.4).
 
-## 1. The shape in one picture
+## 1. The shape
 
 ```
- iPhone ──TLS── server (Mac, later the sb-server container)
-                 │  registry, inbox, tasks, main session, the Haiku features
+ iPhone ──TLS── server (Mac; later the sb-server container)
+                 │  registry, inbox, tasks, main session, Haiku features
+                 │  carries sb-node for 6 OS/arch pairs
                  │
-                 ├── local tmux        sessions "on this server" (today's path)
+                 ├── local sessions (today's path, tmux)
                  │
-                 ├── ssh ── machine "lab"     tmux -L switchboard, sessions sb-<id>
-                 │                            the harnesses and logins already there
-                 └── ssh ── machine "gpu-box" ...
+                 ├── ssh ─ machine "lab"     sb-node daemon ── sessions + journal
+                 │         (stdio of `sb-node attach`, no port opened)
+                 └── ssh ─ machine "win-box" sb-node daemon ── sessions + journal
 ```
 
-- A **machine** is a record on the server: a name, an SSH target, the key
-  to use, the folders sessions may work in, and the agents found there.
-- A **session** gains one field, `machine` (empty means this server). Its
-  tmux session, harness process and files all live on that machine.
-- The server reaches a machine only through one SSH connection per machine,
-  shared by every command (OpenSSH `ControlMaster`), so a check or a
-  keystroke doesn't pay for a new handshake.
+- A **machine** is a record on the server: a name, an SSH target, the key,
+  the folders sessions may use, what was found there, and its state.
+- A **session** gains one field, `machine` (empty means this server).
+- **sb-node** is the thin layer: a small Go binary from this repo, built
+  with the server, one per OS/arch. On a machine it runs as a background
+  daemon of the SSH user and owns that machine's sessions.
+- The server talks to sb-node only through SSH. It runs
+  `sb-node attach`, which connects to the daemon's local socket and relays
+  a framed protocol over SSH's stdin and stdout. Nothing listens on a
+  network port, and nothing on the machine can reach the server.
 
-## 2. Adding a machine (the app)
+## 2. Adding a machine
 
-The flow lives in a new **Machines** screen, reached from Settings (and
-later from the access sheet). Only the owner token can use it; the main
-session's role cannot.
+The flow is the same in every client. The server does the work behind one
+API, and the CLI and the app are two faces of it.
 
-1. **Add machine** opens a sheet with:
-   - **Name**: a short label shown on cards ("lab"). Lowercase, like a
-     channel name.
-   - **Address**: host or IP, and port (default 22).
-   - **User**: the SSH user.
-   - **Key**: either the server's own key (the default, see §3) or a key
-     the user brings.
-2. **Show the server's public key.** The sheet shows one line,
-   `ssh-ed25519 AAAA… switchboard@<server>`, with **Copy** and **Share**
-   buttons, and says: "Add this line to `~/.ssh/authorized_keys` for
-   `<user>` on `<host>`." The server never logs in with a password, so it
-   never asks for one and never stores one.
-3. **Test the connection.** Before logging in, the server fetches the
-   machine's host key (`ssh-keyscan`). It records nothing yet and shows the
-   fingerprint: "The machine says it is `SHA256:…`. Is that
-   right?" On **Trust**, the key is pinned in the server's own
-   `known_hosts` for machines (§3). A later change of the key stops the
-   connection, with the old and new fingerprints and a **Trust the new
-   key** button (§7, W8).
-4. **Look around.** With a trusted connection, the server runs one
-   read-only probe script (§4) and shows the result as a checklist:
-   - the OS and CPU (`uname -sm`), memory, and free disk in the home folder;
-   - each tool, found or missing: `tmux`, `git`, `opencode`, `claude`,
-     `pi`, `docker`;
-   - for each harness found, whether it looks logged in (it reads, never
-     prints, the harness's own status command; §5);
-   - the risk checks from §7: root, passwordless sudo, the docker group,
-     the address being public.
-5. **Folders.** The user adds one or more **roots** on that machine (for
-   example `~/work`). Sessions may use folders strictly inside a root, with
-   the same rule as on the server (`CheckProjectDir`: not the root itself,
-   nothing hidden, symlinks resolved on the machine). The default
-   suggestion is `~/switchboard-work`, which the guide can create (§4).
-6. **Save.** The machine shows in the list with its state (§6) and the
-   warnings that apply, each one with a short "why" and a **Got it** that
-   hides it for that machine until something changes.
+### 2.1 Suggestions from the SSH config
 
-Editing a machine uses the same sheet. **Remove** asks first. It stops
-using the machine but never touches anything on it: sessions there keep
-running in their tmux until the user stops them. The sheet says so.
+The server reads the **Host** entries of the SSH config it can see. Only
+real hosts are offered, not wildcards like `*` or `*.lan`. For each one it
+offers `HostName`, `User` and `Port` (from `ssh -G <host>`), plus whether
+an `IdentityFile` is named. Clients show these as ready-to-add choices: "lab
+— luiz192.168.50.20". Choosing one fills the form, and the user can still
+edit everything.
 
-## 3. The SSH key and where it lives
+Whose config: the phone has none, so it's the server's. Today that is the
+Mac's `~/.ssh/config`. After the isolation move the server runs in a
+container that doesn't see `~/.ssh` (isolation.md 2.2). There, the Mac CLI
+(`switchboard machines suggest`) reads the Mac's config and sends only the
+host, user and port lines to the server. Mounting `~/.ssh/config` read-only
+into the container would also work, but it shows the container more than
+it needs. Open question 6.
 
-- **The server's own key (default).** The server makes one ed25519 key the
-  first time a machine is added:
-  - today: `~/.local/state/switchboard/ssh/id_ed25519`, mode 0600, with a
-    0700 folder;
-  - after the isolation move (docs/isolation.md 2.7): `/state/ssh/`, owned
-    by the `sb` user, so the `agent` user that runs workers cannot read it.
+Reading the config is for **suggestions only**. The connection itself still
+uses the server's own options (§3), so a `ProxyCommand`, `Match exec` or an
+agent forward in the config never runs from the server.
 
-  Only its public half is ever shown. One key serves every machine, which
-  keeps the flow to one line to paste. A per-machine key is open question 3.
-- **A key the user brings.** For someone whose machine only takes a
-  particular key. The app can't safely carry a private key, so it is added
-  from the Mac only:
-  `switchboard machines add lab --key ~/.ssh/lab_ed25519`. The server copies
-  it into its own folder (0600) and never shows it again. A key with a
-  passphrase is refused, with that reason: there is nobody to type it.
-- **The Mac's own SSH setup is never used.** The server runs `ssh` with
-  `-F /dev/null` (it ignores `~/.ssh/config`), its own `known_hosts` file,
-  `-o IdentitiesOnly=yes -i <its key>`, `-o BatchMode=yes` (it never
-  prompts), and `-o ForwardAgent=no`. So Luiz's hardware key, his Forgejo
-  deploy key and his agent are never offered or forwarded to a machine.
-- **Pinned host keys**: `…/ssh/known_hosts`, written only by the **Trust**
-  step in §2.
+### 2.2 The steps
 
-## 4. What a machine needs, and the guide
+1. **Pick or type the target**: name (a short lowercase label), host, port
+   and user.
+2. **Key**: the server's own key (the default), or a key the user brings
+   (§3).
+3. **Authorize the key**: the server's public key is shown on one line,
+   with Copy and Share, and "Add this line to `~/.ssh/authorized_keys` for
+   `<user>` on `<host>`." Windows machines get the path their OpenSSH reads
+   (§9).
+4. **Trust the host key**: the server fetches the machine's host key
+   (`ssh-keyscan`) and shows its fingerprint. On **Trust**, it is pinned
+   (W7). If it later changes, the connection stops (W8).
+5. **Connect and probe**: the first connection copies sb-node (§5.3), then
+   runs its read-only probe:
+   - OS, CPU architecture, memory, free disk;
+   - each harness, found or missing, and whether it looks logged in (§4);
+   - `git`, and `docker` (optional);
+   - the risk checks (§8).
+6. **Folders**: one or more roots on that machine (for example `~/work`).
+   Sessions may use folders strictly inside a root, under the same rules as
+   on the server, which sb-node enforces on the machine: not the root
+   itself, nothing hidden, symlinks and Windows junctions resolved.
+7. **Save**: the machine is listed with its state (§7) and its warnings.
 
-The server never installs software on a machine. The user installs it,
-guided by the probe's checklist. Each missing item has a **How to install**
-line for the OS it found, for example `sudo apt install tmux git` or
-`brew install tmux`. For a harness, the link is its own install page.
+Remove asks first. It stops using the machine, but leaves its running
+sessions, sb-node and its files alone, and says so. The CLI and the app
+offer a separate, explicit "also remove sb-node and its data from the
+machine" (open question 7).
 
-| Needed | Why | Without it |
+### 2.3 The CLI
+
+```
+switchboard machines suggest              # hosts from the SSH config
+switchboard machines add lab --host 192.168.50.20 --user luiz [--port 22] [--key FILE] [--root ~/work]
+switchboard machines trust lab            # shows the fingerprint, asks y/N
+switchboard machines ls                   # name, address, state, agents, warnings
+switchboard machines check lab            # connect, update sb-node, probe again
+switchboard machines rm lab [--purge]
+```
+
+`add` prints the same warnings as the app, each one once, then the public
+key to authorize. `ls` shows a `!` with the count of warnings that haven't
+been acknowledged.
+
+### 2.4 The API (owner token only)
+
+- `GET /machines/suggestions`
+- `GET /machines`
+- `POST /machines` (add)
+- `POST /machines/{name}` (edit)
+- `DELETE /machines/{name}[?purge=1]`
+- `POST /machines/{name}/trust` (sends the fingerprint it is trusting)
+- `POST /machines/{name}/check`
+- `POST /machines/{name}/ack` (acknowledge a warning)
+
+The main session's role may read only a machine's name, state and agents
+(open question 3). It cannot call any of the routes that change a machine.
+
+## 3. The SSH key
+
+- **The server's own key (default)**: one ed25519 key, made the first time
+  a machine is added. Today it lives at
+  `~/.local/state/switchboard/ssh/id_ed25519` (0600, in a 0700 folder).
+  After the isolation move it is in `/state/ssh/`, owned by the `sb` user,
+  out of the workers' reach. Only its public half is ever shown.
+- **A key the user brings**: from the CLI only
+  (`--key ~/.ssh/lab_ed25519`). The server copies it into its own folder
+  and never shows it again. A key with a passphrase, or a hardware key, is
+  refused with the reason, because the server can't type or touch anything.
+  If the SSH config names an `IdentityFile` for a suggested host, the CLI
+  offers that file, with W11.
+- **The connection's own options**:
+  - `-F /dev/null` (only its own options apply);
+  - its own `known_hosts`;
+  - `IdentitiesOnly=yes -i <key>`;
+  - `BatchMode=yes`, so it never prompts;
+  - `ForwardAgent=no`;
+  - `ControlMaster`, so there is one connection per machine and commands
+    and attaches share it.
+
+  The Mac's own agent, hardware key and deploy keys are never offered to a
+  machine.
+
+## 4. Harnesses: found, missing, and the docs links
+
+The probe checks each supported harness by name on the user's `PATH`, in a
+login shell. On Windows it uses `where`. For each one it reports found with
+the version, or missing. For a found harness, it also says whether it looks
+logged in: sb-node runs the harness's own status command and keeps only
+"yes", "no" or "can't tell". It never reads or copies a token.
+
+A missing harness shows one line and a link, in the app and the CLI, with
+no install commands:
+
+| Harness | Shown when missing | Link |
 |---|---|---|
-| A POSIX shell, `ssh` login with a key | everything | can't add the machine |
-| `tmux` 3.2 or newer | sessions live in tmux, as on the server | can't add the machine |
-| at least one harness: `opencode`, `claude` or `pi` | the session's agent | the machine is added, with no agents to offer |
-| `git` | channels on a repo, and the git rows in the folder picker | plain folders only |
-| `docker` (optional) | running a session in a container there (open question 5) | sessions run directly as the user |
+| opencode | "opencode isn't installed for `<user>` on `<machine>`." | https://opencode.ai/docs |
+| Claude Code | "Claude Code isn't installed for `<user>` on `<machine>`." | https://code.claude.com/docs/en/setup |
+| Pi | "Pi isn't installed for `<user>` on `<machine>`." | https://github.com/earendil-works/pi |
 
-**The one thing Switchboard writes on a machine** is a folder,
-`~/.switchboard/`, with:
+A harness that is installed but not logged in gets "Log in to `<harness>`
+on `<machine>` as `<user>`" and the same link. **Check again** re-runs the
+probe. The links get checked when this is built, and live in one table in
+the code.
 
-- `speak`: a small POSIX `sh` script (about 20 lines, shown in full in the
-  guide) that does what `switchboard speak` does in a container: it appends
-  one JSON line to the session's outbox file. A remote needs no
-  `switchboard` binary at all.
-- `sessions/<id>/`: each session's outbox, terminal log and (for native
-  sessions) `raw.jsonl` / `in.jsonl`.
+`git` missing only removes the git features: channels on a repo, and the
+git marker in the folder picker. A machine with no harness at all can still
+be added; it just has no agents to offer.
 
-Writing it is a step the user taps in the guide (**Set up ~/.switchboard**),
-with the file list shown first. It is never done silently. The suggested
-work root `~/switchboard-work` is the same kind of opt-in step.
+## 5. sb-node, the thin layer
 
-## 5. Credentials: none are exchanged
+### 5.1 What it does
 
-Luiz's decision, in full: each machine uses whatever is set up there for
-that SSH user.
+- **Owns the sessions on its machine.** It starts each harness in a
+  pseudo-terminal (a PTY on Linux and macOS, ConPTY on Windows), keeps the
+  screen state, takes keystrokes, resizes, interrupts and stops. This is
+  the work tmux does on the server today, so a machine needs no tmux.
+- **Keeps a journal per session.** It is an append-only local log of
+  everything the server needs, each record with a sequence number:
+  - terminal output;
+  - native-session events (docs/native-sessions.md: the opencode SSE
+    stream, Claude Code's stream-json, Pi's RPC lines), because the relay
+    for structured streams runs inside sb-node;
+  - `speak` replies;
+  - status changes: busy, waiting on a prompt, exited with its code.
+- **Takes replies from the agent.** Agents run `sb-node speak "…"`, the
+  same binary under the `speak` command, through `SWITCHBOARD_SPEAK` in
+  their environment. It writes the reply into the session's journal over
+  the daemon's local socket, which only that user can open.
+- **Survives the connection.** The daemon runs detached from SSH, so a
+  dropped connection, a server restart or the phone going away changes
+  nothing for the sessions.
+- **Answers the probe** (§2.2) and checks folders against the roots.
+
+It does not call the network, hold any credential of ours, or listen on a
+port.
+
+### 5.2 Resync, every time
+
+- The server keeps, per session, the last sequence number it has stored.
+- On every connect, it runs `sb-node attach`. It sends "sessions and their
+  last seq", and gets back each session's state plus every record after
+  that seq. Then it follows the live stream.
+- Records reach the server's own logs and event stream exactly once: a
+  record already stored, with a seq at or below the stored one, is skipped.
+- The journal keeps records until the server has confirmed them. After
+  that, sb-node trims them, keeping the last 2 MiB per session for screen
+  history. There is a cap per machine (default 500 MiB) for a server that
+  stays away a long time. When it is reached, the oldest unconfirmed
+  terminal output goes first, never replies or status records, and the
+  server shows "some terminal history from lab was lost while it was away".
+
+### 5.3 Copying it to the machine, and versions
+
+- **Automatic, on every connect**, as Luiz decided. The server:
+  1. detects the OS and architecture: `uname -sm` for Linux and macOS. If
+     that fails, it tries Windows (`cmd /c echo %PROCESSOR_ARCHITECTURE%`);
+  2. runs `<dir>/bin/<version>/sb-node version`;
+  3. if that's missing or a different version, copies its own build for
+     that OS and architecture over SFTP to a temporary name, checks its
+     SHA-256 on the machine (`sha256sum`, `shasum -a 256` or
+     `certutil -hashfile`), and only then renames it into place;
+  4. starts the daemon if it isn't running.
+- **Versions**: sb-node's version is the server's build version, so the
+  pair always matches the server's own binaries. The protocol carries a
+  version number, and the server accepts the current one and the one
+  before it.
+- **Upgrades never kill sessions.** A daemon of an older version keeps
+  running and keeps its sessions until they end. New sessions start on the
+  new daemon. An old daemon with no sessions left exits by itself. If an old
+  daemon's protocol is too old, the server still attaches it read-only
+  (resync and stop), so its sessions can finish. The machine keeps the
+  current version and the one before it; older folders are removed once no
+  daemon uses them.
+- **Where the binaries come from**: the server's build makes all six
+  (`GOOS` linux, darwin, windows × `GOARCH` amd64, arm64; `CGO_ENABLED=0`),
+  with a SHA-256 list. They ship with the server in
+  `share/switchboard/sb-node/<os>-<arch>/`, and with the image after the
+  isolation move. About 8 MiB each. The darwin builds are ad-hoc signed,
+  which Go does by default for arm64 and which Apple Silicon requires.
+
+### 5.4 Where it lives on the machine
+
+Not a temp folder: `/tmp` and `%TEMP%` can be wiped by a reboot or a
+cleaner, and the journal has to survive until the server pulls it. A
+per-user folder:
+
+| OS | Folder |
+|---|---|
+| Linux | `~/.switchboard/` |
+| macOS | `~/.switchboard/` |
+| Windows | `%LOCALAPPDATA%\Switchboard\` |
+
+Inside it:
+
+```
+bin/<version>/sb-node[.exe]      the binaries (current and previous)
+run/sb-node.sock                 the daemon's socket, 0600 (Windows: a named pipe with the user's ACL)
+sessions/<id>/journal/           the session's journal segments
+sessions/<id>/meta.json          agent, folder, start time
+log/sb-node.log                  the daemon's own log, rotated
+```
+
+This is everything Switchboard writes on a machine, apart from what the
+sessions themselves do in their folders.
+
+## 6. Credentials: none are exchanged
 
 - **Harness logins stay where they are.** A session on "lab" runs `claude`
-  as lab's user, so it uses lab's Claude account, its plan and its limits.
-  A session on the server uses the server's. Two machines on two Claude
-  accounts is fine and expected.
-- **The Anthropic API key never leaves the server.** The Haiku features
-  (titles, voice cleanup) and the main session keep running on the server
-  only, with its key. Nothing in a remote session's environment carries the
-  key, the owner token or another session's token.
-- **The probe never reads secrets.** To say whether a harness looks logged
-  in, it runs the harness's own status command (for example
-  `claude auth status`) and keeps only "yes", "no" or "can't tell". It never
-  reads, prints or copies a token file.
+  as lab's user, with lab's account, plan and limits. Two machines on two
+  Claude accounts is fine.
+- **The API key never leaves the server.** The Haiku features and the main
+  session run on the server only. A remote session's environment carries no
+  API key, no owner token and no session token. Its only path back is its
+  journal.
 - **Git on a machine uses that machine's git setup.** If the SSH user can
-  push somewhere, so can its agents. This is one of the warnings (§7, W10).
-- **The session's reply path carries no credential.** A remote agent
-  replies by running `~/.switchboard/speak`, which writes to a file. The
-  server reads that file over its SSH connection. Nothing on the machine
-  can call the server's API: there is no tunnel back and no token to use.
+  push, so can its agents (W10).
 
-## 6. Sessions on a machine
+## 7. Sessions on a machine
 
 **Picking a machine**
 
-- **The New session sheet** gets a **Machine** row above **Folder**. The
-  default is "This server". Choosing a machine changes:
-  - the folder picker, which lists that machine's roots (via `GET
-    /folders?machine=lab`, read over SSH);
-  - the agent menu, which lists only the harnesses the probe found there.
-- **The New channel sheet** gets the same row. A channel belongs to one
-  machine, and its clone is made on that machine
-  (`<root>/.switchboard-channels/<name>`). Merge and delete run git there,
-  through the same safety flags as on the server.
+- **New session and New channel sheets** get a **Machine** row above
+  **Folder**. The default is "This server". Choosing a machine switches the
+  folder picker to that machine's roots (`GET /folders?machine=lab`,
+  answered by sb-node). It also switches the agent menu to the harnesses
+  found there.
+- A **channel** belongs to one machine, and its clone is made there.
+  sb-node runs merge and delete with the same git safety flags as the
+  server (c6d28fb).
 - **The main session** may pass `machine` when it asks to start a worker,
-  naming a machine Luiz already added, and the approval card shows the
-  machine ("Start opencode on **lab** in `~/work/api`?"). It has no tool to
-  list secrets, add a machine or change one. Whether it may choose a machine
-  on its own, or only when Luiz names one, is open question 1.
-- **Cards and lists** show the machine as a small label next to the folder
-  ("lab · api") when it isn't this server.
+  naming a machine Luiz already added. The approval card shows it: "Start
+  opencode on **lab** in `~/work/api`?" (open question 1).
+- Cards and lists show the machine next to the folder ("lab · api") when it
+  isn't this server.
 
-**How a session runs there**
+**When a machine is lost** (Luiz: stale, then resync)
 
-- The server runs `tmux -L switchboard new-session -d -s sb-<id> …` over
-  the machine's SSH connection: the same `Tmux` code as today, with `ssh
-  <machine> --` in front of every tmux command. The `host` interface gets an
-  SSH implementation, and the rest of the server stays as it is.
-- The harness starts in the chosen folder, as the SSH user, with
-  `SWITCHBOARD_SPEAK=~/.switchboard/speak` and the session's outbox path in
-  its environment.
-- Screens, keys and paste go through the same connection. The outbox and
-  native-session files are read by offset over SSH, so a reconnect picks up
-  exactly where it stopped.
-- Native sessions (docs/native-sessions.md) work the same way: the relay's
-  files just live on the machine.
-
-**Offline**
-
-A machine has one of these states, shown on its row and on its sessions'
-cards:
-
-| State | Meaning | What the user sees |
+| State | Meaning | Shown |
 |---|---|---|
-| online | connection up, last check under 30 s ago | nothing extra |
-| connecting | first try, or retrying after a drop | a small spinner on the label |
-| offline | no answer (backoff: 5 s, then up to every 60 s) | "lab is offline" on its cards; New session greys it out |
-| key refused | the server's key isn't accepted | "lab doesn't accept the key", with the public key to paste again |
-| host key changed | the pinned key doesn't match | a stop, with both fingerprints and **Trust the new key** |
+| online | attached, heartbeat under 15 s old | nothing extra |
+| reconnecting | lost; retrying every 5 s, backing off to 60 s | "lab: connection lost" on the machine and on each of its sessions' cards, which dim |
+| key refused | the server's key isn't accepted | the reason, and the public key to paste again |
+| host key changed | W8 | a stop, both fingerprints, **Trust the new key** |
 
-- **Sessions keep running while the machine is unreachable.** They live in
-  that machine's tmux, so a network drop or a server restart doesn't stop
-  them. On reconnect, the server re-reads each session's state, screen and
-  outbox from the saved offsets.
-- **Tasks sent to a session on an offline machine** wait in its queue, with
-  "waiting for lab". They are sent when it comes back, or fail after a
-  limit the user can see (open question 6).
-- **Starting a session on an offline machine** is refused with the reason.
-  It doesn't wait silently.
-- **The machine is never woken or changed** by the server: no Wake-on-LAN,
-  and no edits to its SSH config.
+- **Sessions are never killed or failed** because a machine was lost. They
+  keep running under sb-node, and their cards show **stale**, with the
+  time of the last news ("last heard 4 min ago").
+- **Tasks sent to them wait** in the server's queue with "waiting for lab",
+  however long it takes, and go out on reconnect, in order. The user can
+  still cancel one.
+- **The main session sees it too.** It is told "lab: connection lost" once,
+  and "lab: back, resynced" once, so it can say so or choose another
+  machine for new work. It is never told that a session failed when it
+  didn't.
+- **Starting a new session** on a lost machine is refused with the reason,
+  because the server can't start a process it can't reach.
+- **On reconnect**: copy sb-node if needed, attach, resync every session
+  (§5.2), send waiting tasks, clear the stale marks.
+- If the **machine itself rebooted**, the daemon and its sessions are gone,
+  but the journal isn't. The server pulls what was saved, marks those
+  sessions "ended: lab restarted", and shows them that way. That is the one
+  case where a session ends because of the machine, and it says why.
 
-## 7. Risk warnings
+## 8. Risk warnings (CLI and app)
 
-Each is a sentence on the machine's row and in the add flow, with **Got
-it**. None of them blocks anything except W8, and the user can clear even
-that one with **Trust the new key**.
+Each is one sentence, shown in the add flow, on the machine's row, and in
+`switchboard machines add/ls`, with an acknowledge action. None blocks,
+except W8 until the new key is trusted.
 
-| # | When | What the warning says |
+| # | When | Warning |
 |---|---|---|
-| W1 | user is `root` | "Agents here run as root: they can change or delete anything on this machine. A normal user is safer." |
+| W1 | user is `root` (Windows: an Administrators member) | "Agents here run as root: they can change or delete anything on this machine. A normal user is safer." |
 | W2 | `sudo -n true` succeeds | "This user has sudo without a password, so its agents do too." |
 | W3 | user is in the `docker` group | "This user can run Docker, which is as good as root on this machine." |
-| W4 | a root is `~`, `/`, or holds the home folder | "Sessions could reach every file in this user's home." |
-| W5 | the address is a public IP or name (not private, Tailscale or `.local`) | "This machine is on the public internet. Prefer a LAN or Tailscale address." |
-| W6 | the address resolves to this Mac or the server itself | "This is the machine the server runs on: sessions here bypass the server's container." |
+| W4 | a root is `~`, `/`, a drive root, or holds the home folder | "Sessions could reach every file in this user's home." |
+| W5 | the address is public (not private, Tailscale or `.local`) | "This machine is on the public internet. Prefer a LAN or Tailscale address." |
+| W6 | the address is the server's own machine | "This is the machine the server runs on: sessions here go around the server's container." |
 | W7 | first connection | "Check that this fingerprint is the machine's before you trust it." |
-| W8 | pinned host key changed | "The machine's identity changed. This can be a reinstall, or someone in the middle. Connection stopped." (stops until trusted) |
-| W9 | a harness found runs with all permissions by default (its config allows every tool) | "Agents here won't ask before running commands or editing files." |
-| W10 | the probe sees git credentials or an SSH key for the user (`~/.ssh/id_*`, a credential helper) | "Agents here can push with this user's git access." |
-| W11 | a key the user brought (§3) | "This key now lives on the server too. Use one made for Switchboard, not your everyday key." |
-| W12 | port 22 open with password login allowed (`ssh -G` / the probe can tell) | "This machine also takes passwords over SSH. Keys only is safer." |
+| W8 | the pinned host key changed | "The machine's identity changed: a reinstall, or someone in the middle. Connection stopped." |
+| W9 | a found harness is set to allow every tool | "Agents here won't ask before running commands or editing files." |
+| W10 | the user has git credentials or an SSH key (`~/.ssh/id_*`, a credential helper) | "Agents here can push with this user's git access." |
+| W11 | a key the user brought | "This key now lives on the server too. Use one made for Switchboard, not your everyday key." |
+| W12 | the SSH server also takes passwords | "This machine also accepts passwords over SSH. Keys only is safer." |
+| W13 | Linux: processes are killed at logout (`KillUserProcesses=yes`, no linger) | "Sessions here would stop when the SSH connection drops. Turn on lingering for `<user>` (see the guide)." |
 
-Each check is read-only, and an unknown result shows "can't tell", never a
-false "safe".
+A check that can't tell says "can't tell", never "safe".
 
-## 8. Server API and storage (for when it is built)
+## 9. Windows notes
 
-- `machines.json` in the state folder: name, host, port, user, key
-  ("server" or a file name), roots, pinned host key, agents found, last
-  probe, acknowledged warnings. No secrets: the keys are separate files.
-- Owner-only routes:
-  - `GET /machines`;
-  - `POST /machines` (add);
-  - `POST /machines/{name}` (edit);
-  - `DELETE /machines/{name}`;
-  - `POST /machines/{name}/check` (run the probe again);
-  - `POST /machines/{name}/trust` (pin the shown host key);
-  - `POST /machines/{name}/setup` (create `~/.switchboard`).
+- **The SSH server** is an optional Windows feature (OpenSSH Server), off
+  by default. The guide links to Microsoft's page for it, with no commands
+  (Luiz's rule). For a user in Administrators, sshd reads
+  `C:\ProgramData\ssh\administrators_authorized_keys` instead of the
+  user's own file. Step 3 of §2.2 says which one applies.
+- **The default shell** is `cmd.exe`, or PowerShell if it was changed, so
+  the server sends no POSIX shell to Windows. After detection, every
+  command is `sb-node.exe <subcommand>`, and copying uses SFTP, which
+  Windows' sshd enables by default.
+- **Keeping the daemon alive**: Win32 OpenSSH can end a session's child
+  processes when the connection closes. sb-node starts its daemon outside
+  the SSH session's job: it re-launches itself detached and asks to break
+  away from the job. If the job forbids that, it uses a per-user scheduled
+  task that it creates and names `Switchboard sb-node`. The scheduled task
+  is the one change outside its folder, so the add flow says so (open
+  question 8).
+- **ConPTY** needs Windows 10 1809 or newer, or Server 2019. Older
+  versions get "too old for Switchboard sessions".
+- **Paths**: drive letters, `\` separators and case-insensitive names. Root
+  checks resolve junctions and symlinks. Hidden means a leading `.` or the
+  Hidden attribute. Folders are shown with `\` but stored as given.
+- **Harnesses**: Claude Code, opencode and Pi all run on Windows. The probe
+  uses `where`, and their status commands are the same.
 
-  The main session's role may only read a machine's name, state and agents.
-- `GET /folders?machine=` and the `machine` field on `POST /sessions` and
-  `POST /channels`.
-- CLI: `switchboard machines ls | add | rm | check`.
+macOS needs Remote Login on (System Settings > Sharing). Folders under
+Documents, Desktop or Downloads may hit macOS privacy prompts that nobody
+can answer over SSH. The guide says to use other roots.
 
-## 9. The test setup (described, not built)
+## 10. The test setup (described, not built)
 
-Built only after Luiz has reviewed this doc. No real machine is touched.
+Built only after Luiz reviews this doc. No real machine is touched.
 
-- **Two machine containers** on a private Docker network, with no port
+- **Two machine containers** on a private Docker network, with nothing
   published to the Mac or the LAN:
-  - `sb-machine-a`: Debian, `sshd` with keys only, a normal user `dev`,
-    `tmux`, `git` and `opencode`, using its free models;
-  - `sb-machine-b`: the same image, logged in as `root`, with passwordless
-    sudo and a public-looking address alias, to trigger W1, W2 and W5. It
-    has no harness, to test the "no agents" state.
-- **A scratch server** on `127.0.0.1:7417`, with its own state folder and
-  tmux socket, as the New channel agent used. It is never the live server
-  on 7317.
-- **Scenarios**, each an automated Go or UI test:
-  - add both machines and trust the keys;
+  - `sb-machine-a`: Debian arm64, sshd with keys only, user `dev`, `git`,
+    opencode on free models;
+  - `sb-machine-b`: the same image as `root` with passwordless sudo and no
+    harness (W1, W2, the no-agents state, the docs links).
+- **A scratch server** on `127.0.0.1:7417`, with its own state and socket.
+  It never touches the live server on 7317.
+- **Scenarios**, as Go and UI tests:
+  - add from the CLI and from the API, including suggestions from a test
+    SSH config;
+  - trust the host key;
   - the warnings that should and shouldn't show;
-  - start opencode on `sb-machine-a` and see a reply arrive through `speak`;
-  - `docker pause` the machine to see offline, a queued task and reconnect,
-    with the reply after reconnect still arriving once;
-  - rebuild a machine to change its host key, and see W8 stop the
-    connection;
-  - a channel cloned on the machine, merged and deleted;
-  - remove the machine, and check that its sessions keep running there.
+  - sb-node copied on first connect and skipped on the second;
+  - a version bump: the old daemon keeps its session and the new one takes
+    new sessions;
+  - start opencode on a; a `speak` reply arrives;
+  - `docker network disconnect` during output: the sessions show stale, a
+    task waits, then reconnect, with every record exactly once and the task
+    delivered;
+  - restart the machine container: "ended: lab restarted", with the journal
+    pulled back;
+  - the journal cap;
+  - a channel cloned, merged and deleted on a;
+  - remove without purge, and the sessions keep running.
+- Windows and macOS remotes can't be containers. They get a manual check
+  (docs/manual-checklist.md) on a real machine Luiz chooses.
 
-## 10. How it fits the isolation plan
+## 11. How it fits the isolation plan
 
-- When the server moves into the `sb-server` container, SSH goes out from
-  that container. The machines' addresses need to be reachable from it
-  (LAN or Tailscale), which the container's network allows by default.
-  This doesn't widen what the container can reach on the Mac.
-- The server's machine key sits with the rest of its state, out of the
-  workers' reach (isolation.md level 2).
-- A machine is its own wall. What an agent there can touch is whatever that
-  SSH user can touch, which is why §7 exists.
+- After the move, SSH goes out from the `sb-server` container to LAN or
+  Tailscale addresses. The six sb-node binaries ship in its image.
+- The server's machine key sits with its state, out of the workers' reach.
+- Each machine is its own wall. An agent there can touch whatever its SSH
+  user can, which is what §8 is for.
 
-## 11. Open questions for Luiz
+## 12. Open questions for Luiz
 
-1. **Main session and machines:** may the main session pick a machine on
-   its own (say, the least busy one), or only when you name it? Either
-   way, starting still needs your OK on the card.
-2. **Which OSes:** Linux and macOS machines only for now? Windows over SSH
-   would need a different shell and no tmux.
-3. **One key or one per machine:** one server key for every machine (the
-   default here, one line to paste), or a separate key per machine, so
-   removing one machine's access never affects the others?
-4. **Who can see machines:** only the owner token, or also the main session's
-   role (names, states and agents only, never keys)?
-5. **Docker on a machine:** should a session on a machine that has Docker
-   be able to run in a container there, as opencode does on the server
-   today? Or always directly as the user, since you chose power over
-   per-session containers?
-6. **Tasks for an offline machine:** wait until it's back (how long?), or
-   fail right away so the main session can pick another machine?
-7. **The Mac as a machine:** once the server runs in its container, should
-   the Mac itself be addable as a machine over SSH (with W6 shown)? That
-   would bring back direct access to your real files, which the container
-   move takes away.
+1. **Main session and machines**: may it pick a machine by itself (say, the
+   least busy one), or only one you name? Either way the start still needs
+   your OK.
+2. **One key or one per machine**: one server key for every machine, so
+   there's one line to paste, or a key per machine, so revoking one never
+   affects the others?
+3. **Who sees machines**: the owner token only, or also the main session's
+   role, with names, states and agents only?
+4. **Docker on a machine**: should a session on a machine with Docker be
+   able to run in a container there? Or always directly as the user, since
+   you chose power over per-session containers?
+5. **The Mac as a machine**: once the server is in its container, should
+   the Mac be addable over SSH (with W6)? That would bring back direct
+   access to your real files.
+6. **SSH config after the container move**: should the Mac CLI send host
+   suggestions (the default here), or should the container get
+   `~/.ssh/config` read-only?
+7. **Removing a machine**: is keeping sb-node and its journal on the
+   machine, unless you ask to purge, the right default?
+8. **Windows**: is a per-user scheduled task acceptable when Windows won't
+    let the daemon outlive the SSH connection? It is the one thing sb-node
+    would create outside its folder.
+9. **Linux lingering**: on distros that kill processes at logout, sessions
+    need lingering on for the user, which takes the user's own command with
+    sudo. Is a warning with a docs link (W13) enough?
+
+Answered and folded in: purpose, transport, credentials, adding (CLI and
+API, SSH config suggestions), harness guidance, offline behaviour, the thin
+layer and how it's copied, and which OSes (Linux, macOS, Windows).
