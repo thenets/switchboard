@@ -53,6 +53,8 @@ type Host interface {
 	Keys(name string, keys ...string) error
 	Kill(name string) error
 	AttachCommand(name string) []string
+	Resize(name string, cols, rows int) error
+	Restore(name string) error
 }
 
 // Config sets up a Server.
@@ -87,6 +89,8 @@ type Config struct {
 	AgentEnv func(session string) map[string]string
 	// MainKeyFile is the Anthropic API key the main session uses (0600).
 	MainKeyFile string
+	// SizeLease is how long a phone's terminal size holds without renewal.
+	SizeLease time.Duration
 }
 
 // Sandbox runs agent sessions in isolated containers (internal/host.Sandbox).
@@ -108,6 +112,12 @@ type Server struct {
 	subs map[chan Event]struct{}
 	// dirty marks a registry change that emitted no event.
 	dirty bool
+
+	// Terminal sizes leased by a phone (size.go). resizeMu serialises the
+	// leases and the tmux calls; take it before mu, never inside it.
+	resizeMu  sync.Mutex
+	sizes     map[string]*termSize // by session id
+	resizedAt map[string]time.Time // by session id, under mu
 }
 
 // New loads the registry and reconciles it with the terminals that are
@@ -125,6 +135,9 @@ func New(cfg Config) (*Server, error) {
 	if cfg.ResubmitAfter == 0 {
 		cfg.ResubmitAfter = 6 * time.Second
 	}
+	if cfg.SizeLease == 0 {
+		cfg.SizeLease = 10 * time.Second
+	}
 	if err := os.MkdirAll(cfg.StateDir, 0o700); err != nil {
 		return nil, err
 	}
@@ -132,7 +145,8 @@ func New(cfg Config) (*Server, error) {
 	if err != nil {
 		return nil, fmt.Errorf("registry: %w", err)
 	}
-	s := &Server{cfg: cfg, reg: reg, subs: map[chan Event]struct{}{}}
+	s := &Server{cfg: cfg, reg: reg, subs: map[chan Event]struct{}{},
+		sizes: map[string]*termSize{}, resizedAt: map[string]time.Time{}}
 
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -147,6 +161,8 @@ func New(cfg Config) (*Server, error) {
 		case exited:
 			s.endSession(sess, SessExited, code, TaskFailed, "agent exited while the server was away")
 		default:
+			// A phone's size lease died with the old server.
+			_ = cfg.Host.Restore(sess.Terminal)
 			// Re-read everything from the screen; a pending prompt is asked again.
 			sess.Status, sess.Prompt, sess.PromptTxt = SessStarting, "", ""
 			s.emit(Event{Type: "session.reattached", Session: sess.ID})
@@ -708,6 +724,7 @@ type dispatch struct {
 // Tick checks every live session once: reads its screen, updates statuses,
 // finishes or delivers tasks.
 func (s *Server) Tick() {
+	s.expireSizes()
 	s.mu.Lock()
 	var live []*Session
 	for _, sess := range s.reg.Sessions {
@@ -773,6 +790,10 @@ func (s *Server) Tick() {
 // returns a message to deliver if the session is ready for one.
 func (s *Server) observeLocked(sess *Session, screen string) *dispatch {
 	def := s.cfg.Agents[sess.Agent]
+	// Just resized: the agent may be mid-redraw. Judge nothing for now.
+	if time.Since(s.resizedAt[sess.ID]) < resizeSettle {
+		return nil
+	}
 	r := def.Classify(screen)
 
 	status := sess.Status

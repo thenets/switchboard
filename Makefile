@@ -21,7 +21,7 @@ DOCKER_ARCH ?= $(shell docker info --format '{{.Architecture}}' 2>/dev/null | se
 # the repo); IOS_DEVICE a paired iPhone's name or id (xcrun devicectl list devices).
 IOS_TEAM_ID ?=
 IOS_DEVICE  ?=
-.PHONY: ios-project ios ios-test ios-install testflight
+.PHONY: ios-project ios ios-test ios-uitest ios-install testflight
 ios-project:
 	cd ios && xcodegen generate --quiet --spec project.yml
 
@@ -33,6 +33,12 @@ ios: ios-project ## build for the simulator
 IOS_SIM ?= iPhone 17 Pro
 ios-test: ios-project
 	xcodebuild -quiet -project ios/Switchboard.xcodeproj -scheme Switchboard -configuration Debug \
+		-destination 'platform=iOS Simulator,name=$(IOS_SIM)' -derivedDataPath ios/build/DerivedData test
+
+# ios-uitest: drives the app in a simulator paired with the live server
+# (the floating cards: drag, flip, tuck, open). SB_MAIN: the main session.
+ios-uitest: ios-project
+	TEST_RUNNER_SB_MAIN=$(SB_MAIN) xcodebuild -quiet -project ios/Switchboard.xcodeproj -scheme SwitchboardUI -configuration Debug \
 		-destination 'platform=iOS Simulator,name=$(IOS_SIM)' -derivedDataPath ios/build/DerivedData test
 
 ios-install: ios-project ## build signed, install and launch on IOS_DEVICE (USB or Wi-Fi)

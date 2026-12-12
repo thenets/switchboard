@@ -11,7 +11,14 @@ import (
 	"bytes"
 	"fmt"
 	"os/exec"
+	"strconv"
 	"strings"
+)
+
+// The size a terminal starts at, and goes back to after a phone's lease.
+const (
+	DefaultCols = 200
+	DefaultRows = 50
 )
 
 // Tmux drives a private tmux server (tmux -L <Socket>).
@@ -40,7 +47,7 @@ func (t Tmux) Start(name, dir string, env map[string]string, argv []string, logP
 	args := []string{
 		"set-option", "-g", "remain-on-exit", "on", ";",
 		"set-option", "-g", "history-limit", "50000", ";",
-		"new-session", "-d", "-s", name, "-x", "200", "-y", "50", "-c", dir,
+		"new-session", "-d", "-s", name, "-x", strconv.Itoa(DefaultCols), "-y", strconv.Itoa(DefaultRows), "-c", dir,
 	}
 	for k, v := range env {
 		args = append(args, "-e", k+"="+v)
@@ -74,6 +81,23 @@ func (t Tmux) Status(name string) (exists, exited bool, exitCode string) {
 // Capture returns the visible screen as plain text.
 func (t Tmux) Capture(name string) (string, error) {
 	return t.run("capture-pane", "-p", "-t", name)
+}
+
+// Resize sets the terminal to cols×rows (tmux makes the size manual); the
+// agent in it re-renders for that size.
+func (t Tmux) Resize(name string, cols, rows int) error {
+	_, err := t.run("resize-window", "-t", name, "-x", strconv.Itoa(cols), "-y", strconv.Itoa(rows))
+	return err
+}
+
+// Restore puts the terminal back at the default size, and lets an attached
+// client size it again as usual.
+func (t Tmux) Restore(name string) error {
+	if err := t.Resize(name, DefaultCols, DefaultRows); err != nil {
+		return err
+	}
+	_, err := t.run("set-option", "-w", "-u", "-t", name, "window-size")
+	return err
 }
 
 // Paste types text into the terminal as one bracketed paste, so newlines do

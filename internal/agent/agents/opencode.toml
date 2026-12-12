@@ -17,7 +17,8 @@ submit = ["Enter"]
 interrupt = ["Escape", "Escape"]   # opencode asks for a second esc
 
 [screen]
-busy = "esc interrupt"
+busy = "esc\\s+interrupt"   # \s+: may wrap in a narrow terminal
 ready = "ctrl\\+p commands"
+min_cols = 70                # below 66 the footer drops "ctrl+p commands"
 # All tools are allowed inside the container (containers/opencode/opencode.json),
 # so opencode shows no permission prompts: the container is the boundary.

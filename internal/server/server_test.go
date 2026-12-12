@@ -2,6 +2,7 @@ package server
 
 import (
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -22,6 +23,7 @@ type fakeHost struct {
 	pasted  []string
 	keys    [][]string
 	started []string
+	sizes   []string
 }
 
 func newFakeHost() *fakeHost {
@@ -38,6 +40,23 @@ func (h *fakeHost) Status(name string) (bool, bool, string) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	return !h.gone[name], false, ""
+}
+func (h *fakeHost) Resize(name string, cols, rows int) error {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.sizes = append(h.sizes, fmt.Sprintf("%s %dx%d", name, cols, rows))
+	return nil
+}
+func (h *fakeHost) Restore(name string) error {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.sizes = append(h.sizes, name+" restore")
+	return nil
+}
+func (h *fakeHost) resizes() []string {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return append([]string(nil), h.sizes...)
 }
 func (h *fakeHost) Capture(name string) (string, error) {
 	h.mu.Lock()

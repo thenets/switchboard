@@ -114,4 +114,54 @@ final class FloatingTests: XCTestCase {
         p.update([w("a"), w("b", true)], now: t0)
         XCTAssertEqual(p.selectedID, "b")
     }
+
+    // MARK: FloatLayout
+
+    private let card = CGSize(width: 200, height: 150)
+    private let area = CGSize(width: 400, height: 600)
+
+    func testReleasedInsideStaysWhereItIs() {
+        let (c, side) = FloatLayout.settle(predicted: CGPoint(x: 200, y: 300), size: card, area: area)
+        XCTAssertEqual(side, .none)
+        XCTAssertEqual(c, CGPoint(x: 200, y: 300))
+    }
+
+    func testClampedInsideTheArea() {
+        let (c, side) = FloatLayout.settle(predicted: CGPoint(x: 20, y: -50), size: card, area: area)
+        XCTAssertEqual(side, .none, "30 % past the side does not tuck")
+        XCTAssertEqual(c, CGPoint(x: 108, y: 83))
+    }
+
+    func testTucksIntoEitherSide() {
+        let (r, rs) = FloatLayout.settle(predicted: CGPoint(x: 400, y: 300), size: card, area: area)
+        XCTAssertEqual(rs, .trailing)
+        XCTAssertEqual(r.x, 400 - FloatLayout.strip + 100)
+        let (l, ls) = FloatLayout.settle(predicted: CGPoint(x: -10, y: 300), size: card, area: area)
+        XCTAssertEqual(ls, .leading)
+        XCTAssertEqual(l.x, FloatLayout.strip - 100)
+        XCTAssertEqual(l.y, 300)
+    }
+
+    func testStoredPositionRoundTrips() {
+        let p = CGPoint(x: 150, y: 400)
+        let f = FloatLayout.fractions(p, size: card, area: area)
+        let back = FloatLayout.center(fx: f.fx, fy: f.fy, side: .none, size: card, area: area)
+        XCTAssertEqual(back.x, p.x, accuracy: 0.001)
+        XCTAssertEqual(back.y, p.y, accuracy: 0.001)
+        // Nonsense stored values still land on screen.
+        let odd = FloatLayout.center(fx: .nan, fy: 7, side: .none, size: card, area: area)
+        XCTAssertEqual(odd, CGPoint(x: 292, y: 517))
+        // A tiny area does not produce NaN.
+        let tiny = FloatLayout.center(fx: 0.5, fy: 0.5, side: .none, size: card, area: CGSize(width: 10, height: 10))
+        XCTAssertFalse(tiny.x.isNaN || tiny.y.isNaN)
+    }
+
+    func testStackOrder() {
+        let s = FloatLayout.stack(ids: ["a", "b", "c", "d"], selected: "c")
+        XCTAssertEqual(s.map(\.id), ["c", "d", "a"])
+        XCTAssertEqual(s.map(\.depth), [0, 1, 2])
+        XCTAssertEqual(FloatLayout.stack(ids: ["a", "b"], selected: "b").map(\.id), ["b", "a"])
+        XCTAssertTrue(FloatLayout.stack(ids: [], selected: nil).isEmpty)
+        XCTAssertTrue(FloatLayout.stack(ids: ["a"], selected: "zz").isEmpty)
+    }
 }

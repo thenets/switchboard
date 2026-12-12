@@ -63,6 +63,14 @@ struct API: Sendable {
         return r["screen"] ?? ""
     }
 
+    /// Asks the server to size the session's terminal to cols×rows while
+    /// the phone shows it (a lease: renew within 10 s). 0 gives it back.
+    /// Returns the size the terminal has now (clamped by the server).
+    func resize(session: String, cols: Int, rows: Int) async throws -> (cols: Int, rows: Int) {
+        let r: [String: Int] = try await call("POST", "/sessions/\(session)/size", body: ["cols": cols, "rows": rows])
+        return (r["cols"] ?? 0, r["rows"] ?? 0)
+    }
+
     func send(session: String, text: String) async throws {
         _ = try await sendTask(session: session, text: text)
     }
@@ -83,7 +91,7 @@ struct API: Sendable {
         conn.stream("/events", token: token)
     }
 
-    private func call<T: Decodable>(_ method: String, _ path: String, body: [String: String]? = nil) async throws -> T {
+    private func call<T: Decodable>(_ method: String, _ path: String, body: (any Encodable & Sendable)? = nil) async throws -> T {
         try await conn.call(method, path, token: token, body: body)
     }
 }
@@ -131,7 +139,7 @@ final class Connection: Sendable {
         }
     }
 
-    func call<T: Decodable>(_ method: String, _ path: String, token: String?, body: [String: String]? = nil) async throws -> T {
+    func call<T: Decodable>(_ method: String, _ path: String, token: String?, body: (any Encodable & Sendable)? = nil) async throws -> T {
         guard base.hasPrefix("https://"), let url = URL(string: base + path) else {
             throw APIError(message: "Bad server address: \(base)")
         }

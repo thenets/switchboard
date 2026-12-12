@@ -61,7 +61,29 @@ targets:
         "CODE_SIGN_STYLE[sdk=iphonesimulator*]": Manual
         "CODE_SIGN_IDENTITY[sdk=iphonesimulator*]": "-"
         "DEVELOPMENT_TEAM[sdk=iphonesimulator*]": ""
+  # Drives the real app against the live server (make ios-uitest).
+  SwitchboardUITests:
+    type: bundle.ui-testing
+    platform: iOS
+    sources: [UITests]
+    dependencies:
+      - target: Switchboard
+    settings:
+      base:
+        GENERATE_INFOPLIST_FILE: YES
+        TEST_TARGET_NAME: Switchboard
+        "CODE_SIGN_STYLE[sdk=iphonesimulator*]": Manual
+        "CODE_SIGN_IDENTITY[sdk=iphonesimulator*]": "-"
+        "DEVELOPMENT_TEAM[sdk=iphonesimulator*]": ""
 schemes:
+  SwitchboardUI:
+    build:
+      targets:
+        Switchboard: all
+        SwitchboardUITests: [test]
+    test:
+      config: Debug
+      targets: [SwitchboardUITests]
   Switchboard:
     build:
       targets:

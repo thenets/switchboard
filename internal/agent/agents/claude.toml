@@ -17,7 +17,7 @@ interrupt = ["Escape"]
 [screen]
 # Regexes over the visible screen, checked in this order:
 # a prompt (waiting on Luiz) first, then busy, then ready.
-busy = "esc to interrupt"
+busy = "esc\\s+to\\s+interrupt"   # \s+: may wrap in a narrow terminal
 ready = "(?m)^❯[ \\x{00a0}]"   # Claude puts a no-break space after ❯
 
 # Prompts that need a human answer. `switchboard approve|deny` sends these keys.

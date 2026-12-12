@@ -71,3 +71,27 @@ func TestParseRejectsBadFiles(t *testing.T) {
 		t.Error("prompt without match accepted")
 	}
 }
+
+// A phone can narrow a terminal (to min_cols): the busy line may then wrap.
+func TestBusyLineWrappedInANarrowTerminal(t *testing.T) {
+	defs, err := LoadAll("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	claude := "✻ Pondering… (12s · ↓ 1.2k tokens · esc to\n  interrupt)\n\n❯ \n"
+	if got := defs["claude"].Classify(claude).State; got != Busy {
+		t.Fatalf("claude wrapped busy line read as %s", got)
+	}
+	opencode := "  ┃  Build · Big Pickle\n  ⬝⬝⬝■■  esc\n  interrupt   ctrl+p commands\n"
+	if got := defs["opencode"].Classify(opencode).State; got != Busy {
+		t.Fatalf("opencode wrapped busy line read as %s", got)
+	}
+	for name, d := range defs {
+		if d.Screen.MinCols < 60 {
+			t.Errorf("%s: min_cols %d is too narrow", name, d.Screen.MinCols)
+		}
+	}
+	if defs["opencode"].Screen.MinCols != 70 || defs["claude"].Screen.MinCols != 80 {
+		t.Errorf("min_cols: opencode %d, claude %d", defs["opencode"].Screen.MinCols, defs["claude"].Screen.MinCols)
+	}
+}

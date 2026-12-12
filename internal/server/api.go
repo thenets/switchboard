@@ -75,6 +75,19 @@ func (s *Server) Handler() http.Handler {
 		scr, err := s.Screen(r.PathValue("id"))
 		reply(w, map[string]string{"screen": scr}, err)
 	})
+	// The iPhone sizes a worker's terminal to its screen while it shows it
+	// (owner only: a narrow terminal is the phone's view, not an agent's).
+	handle("POST /sessions/{id}/size", owner, func(w http.ResponseWriter, r *http.Request) {
+		var in struct {
+			Cols int `json:"cols"`
+			Rows int `json:"rows"`
+		}
+		if !decode(w, r, &in) {
+			return
+		}
+		cols, rows, err := s.Resize(r.PathValue("id"), in.Cols, in.Rows)
+		reply(w, map[string]int{"cols": cols, "rows": rows}, err)
+	})
 	handle("GET /sessions/{id}/attach", owner, func(w http.ResponseWriter, r *http.Request) {
 		argv, err := s.Attach(r.PathValue("id"))
 		reply(w, map[string][]string{"command": argv}, err)

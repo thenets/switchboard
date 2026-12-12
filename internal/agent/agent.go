@@ -58,6 +58,9 @@ type Def struct {
 	Screen struct {
 		Busy  string `toml:"busy"`
 		Ready string `toml:"ready"`
+		// MinCols is the narrowest terminal (a phone asks for one sized to
+		// it) at which busy, ready and prompts are still recognised.
+		MinCols int `toml:"min_cols"`
 	} `toml:"screen"`
 	Prompts []*Prompt `toml:"prompts"`
 	// Container, when set, runs Command inside a sandboxed container.
@@ -95,6 +98,9 @@ func Parse(data []byte) (*Def, error) {
 	}
 	if d.Container != nil && d.Container.Image == "" {
 		return nil, fmt.Errorf("[container] needs an image")
+	}
+	if d.Screen.MinCols == 0 {
+		d.Screen.MinCols = 80
 	}
 	if len(d.Keys.Submit) == 0 {
 		d.Keys.Submit = []string{"Enter"}

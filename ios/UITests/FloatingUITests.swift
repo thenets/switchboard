@@ -1,0 +1,70 @@
+import XCTest
+
+/// The floating worker cards in the real app, against the live server
+/// (the simulator must be paired; two or more workers running).
+@MainActor
+final class FloatingUITests: XCTestCase {
+    func testCardMovesShufflesTucksAndOpens() throws {
+        let app = XCUIApplication()
+        let main = ProcessInfo.processInfo.environment["SB_MAIN"].flatMap { $0.isEmpty ? nil : $0 } ?? "sdc42e0"
+        app.launchEnvironment = ["SB_OPEN": main, "SB_FLOAT_RESET": "1"]
+        app.launch()
+
+        let card = app.otherElements["floatCard"]
+        XCTAssertTrue(card.waitForExistence(timeout: 15), "no floating card")
+        let title = app.staticTexts["floatTitle"]
+        XCTAssertTrue(title.waitForExistence(timeout: 5))
+        let screen = app.frame
+        XCTAssertGreaterThan(card.frame.midX, screen.midX, "starts on the right")
+        shot("1-card")
+
+        // 1. Drag it anywhere: to the middle of the screen.
+        card.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.08))
+            .press(forDuration: 0.1, thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.55)),
+                   withVelocity: .slow, thenHoldForDuration: 0.3)
+        sleep(1)
+        XCTAssertEqual(card.frame.midX, screen.midX, accuracy: 30, "moved to the middle")
+        // Grabbed 8 % down the card: its center lands that far below the drop point.
+        XCTAssertEqual(card.frame.midY, screen.height * 0.55 + card.frame.height * 0.42, accuracy: 30)
+        shot("2-moved")
+
+        // 2. Flip: the next worker comes to the front.
+        let first = title.label
+        app.buttons["Next worker"].firstMatch.tap()
+        sleep(1)
+        XCTAssertNotEqual(title.label, first, "flipped to another worker")
+        shot("3-flipped")
+        app.buttons["Previous worker"].firstMatch.tap()
+        sleep(1)
+        XCTAssertEqual(title.label, first, "and back")
+
+        // 3. Push it into the right side: only a strip shows.
+        card.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.08))
+            .press(forDuration: 0.1, thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.99, dy: 0.4)),
+                   withVelocity: .fast, thenHoldForDuration: 0)
+        let strip = app.buttons["floatStrip"].exists ? app.buttons["floatStrip"] : app.otherElements["floatStrip"]
+        XCTAssertTrue(strip.waitForExistence(timeout: 5), "tucked strip")
+        sleep(1)
+        XCTAssertGreaterThan(card.frame.minX, screen.maxX - 40, "only the strip on screen")
+        shot("4-tucked")
+
+        // Tap the strip: it comes back.
+        strip.tap()
+        sleep(1)
+        XCTAssertLessThanOrEqual(card.frame.maxX, screen.maxX, "back on screen")
+        shot("5-back")
+
+        // 4. Tap the card: the worker's terminal opens, sized to the phone.
+        card.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+        XCTAssertTrue(app.buttons["Chat"].firstMatch.waitForExistence(timeout: 5), "terminal page")
+        sleep(4)
+        shot("6-terminal")
+    }
+
+    private func shot(_ name: String) {
+        let a = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+        a.name = name
+        a.lifetime = .keepAlways
+        add(a)
+    }
+}
