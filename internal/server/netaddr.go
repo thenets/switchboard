@@ -5,9 +5,9 @@ import (
 	"net"
 )
 
-// No authentication: the server only ever listens on loopback, the local
-// network or a tailnet (CheckListenAddr). Fine for testing on a home
-// network; a token comes with the permissions gate (TN-476).
+// The server only ever listens on loopback, the local network or a tailnet
+// (CheckListenAddr; with --lan, ListenerSet picks the addresses by class,
+// netclass.go), and Guard refuses requests from anywhere else.
 
 // cgnat is 100.64.0.0/10, the range Tailscale hands out.
 var cgnat = &net.IPNet{IP: net.IPv4(100, 64, 0, 0), Mask: net.CIDRMask(10, 32)}
@@ -37,27 +37,4 @@ func CheckListenAddr(addr string) error {
 		return fmt.Errorf("listen address %q is not a private address; refusing to serve on it", addr)
 	}
 	return nil
-}
-
-// LANAddrs lists this machine's private, non-loopback IPv4 addresses
-// (Wi-Fi/Ethernet, and Tailscale when it is up).
-func LANAddrs() []string {
-	var out []string
-	ifaces, _ := net.Interfaces()
-	for _, ifc := range ifaces {
-		if ifc.Flags&net.FlagUp == 0 || ifc.Flags&net.FlagLoopback != 0 {
-			continue
-		}
-		addrs, _ := ifc.Addrs()
-		for _, a := range addrs {
-			ipn, ok := a.(*net.IPNet)
-			if !ok || ipn.IP.To4() == nil || ipn.IP.IsLinkLocalUnicast() {
-				continue
-			}
-			if PrivateIP(ipn.IP) {
-				out = append(out, ipn.IP.String())
-			}
-		}
-	}
-	return out
 }

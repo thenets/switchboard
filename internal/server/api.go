@@ -38,7 +38,7 @@ type callerKey struct{}
 func (s *Server) Handler() http.Handler {
 	m := http.NewServeMux()
 	handle := func(pattern string, need right, fn http.HandlerFunc) {
-		m.HandleFunc(pattern, func(w http.ResponseWriter, r *http.Request) {
+		m.HandleFunc(pattern, s.cfg.Limits.limit(pattern, func(w http.ResponseWriter, r *http.Request) {
 			if need != public {
 				c, err := s.caller(r)
 				if err != nil {
@@ -52,7 +52,7 @@ func (s *Server) Handler() http.Handler {
 				r = r.WithContext(context.WithValue(r.Context(), callerKey{}, c))
 			}
 			fn(w, r)
-		})
+		}))
 	}
 	handle("GET /agents", read, func(w http.ResponseWriter, r *http.Request) {
 		reply(w, s.agentList(), nil)
@@ -629,7 +629,7 @@ func (s *Server) Handler() http.Handler {
 			in.Name = "device"
 		}
 		code, exp, err := s.auth().NewCode(in.Name, in.Role, 10*time.Minute)
-		reply(w, map[string]any{"code": code, "expires": exp, "urls": s.cfg.RemoteURLs, "pin": s.cfg.Pin}, err)
+		reply(w, map[string]any{"code": code, "expires": exp, "urls": s.remoteURLs(), "pin": s.cfg.Pin}, err)
 	})
 	handle("POST /pair/claim", public, func(w http.ResponseWriter, r *http.Request) {
 		var in struct{ Code, Name string }
@@ -681,6 +681,14 @@ func (s *Server) Handler() http.Handler {
 }
 
 func (s *Server) auth() *auth.Store { return s.cfg.Auth }
+
+// remoteURLs are where devices reach the server now.
+func (s *Server) remoteURLs() []string {
+	if s.cfg.RemoteURLs == nil {
+		return []string{}
+	}
+	return s.cfg.RemoteURLs()
+}
 
 // caller authenticates r. Without an auth store (tests only) every caller is
 // an owner; cmd/switchboard always sets one.
@@ -908,6 +916,11 @@ func ok() map[string]bool { return map[string]bool{"ok": true} }
 
 func decode(w http.ResponseWriter, r *http.Request, v any) bool {
 	if err := json.NewDecoder(r.Body).Decode(v); err != nil {
+		var tooBig *http.MaxBytesError
+		if errors.As(err, &tooBig) {
+			fail(w, http.StatusRequestEntityTooLarge, fmt.Errorf("%w (at most %d bytes)", errTooLarge, tooBig.Limit))
+			return false
+		}
 		reply(w, nil, fmt.Errorf("bad request body: %w", err))
 		return false
 	}

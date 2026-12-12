@@ -262,16 +262,19 @@ func cmdDoctor(args []string) error {
 			}
 		}
 	}
-	var lan []string
+	var addrs []doctor.NetAddr
 	_, port, _ := net.SplitHostPort(defaultAddr)
-	for _, ip := range server.LANAddrs() {
-		lan = append(lan, net.JoinHostPort(ip, port))
+	for _, a := range server.Classify(server.Interfaces()) {
+		if a.Class == server.ClassLoopback || a.IP.IsLinkLocalUnicast() {
+			continue
+		}
+		addrs = append(addrs, doctor.NetAddr{Addr: net.JoinHostPort(a.IP.String(), port), Class: string(a.Class), Serve: a.Servable()})
 	}
 	sys := service.RealSystem()
 	e := doctor.Env{
 		GOOS: runtime.GOOS, User: loginName(), Version: version.Version,
 		StateDir: *state, ConfigDir: configDir(), RepoDir: repoDir(), Layout: userLayout(),
-		Addr: defaultAddr, LANAddrs: lan, Images: images,
+		Addr: defaultAddr, Addrs: addrs, Images: images,
 		LookPath: exec.LookPath, Run: timeoutRunner{10 * time.Second}, Stat: os.Stat, Busy: sys.Busy,
 		Health: localHealth, FreeBytes: freeBytes,
 	}
@@ -338,6 +341,16 @@ func localHealth() (doctor.HealthReport, error) {
 	for _, ch := range h.Checks {
 		if !ch.OK {
 			r.Failing = append(r.Failing, ch.Name+": "+ch.Detail)
+		}
+		if ch.Name == "listeners" {
+			// A list of {addr, class} since step 5 (a count before).
+			var ls []server.Listener
+			if b, err := json.Marshal(ch.Value); err == nil && json.Unmarshal(b, &ls) == nil {
+				r.Listeners = []doctor.NetAddr{}
+				for _, l := range ls {
+					r.Listeners = append(r.Listeners, doctor.NetAddr{Addr: l.Addr, Class: string(l.Class)})
+				}
+			}
 		}
 	}
 	return r, nil

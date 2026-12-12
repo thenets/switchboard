@@ -12,7 +12,6 @@ import (
 	"net/http"
 	"os"
 	"strings"
-	"sync/atomic"
 	"time"
 
 	"switchboard/internal/server"
@@ -37,20 +36,6 @@ func gracefulStop(srv *server.Server, stop func(), servers []*http.Server, runDo
 		slog.Info("stopped cleanly", "took", time.Since(start).Round(time.Millisecond).String())
 	}
 	return failed
-}
-
-// listenersCheck: every address serve listens on still serves.
-func listenersCheck(addrs []string, up []atomic.Bool) server.Check {
-	var down []string
-	for i, a := range addrs {
-		if !up[i].Load() {
-			down = append(down, a)
-		}
-	}
-	if len(down) > 0 {
-		return server.Check{Name: "listeners", Detail: "not serving: " + strings.Join(down, ", "), Value: len(addrs) - len(down)}
-	}
-	return server.Check{Name: "listeners", OK: true, Detail: strings.Join(addrs, ", "), Value: len(addrs)}
 }
 
 // cmdVersion prints this binary's version (not the server's: GET /version).

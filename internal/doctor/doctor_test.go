@@ -68,7 +68,8 @@ func healthyMac() *world {
 			"launchctl print user/501/" + service.WatchdogLabel: "user/501/org.thenets.switchboard.watchdog = {\n\tstate = not running\n}",
 		},
 		busy: true,
-		hrep: &HealthReport{OK: true, Version: "1.4.0", Build: 812},
+		hrep: &HealthReport{OK: true, Version: "1.4.0", Build: 812, Listeners: []NetAddr{
+			{Addr: "127.0.0.1:7317", Class: "loopback"}, {Addr: "192.168.50.16:7317", Class: "lan"}, {Addr: "100.80.0.7:7317", Class: "tailnet"}}},
 		free: 50 << 30,
 	}
 	home := "/Users/ana"
@@ -85,7 +86,7 @@ func healthyMac() *world {
 		GOOS: "darwin", User: "ana", Version: "1.4.0",
 		StateDir: home + "/.local/state/switchboard", ConfigDir: home + "/.config/switchboard",
 		RepoDir: "/Users/ana/projects/switchboard", Layout: l,
-		Addr: "127.0.0.1:7317", LANAddrs: []string{"192.168.50.16:7317"},
+		Addr: "127.0.0.1:7317", Addrs: []NetAddr{{"192.168.50.16:7317", "lan", true}, {"192.168.64.1:7317", "docker-vm", false}},
 		Images: []string{"switchboard-opencode:2.5.1-relay1", "switchboard-main:1"},
 	}
 	return w
@@ -310,5 +311,34 @@ func TestDisk(t *testing.T) {
 	w.free = 1 << 30
 	if r := find(t, w.results(), "disk"); r.Level != Warn {
 		t.Errorf("%+v", r)
+	}
+}
+
+func TestListenersByClass(t *testing.T) {
+	w := healthyMac()
+	rs := w.results()
+	if r := find(t, rs, "listen"); r.Level != Info || r.Detail != "with --lan: 127.0.0.1:7317 (loopback), 192.168.50.16:7317 (lan); never served: 192.168.64.1:7317 (docker-vm)" {
+		t.Errorf("listen %+v", r)
+	}
+	if r := find(t, rs, "listeners"); r.Level != OK || r.Detail != "127.0.0.1:7317 (loopback), 192.168.50.16:7317 (lan), 100.80.0.7:7317 (tailnet)" {
+		t.Errorf("listeners %+v", r)
+	}
+
+	// A listener on a public address: a warning, with the fix.
+	w.hrep.Listeners = append(w.hrep.Listeners, NetAddr{Addr: "203.0.113.9:7317", Class: "public"})
+	if r := find(t, w.results(), "listeners"); r.Level != Warn || !strings.Contains(r.Why, "203.0.113.9:7317") || r.Fix != "switchboard install --lan" {
+		t.Errorf("public listener %+v", r)
+	}
+	// An older build still on the Docker VM's bridge.
+	w.hrep.Listeners = []NetAddr{{Addr: "127.0.0.1:7317", Class: "loopback"}, {Addr: "192.168.64.1:7317", Class: "docker-vm"}}
+	if r := find(t, w.results(), "listeners"); r.Level != Warn || !strings.Contains(r.Why, "Docker VM") {
+		t.Errorf("docker-vm listener %+v", r)
+	}
+	// A server too old to list its listeners, or none running: no line.
+	w.hrep.Listeners = nil
+	for _, r := range w.results() {
+		if r.Name == "listeners" {
+			t.Errorf("listeners shown without a report: %+v", r)
+		}
 	}
 }

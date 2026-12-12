@@ -91,9 +91,13 @@ type Config struct {
 	// Auth checks every API call's token; nil (tests only) lets all in.
 	Auth *auth.Store
 	// Pin is the server's TLS key pin, and RemoteURLs where devices reach
-	// it: both go into pairing codes.
+	// it now (the listeners follow the interfaces): both go into pairing
+	// codes. RemoteURLs may be nil.
 	Pin        string
-	RemoteURLs []string
+	RemoteURLs func() []string
+	// Limits caps request bodies and sets per-request write deadlines
+	// (limits.go); the zero value means DefaultLimits.
+	Limits Limits
 	// AgentEnv is extra environment for a host agent session (how its
 	// `switchboard speak` reaches and authenticates to this server).
 	AgentEnv func(session string) map[string]string
@@ -188,6 +192,9 @@ func New(cfg Config) (*Server, error) {
 	}
 	if cfg.ChannelIdleStop == 0 {
 		cfg.ChannelIdleStop = 30 * time.Minute
+	}
+	if cfg.Limits.SmallBody == 0 {
+		cfg.Limits = DefaultLimits()
 	}
 	if err := os.MkdirAll(cfg.StateDir, 0o700); err != nil {
 		return nil, err

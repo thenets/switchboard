@@ -22,7 +22,6 @@ import (
 	"os/signal"
 	"path/filepath"
 	"strings"
-	"sync/atomic"
 	"syscall"
 	"text/tabwriter"
 	"time"
@@ -46,9 +45,11 @@ Server:
   serve [--addr HOST:PORT]... [--lan] [--state DIR]
                                            run the server (sessions outlive it);
                                            --lan also listens on this machine's
-                                           LAN/Tailscale addresses. Private
-                                           addresses only, TLS only, and every
-                                           call needs a paired client's token.
+                                           LAN and Tailscale addresses, as they
+                                           come and go (never the Docker VM's
+                                           bridge or a public address). Clients
+                                           from elsewhere get 403. TLS only, and
+                                           every call needs a paired client's token.
         [--no-sandbox] [--tmux-socket NAME] [--client-config FILE]
                                            a test server: no container agents,
                                            and the Docker VM's firewall left alone
@@ -313,7 +314,7 @@ func serve(args []string) (err error) {
 		addrs = append(addrs, v)
 		return nil
 	})
-	lan := fs.Bool("lan", false, "also listen on this machine's private LAN/Tailscale addresses (same port)")
+	lan := fs.Bool("lan", false, "also listen on this machine's LAN and Tailscale addresses, followed as they change (same port)")
 	state := fs.String("state", defaultStateDir(), "state directory")
 	agentsDir := fs.String("agents", filepath.Join(configDir(), "agents"), "extra agent key files")
 	socket := fs.String("tmux-socket", "switchboard", "tmux socket name holding the sessions")
@@ -341,17 +342,21 @@ func serve(args []string) (err error) {
 	if len(addrs) == 0 {
 		addrs = []string{defaultAddr}
 	}
+	_, port, err := net.SplitHostPort(addrs[0])
+	if err != nil {
+		return err
+	}
+	// The certificate names the addresses of today; clients pin the key,
+	// not the names, so an address that comes later needs no new one.
+	hosts := []string{}
 	if *lan {
-		_, port, err := net.SplitHostPort(addrs[0])
-		if err != nil {
-			return err
-		}
-		for _, ip := range server.LANAddrs() {
-			addrs = append(addrs, net.JoinHostPort(ip, port))
+		for _, a := range server.Classify(server.Interfaces()) {
+			if a.Servable() {
+				hosts = append(hosts, a.IP.String())
+			}
 		}
 	}
 	local := "" // the address agents on this machine use
-	var remote, hosts []string
 	for _, a := range addrs {
 		if err := server.CheckListenAddr(a); err != nil {
 			return err
@@ -362,8 +367,6 @@ func serve(args []string) (err error) {
 			if local == "" {
 				local = a
 			}
-		} else {
-			remote = append(remote, "https://"+a)
 		}
 	}
 	if local == "" {
@@ -430,6 +433,18 @@ func serve(args []string) (err error) {
 	if err != nil {
 		return fmt.Errorf("machines: %w", err)
 	}
+	// The listeners (docs/production.md, step 5): --addr always, and with
+	// --lan the LAN and tailnet addresses as they come and go; never the
+	// Docker VM's network or a public address. Guard answers 403 to a
+	// request from anywhere else.
+	guard := &server.Guard{}
+	var handler http.Handler
+	listeners := &server.ListenerSet{
+		Port: port, Fixed: addrs, Follow: *lan, Guard: guard,
+		NewServer: func(a string) *http.Server {
+			return server.NewHTTPServer(a, handler, tlsx.ServerConfig(cert), server.DefaultTimeouts())
+		},
+	}
 	srv, err := server.New(server.Config{
 		Machines:    server.Hub(mgr),
 		StateDir:    *state,
@@ -443,7 +458,7 @@ func serve(args []string) (err error) {
 		AllowHost:   *allowHost,
 		Auth:        store,
 		Pin:         pin,
-		RemoteURLs:  remote,
+		RemoteURLs:  listeners.RemoteURLs,
 		MainKeyFile: filepath.Join(configDir(), "anthropic-api-key"),
 		Titler:      server.HaikuTitler{KeyFile: filepath.Join(configDir(), "anthropic-api-key")},
 		Cleaner:     server.HaikuCleaner{KeyFile: filepath.Join(configDir(), "anthropic-api-key")},
@@ -468,37 +483,23 @@ func serve(args []string) (err error) {
 		srv.Run(ctx)
 	}()
 
-	handler := srv.Handler()
-	errs := make(chan error, len(addrs))
-	var servers []*http.Server
-	up := make([]atomic.Bool, len(addrs)) // listener i still serves (GET /health)
-	for i, a := range addrs {
-		ln, err := net.Listen("tcp", a)
-		if err != nil {
-			return err
-		}
-		hs := &http.Server{Addr: a, Handler: handler, TLSConfig: tlsx.ServerConfig(cert), ReadHeaderTimeout: 10 * time.Second}
-		servers = append(servers, hs)
-		up[i].Store(true)
-		go func() {
-			err := hs.ServeTLS(ln, "", "")
-			up[i].Store(false)
-			errs <- err
-		}()
-		slog.Info("listening", "url", "https://"+a)
+	handler = guard.Wrap(srv.Handler())
+	if err := listeners.Start(); err != nil {
+		return err
 	}
-	srv.AddCheck(func() server.Check { return listenersCheck(addrs, up) })
+	go listeners.Run(ctx)
+	srv.AddCheck(listeners.Check)
 	slog.Info("ready; sessions keep running when the server stops", "state", *state, "agents", strings.Join(agent.Names(defs), ","))
 	slog.Info("pair another client with: switchboard pair", "tls_pin", tlsx.Short(pin), "paired", len(store.Devices()))
 	var failed error
 	select {
 	case <-ctx.Done():
-	case err := <-errs:
+	case err := <-listeners.Errors():
 		if !errors.Is(err, http.ErrServerClosed) {
 			failed = err
 		}
 	}
-	return gracefulStop(srv, stop, servers, runDone, failed)
+	return gracefulStop(srv, stop, listeners.Close(), runDone, failed)
 }
 
 // defaultNodeDir is where the sb-node builds ship: share/switchboard/sb-node

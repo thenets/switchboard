@@ -48,6 +48,18 @@ type HealthReport struct {
 	Version string
 	Build   int
 	Failing []string // "name: detail" of each failing check
+	// Listeners is what the server listens on (its "listeners" check);
+	// nil from a server too old to say.
+	Listeners []NetAddr
+}
+
+// NetAddr is an address with its network class (internal/server's
+// NetClass: loopback, lan, tailnet, docker-vm, public).
+type NetAddr struct {
+	Addr  string
+	Class string
+	// Serve: serve --lan listens on it (Addrs only).
+	Serve bool
 }
 
 // Env is everything doctor looks at.
@@ -59,9 +71,9 @@ type Env struct {
 	ConfigDir string
 	RepoDir   string // the switchboard checkout this binary was built in, if known
 	Layout    service.Layout
-	Addr      string   // serve's loopback address
-	LANAddrs  []string // what --lan would add
-	Images    []string // the container agents' images
+	Addr      string    // serve's loopback address
+	Addrs     []NetAddr // this machine's addresses on serve's port, classified
+	Images    []string  // the container agents' images
 
 	LookPath  func(string) (string, error)
 	Run       service.Runner
@@ -132,6 +144,9 @@ func Run(e Env) []Result {
 	}
 	add(e.health(running))
 	add(e.listen(running))
+	if r, ok := e.listeners(); ok {
+		add(r)
+	}
 	add(e.logs())
 	return rs
 }
@@ -393,19 +408,61 @@ func (e Env) health(running bool) Result {
 }
 
 func (e Env) listen(running bool) Result {
-	all := append([]string{e.Addr}, e.LANAddrs...)
 	if !running && e.Busy(e.Addr) {
 		return Result{Name: "listen", Level: Warn, Detail: e.Addr + " is held by a server that the service didn't start",
 			Why: "A server started by hand is not restarted after a crash or a reboot. Let install stop it and take over:",
 			Fix: "switchboard install --lan --takeover"}
 	}
-	d := "loopback " + e.Addr
-	if len(e.LANAddrs) > 0 {
-		d = "with --lan: " + strings.Join(all, ", ")
-	} else {
-		d += "; no private LAN or Tailscale address for --lan"
+	served := []string{e.Addr + " (loopback)"}
+	var skipped []string
+	for _, a := range e.Addrs {
+		switch {
+		case a.Serve:
+			served = append(served, a.Addr+" ("+a.Class+")")
+		case a.Class != "loopback":
+			skipped = append(skipped, a.Addr+" ("+a.Class+")")
+		}
+	}
+	d := "with --lan: " + strings.Join(served, ", ")
+	if len(served) == 1 {
+		d = "loopback " + e.Addr + "; no private LAN or Tailscale address for --lan"
+	}
+	if len(skipped) > 0 {
+		d += "; never served: " + strings.Join(skipped, ", ")
 	}
 	return Result{Name: "listen", Level: Info, Detail: d}
+}
+
+// listeners is what the running server listens on, each with its class:
+// a warning if one is on a public address (or, from an older build, on
+// the Docker VM's network).
+func (e Env) listeners() (Result, bool) {
+	h, err := e.Health()
+	if err != nil || h.Listeners == nil {
+		return Result{}, false
+	}
+	var parts, public, vm []string
+	for _, l := range h.Listeners {
+		parts = append(parts, l.Addr+" ("+l.Class+")")
+		switch l.Class {
+		case "public":
+			public = append(public, l.Addr)
+		case "docker-vm":
+			vm = append(vm, l.Addr)
+		}
+	}
+	r := Result{Name: "listeners", Level: OK, Detail: strings.Join(parts, ", ")}
+	switch {
+	case len(public) > 0:
+		r.Level = Warn
+		r.Why = "The server listens on a public address (" + strings.Join(public, ", ") + "): the internet may reach it. Its filter refuses those requests (403), but it should not listen there at all. Drop that --addr and reinstall:"
+		r.Fix = "switchboard install --lan"
+	case len(vm) > 0:
+		r.Level = Warn
+		r.Why = "The server listens on the Docker VM's network (" + strings.Join(vm, ", ") + "): it is an older build. Install this one:"
+		r.Fix = "switchboard install --lan"
+	}
+	return r, true
 }
 
 func (e Env) logs() Result {
