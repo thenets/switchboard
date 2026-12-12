@@ -297,6 +297,8 @@ width and the lower position.
 | Tap ↑ with text | Sends (not shown in the main chat) |
 | Tap the voice button | Starts a voice conversation (6.6) |
 | Tap mic during a conversation | Mutes (not shown; implied by the button) |
+| Long-press mic during a conversation | A menu with the "Interrupt by talking" switch (not in the video; Decisions) |
+| Talk while the reply is read | Cuts the reply; the orb goes to listening (not in the video; Decisions) |
 | Tap × during a conversation | Ends it; the "Conversation ended · Ns" row replaces the orb (6.11) |
 | Tap 👍 / 👎 | Rates the conversation (not shown) |
 | Tap × on the ended row | Dismisses it (not shown) |
@@ -722,6 +724,16 @@ says why.
   31 pt at full voice, its neighbours ≈70 %, the ends stay 3.5–5.7 pt
   dots), each pill jittered per drawing.
 - **Mute** shows `mic.slash`, swapped with `.symbolEffect(.replace)`.
+- **Barge-in** (`docs/voice-call.md`, "Barge-in"). Neither recording
+  shows Luiz talking over a reply (video 1's conversation, 49.9–65.2 s, is
+  listen → think → speak → end; video 2 has no voice), and it is audio, so
+  nothing new is drawn: the orb goes from speaking to listening by the
+  ordinary turn change, the listening size on the next `motion.boil`
+  drawing, pills instead of the wave, bright → dim with `motion.orbColor`.
+  No "your turn" tone: he is already talking. The on/off switch
+  ("Interrupt by talking", on by default) is a context menu on the mic
+  disc: the disc that is about the microphone, and out of the way of a tap
+  (which still mutes).
 - **Ended row.** A chosen 👍 / 👎 is the filled symbol in `iconPrimary`;
   unchosen ones stay `iconSecondary`. × dismisses it with the reverse of
   its entrance (down 19 pt and fade, `motion.fade`).

@@ -41,15 +41,111 @@ anything. The call goes on until he ends it.
   microphone waits for words takes the turn at once; while Luiz is talking,
   it waits until his turn is sent. Then a "your turn" tone, and listening
   again.
-- Half-duplex: the microphone gets nothing while the phone talks (and for
-  250 ms after, the room's echo). A tap cuts a long reply short. Voice
-  barge-in (echo cancellation) would need the speech routed through the
-  engine's voice-processing unit; not in this step.
+- **Barge-in**: Luiz can talk over a reply. The phone stops speaking at
+  once and what he says is his next turn (below). With barge-in off the
+  call is half-duplex as before: the microphone's words go nowhere while
+  the phone talks (and for 250 ms after, the room's echo), and only a tap
+  cuts a long reply short.
 
 Replies come from the server's event stream (`GET /events`: `speak`,
 `task.*`, `session.*`), which pings every 15 s; after each (re)connect the
 app reads the task list once, so nothing said while it was offline is lost,
 and repeats are dropped by task id.
+
+## Barge-in: talking over a reply
+
+Luiz, on a call: "I cannot interrupt in the middle of the phrase … I want
+to be able to, during the response, say something and then just continue
+the conversation." So while a reply is read, his voice cuts it.
+
+How it was before. Replies are spoken on the phone (`AVSpeechSynthesizer`
+renders them, the call's engine plays them; the server sends text, not
+audio). The microphone's tap was always on and always measured, but the
+gate fed no recognition request while the phone talked, and the audio
+session had no echo cancellation (`.playAndRecord`, mode `.default`), so
+the phone's own voice reached the microphone almost as loud as his.
+
+**Echo cancellation.** With barge-in on, the call's engine turns on voice
+processing on its input node (`setVoiceProcessingEnabled(true)`, before the
+engine starts): Apple's echo canceller removes what the engine itself
+plays (the reply and the tones) from the microphone's signal. That is why
+the reply is played through the engine and not by the synthesizer: only
+audio played through the voice-processing unit is cancelled. The session
+keeps `.playAndRecord` with mode `.default` (not `.voiceChat`: same
+cancellation, but it would also force Bluetooth to narrow-band and lower
+the volume further). Other apps' audio is ducked as little as allowed
+(`duckingLevel .min`). The cost: voice processing plays a little quieter.
+If the engine refuses voice processing, the call runs without barge-in,
+as before. A reply the synthesizer has to speak itself (it rendered
+nothing) isn't cancelled, so it can't be interrupted by voice.
+
+**Detection.** A detector watches the microphone's level (`AudioLevel`,
+-55 dB → 0 … -15 dB → 1, per buffer, unsmoothed) every 25 ms while the
+phone speaks, and fires when:
+
+- the level is at or above **0.5** (≈ -35 dB RMS after echo cancellation:
+  speech at arm's length; the cancelled echo and a quiet room sit well
+  under it),
+- for **200 ms** in a row (a cough, a click, a door is shorter), where
+  dips under it of up to **100 ms** (gaps between syllables) don't reset
+  the count,
+- and at least **300 ms** after the phone started this reply (the echo
+  canceller adapts to the new sound in its first moments).
+
+Muted, asking for an approval, or between replies it doesn't listen.
+
+**What a barge-in does.**
+
+1. The reply stops (the player node is stopped, the synthesizer's late
+   buffers are dropped) and every queued reply is cleared.
+2. The phase goes straight from speaking to listening: no "your turn"
+   tone (he is already talking) and no 250 ms echo wait.
+3. A new recognition request opens at once, and the gate first hands it
+   the last **0.7 s** of microphone audio it kept (the pre-roll), so the
+   words he said before the detector fired (≥ 200 ms of them) are
+   recognised too. The pre-roll is kept only while no request is open and
+   barge-in is on.
+4. Until that turn ends, a reply that arrives doesn't take the turn back
+   (normally a reply takes a microphone that has heard nothing yet; here
+   the first words may not be recognised yet). It is queued and read after
+   his turn is sent.
+5. His turn ends and is sent like any other; the conversation goes on.
+
+A false trigger (a loud cough over 200 ms) costs the rest of that reply;
+the call then simply listens.
+
+**The server.** Nothing is sent about the cut. The reply is spoken on the
+phone, so stopping playback stops the whole of it; the server's
+`POST /sessions/{id}/interrupt` sends the agent its interrupt key, which
+would abort the main session's work, not just its speech, so it isn't
+used. The new turn carries no "(interrupted)" marker: the paste text is
+built on the server (`pasteText`), so a marker would need a new message
+field through `SendSpoken`; and his words usually say what he wants
+anyway. Left for later if the main session turns out to assume he heard
+the whole answer.
+
+**Visuals.** None new. The orb goes from speaking to listening on the
+same rules as any turn change: the disc takes the listening size on the
+next `motion.boil` drawing, the wave becomes the 15 pills that follow his
+voice, and the colour fades bright → dim with `motion.orbColor`. Neither
+reference recording shows an interruption (video 1's conversation,
+49.9–65.2 s, is listen → think → speak → end; video 2 has no voice at
+all), and it is mostly audio anyway.
+
+**The setting.** "Interrupt by talking", on by default
+(`UserDefaults` `voiceBargeIn`). A long press on the mic disc during a
+conversation shows it; the old session screen has it in its voice menu.
+Off: the detector stops at once; on: it takes effect from the next
+conversation (echo cancellation is set up when the call's audio starts,
+and without it the phone would interrupt itself). Off also gives back the
+old audio path (no voice processing) from the next conversation.
+
+**Code.** `BargeIn.swift`: `BargeInDetector` (the thresholds, a pure
+value fed levels and times), `BargeIn` (watches the call's phase, feeds
+the detector, fires `CallController.bargeIn()`), and the setting.
+`CallAudio`: voice processing and the pre-roll in the gate.
+`CallController.bargeIn()`: the cut and the turn. `VoiceMode` only
+creates and stops the watcher.
 
 ## Approving starts by voice
 
@@ -77,7 +173,8 @@ minutes with nothing said and nothing in flight.
 - One audio session and one `AVAudioEngine` for the whole call:
   `.playAndRecord`, mode `.default` (`.voiceChat` would lower the speech
   volume and force Bluetooth to narrow-band), `.defaultToSpeaker`,
-  `.allowBluetoothA2DP`. The input tap is installed once; a lock-guarded
+  `.allowBluetoothA2DP`. With barge-in on, the engine's input node has
+  voice processing (echo cancellation) on; see Barge-in. The input tap is installed once; a lock-guarded
   gate decides which recognition request gets the buffers. Restarting
   input between turns fails in the background, so it isn't done.
 - The tones are synthesized and played by a player node on the same engine
@@ -98,7 +195,10 @@ minutes with nothing said and nothing in flight.
   `ScriptEar` (tests).
 - `CallLine.swift`: `ServerLine`, the event stream turned into call events.
 - `CallView.swift`: the call screen (phone button on the main session).
+- `BargeIn.swift`: talking over a reply (see Barge-in).
 - `ios/Tests/CallTests.swift`: the controller with fakes (`make ios-test`).
+- `ios/Tests/BargeInTests.swift`: the detector and the barge-in turn, with
+  made-up levels and a fake clock.
 
 ## Testing
 
@@ -106,7 +206,12 @@ minutes with nothing said and nothing in flight.
   microphone; a reply waiting while Luiz talks; no double reading; a turn
   with no reply; a busy main session keeping the mic closed; approving by
   voice; only exact words approving; "end call"; silence until the idle
-  limit; a failed send.
+  limit; a failed send. Barge-in: speech over the threshold for 200 ms
+  cuts the reply and the queue and opens the microphone with no tone;
+  shorter bursts, quiet levels, the first 300 ms of a reply, a muted call
+  and the setting off don't; a reply arriving mid-barge-in waits.
+- Echo cancellation can only be checked on the iPhone:
+  `docs/manual-checklist/composer.md`, "Barge-in".
 - `SB_OPEN=<main> SB_CALL=1 SB_CALL_SAY="first|second|End call."`: a real
   call against the server and the main session, with scripted turns instead
   of recognition (speech recognition doesn't work in the iOS 27 Simulator).
@@ -116,6 +221,6 @@ minutes with nothing said and nothing in flight.
 
 ## Not in this step
 
-Voice barge-in while the phone talks, CallKit (the system call UI on the
+CallKit (the system call UI on the
 lock screen), notifications outside a call, replies read sentence by
 sentence as they stream.
