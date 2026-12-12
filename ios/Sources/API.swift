@@ -22,6 +22,10 @@ struct AgentSession: Decodable, Identifiable, Hashable, Sendable {
     var title_set: Bool? = nil
     /// Its last activity (a task ended, it started waiting...), RFC 3339.
     var active_at: String? = nil
+    /// The main session asked to close it and Luiz hasn't answered (RFC
+    /// 3339), with its one-line reason (StopRequests.swift).
+    var stop_asked: String? = nil
+    var stop_why: String? = nil
 
     /// What to call it on screen: the written title, else its name.
     var label: String {

@@ -9,6 +9,8 @@ struct SessionView: View {
     /// Worker starts waiting for Luiz. Shown on the main session's screen
     /// too: that is where he is when the main session asks for one.
     @State private var pendingStarts: [AgentSession] = []
+    /// Workers the main session asked to close (one card each).
+    @State private var pendingStops: [AgentSession] = []
     /// Live workers, floating over the main session's screen.
     @State private var workers: [AgentSession] = []
     @FocusState private var typing: Bool
@@ -64,6 +66,11 @@ struct SessionView: View {
                 ForEach(pendingStarts) { start in
                     PromptCard(session: start, busy: answering) { allow in
                         await answer(allow, for: start.id, prompt: "start")
+                    }
+                }
+                ForEach(pendingStops) { stop in
+                    PromptCard(session: stop, busy: answering, stop: true) { allow in
+                        await answer(allow, for: stop.id, prompt: StopRequests.prompt)
                     }
                 }
             }
@@ -209,6 +216,7 @@ struct SessionView: View {
             let all = try await s
             session = all.first { $0.id == sessionID }
             pendingStarts = all.filter { $0.id != sessionID && $0.status == "waiting" && $0.prompt == "start" }
+            pendingStops = StopRequests.pending(all)
             // Pending starts have no terminal yet; they have their cards below.
             // Only main's own workers: a channel's float on its own page.
             workers = all.filter { $0.isLive && $0.agent != "main" && $0.channel == nil
@@ -359,16 +367,21 @@ struct Exchange: View {
 struct PromptCard: View {
     let session: AgentSession
     let busy: Bool
+    /// The main session's request to close it, not a prompt on its screen.
+    var stop = false
     let answer: (Bool) async -> Void
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            Label(session.prompt == "start" ? "Start \(session.label) (\(session.agent), \(session.folder))?"
+            Label(stop ? StopRequests.title(session)
+                  : session.prompt == "start" ? "Start \(session.label) (\(session.agent), \(session.folder))?"
                   : "\((session.prompt ?? "prompt").capitalized) needs your answer",
                   systemImage: "exclamationmark.shield.fill")
                 .font(.headline)
                 .foregroundStyle(.orange)
-            if session.prompt == "start" {
+            if stop {
+                Text(.init(StopRequests.card(session))).font(.callout)
+            } else if session.prompt == "start" {
                 Text(session.prompt_text ?? "").font(.callout)
             } else {
                 ScrollView {
@@ -382,13 +395,13 @@ struct PromptCard: View {
                 Button(role: .destructive) {
                     Task { await answer(false) }
                 } label: {
-                    Text("Deny").frame(maxWidth: .infinity)
+                    Text(stop ? StopRequests.notNow : "Deny").frame(maxWidth: .infinity)
                 }
                 .buttonStyle(.bordered)
                 Button {
                     Task { await answer(true) }
                 } label: {
-                    Text("Approve").frame(maxWidth: .infinity)
+                    Text(stop ? StopRequests.allow : "Approve").frame(maxWidth: .infinity)
                 }
                 .buttonStyle(.borderedProminent)
                 .tint(.green)

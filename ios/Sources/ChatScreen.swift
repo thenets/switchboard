@@ -334,6 +334,8 @@ struct ChatScreen: View {
     /// Workers waiting for him to let them start, and the main session
     /// itself when it waits on a prompt.
     @State private var asks: [AgentSession] = []
+    /// Workers main asked to close, each its own confirmation (§7.5 item 10).
+    @State private var stops: [AgentSession] = []
     /// Channels main asked to create (under "ask"), waiting for his yes.
     @State private var pendingChannels: [Channel] = []
     @State private var loaded = false
@@ -359,7 +361,7 @@ struct ChatScreen: View {
             ScrollViewReader { proxy in
                 ScrollView {
                     VStack(alignment: .leading, spacing: 0) {
-                        if loaded && lines.isEmpty && asks.isEmpty && pendingChannels.isEmpty {
+                        if loaded && lines.isEmpty && asks.isEmpty && stops.isEmpty && pendingChannels.isEmpty {
                             Text("Nothing here yet.")
                                 .typeStyle(Typography.callout)
                                 .foregroundStyle(Theme.textSecondary)
@@ -372,6 +374,9 @@ struct ChatScreen: View {
                         }
                         ForEach(asks) { s in
                             askRows(s).padding(.top, Theme.gapMessages)
+                        }
+                        ForEach(stops) { s in
+                            stopAskRows(s).padding(.top, Theme.gapMessages)
                         }
                         ForEach(pendingChannels) { c in
                             channelAskRows(c).padding(.top, Theme.gapMessages)
@@ -513,6 +518,21 @@ struct ChatScreen: View {
         .accessibilityIdentifier("ask-\(s.id)")
     }
 
+    /// A worker main asked to close: "Close vita?", main's reason, and
+    /// Allow / Not now. One per session, each answered on its own.
+    @ViewBuilder private func stopAskRows(_ s: AgentSession) -> some View {
+        VStack(alignment: .leading, spacing: 0) {
+            NeedsRow(title: StopRequests.title(s)) { open(Route(id: s.id)) }
+            ReplyCard(text: StopRequests.card(s)).padding(.top, Theme.space8)
+            QuickReplies(options: [(StopRequests.allow, true), (StopRequests.notNow, false)], busy: answering) { allow in
+                await answer(s.id, allow, prompt: StopRequests.prompt)
+            }
+            .padding(.top, Theme.space16)
+        }
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("stopAsk-\(s.id)")
+    }
+
     /// A channel main asked to create: the same needs row, card and
     /// quick replies as any other question (TN-484 approval under "ask").
     @ViewBuilder private func channelAskRows(_ c: Channel) -> some View {
@@ -544,6 +564,7 @@ struct ChatScreen: View {
                 sessions = ChatSessions(byID: ChatDemo.sessions.merging(byID) { a, _ in a })
                 workers = all.filter { $0.isLive && $0.agent != "main" && $0.channel == nil }
                 asks = []
+                stops = []
                 pendingChannels = []
             } else if let channel = current {
                 let tasks = try await api.chatChannelTasks(channel.id)
@@ -552,12 +573,13 @@ struct ChatScreen: View {
                 workers = all.filter { $0.isLive && $0.channel == channel.id && $0.launching != true
                     && !($0.status == "waiting" && $0.prompt == "start") }
                 asks = []
+                stops = []
                 pendingChannels = []
             } else {
                 let main = all.first { $0.agent == "main" && $0.isLive } ?? all.first { $0.agent == "main" }
                 mainID = main?.id
                 sessions = ChatSessions(byID: byID)
-                guard let main else { lines = []; loaded = true; return }
+                guard let main else { lines = []; stops = []; loaded = true; return }
                 async let t = api.chatTasks(session: main.id)
                 async let r = api.chatChannelTasks("all")
                 async let c = api.channels()
@@ -571,6 +593,7 @@ struct ChatScreen: View {
                     && !($0.status == "waiting" && $0.prompt == "start") }
                 asks = all.filter { $0.id != main.id && $0.status == "waiting" && $0.prompt == "start" }
                     + (main.status == "waiting" ? [main] : [])
+                stops = StopRequests.pending(all)
             }
             if ChatDemo.floating {
                 workers = ChatDemo.floatWorkers + workers
