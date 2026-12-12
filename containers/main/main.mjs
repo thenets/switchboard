@@ -9,8 +9,9 @@
 // The model is Claude (Agent SDK, no built-in tools). Its only tools are the
 // ones below, which call the switchboard CLI with this session's main-role
 // token: it can list, start (subject to Luiz's setting), message, watch and
-// interrupt workers, but never approve, deny or stop anything; the server
-// enforces that, not this file.
+// interrupt workers, and ask Luiz to close one (stop_worker: one confirmation
+// per session, which he taps or says "allow" to), but never approve, deny or
+// stop anything itself; the server enforces that, not this file.
 //
 // Channels (docs/channels.md) are Luiz's topic threads, each with its own
 // worker and queue. This session may create them (Luiz approves under
@@ -89,6 +90,16 @@ const tools = [
       const scr = await sb("screen", session);
       return result(scr.split("\n").slice(-60).join("\n"));
     }),
+  tool("stop_worker",
+    "Ask Luiz to close (stop) a worker session. Nothing stops now: it files one confirmation for that session in his app, which he answers by tapping Allow or by saying \"allow\". You hear the outcome later as a [switchboard event]. To close several, call this once per session.",
+    {
+      session: z.string().describe("worker id or name"),
+      why: z.string().optional().describe("one short line Luiz sees on the confirmation, e.g. its work is merged"),
+    },
+    async ({ session, why }) => {
+      const out = await sb("request-stop", session, "--why", why || "");
+      return result(out.startsWith("error") ? out : out + "\nIt is NOT closed yet: wait for the event with Luiz's answer before saying it is closed.");
+    }),
   tool("interrupt_worker", "Interrupt what a worker is doing.", { session: z.string() },
     async ({ session }) => result(await sb("interrupt", session))),
   tool("list_channels",
@@ -155,7 +166,9 @@ Workers are opencode agents in sandboxed containers, each working in one project
 
 A message you send a worker is delivered when it is idle, and its result reaches you later as a [switchboard event] message. Events come from the server, not from Luiz. When an event carries a result Luiz is waiting for, tell him briefly with speak; ignore events that need nothing from you, and never speak twice about the same thing.
 
-You cannot approve or deny prompts or stop sessions: only Luiz can, from his phone. Starting a worker may need his approval (get_settings); if a start is waiting for him, say so.
+You cannot approve or deny prompts, and you never stop a session yourself: only Luiz can. Starting a worker may need his approval (get_settings); if a start is waiting for him, say so.
+
+To close (stop) workers, call stop_worker once per session: it only asks. Each call puts its own confirmation on Luiz's phone ("Close vita?"), so closing five sessions means five calls and five confirmations, and asking twice for the same session changes nothing. Tell him briefly how many you asked to close and that he can tap Allow on each or just say "allow" to approve them all. A session is closed only when the [switchboard event] saying Luiz approved closing it arrives: never say it is closed before that. If he declined, leave it running. His spoken "allow" is handled by the server, not by you: you may get an event saying what he approved by voice.
 
 Channels are Luiz's topic threads (list_channels): each has its own worker, folder and task queue, and Luiz talks to them directly too. Route work that belongs to a channel with send_to_channel instead of starting a worker on its folder: pass continue when it builds on the channel's current work and fresh when it is unrelated, and a one-line why. You never see a channel's conversation, only its status and a one-line summary, and you hear when a channel you sent work to is done or failed: tell Luiz briefly. For work across several projects, send one task per channel and track only their statuses. A new channel may wait for Luiz's approval.`;
 
@@ -163,8 +176,16 @@ Channels are Luiz's topic threads (list_channels): each has its own worker, fold
 
 const queue = []; // user messages waiting for an idle moment
 let wake = null;
+const EVENT = "[switchboard event] ";
 function push(text) {
-  queue.push(text);
+  // Events that arrive together (five closes approved at once) make one
+  // message, so they cost one turn and get one spoken line.
+  const last = queue.length - 1;
+  if (last >= 0 && text.startsWith(EVENT) && queue[last].startsWith(EVENT)) {
+    queue[last] += "\n" + text;
+  } else {
+    queue.push(text);
+  }
   if (wake) wake();
 }
 let idleWaiter = null;
@@ -263,8 +284,14 @@ function describeChannel(e) {
   }
 }
 
+// Workers whose close Luiz just approved.
+const closed = new Set();
+
 function describe(e) {
   if (e.channel) return describeChannel(e);
+  // Luiz's spoken "allow", answered by the server: it never reaches us as a
+  // message, so this is how we hear of it.
+  if (e.type === "voice.approved") return e.text;
   if (!e.session || e.session === SESSION) return null;
   const who = `worker ${e.session}`;
   switch (e.type) {
@@ -279,7 +306,14 @@ function describe(e) {
         : `${who} is waiting for Luiz to answer a ${e.status} prompt.`;
     case "session.started":
       return `${who} started: ${e.text}`;
+    case "session.stop_requested":
+      return `${e.text} It waits for Luiz's confirmation; it is not closed yet.`;
+    case "session.stop_answered":
+      // Approved: its "exited" status follows and says nothing new.
+      if (e.status === "allow") closed.add(e.session);
+      return `${who}: ${e.text}${e.status === "allow" ? " It is closed now." : " It keeps running."}`;
     case "session.status":
+      if ((e.status === "exited" || e.status === "lost") && closed.delete(e.session)) return null;
       return e.status === "exited" || e.status === "lost" ? `${who} ${e.status}: ${e.text || ""}` : null;
     default:
       return null;
