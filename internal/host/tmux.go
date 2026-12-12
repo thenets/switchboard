@@ -9,10 +9,12 @@ package host
 
 import (
 	"bytes"
+	"context"
 	"fmt"
 	"os/exec"
 	"strconv"
 	"strings"
+	"time"
 )
 
 // The size a terminal starts at, and goes back to after a phone's lease.
@@ -190,4 +192,25 @@ func (t Tmux) AttachCommand(name string) []string {
 
 func shellQuote(s string) string {
 	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
+}
+
+// Ping says whether the tmux server answers, and how many terminals it
+// holds, within timeout (the health check, docs/production.md, step 1a). No
+// server running is not a failure: it starts with the first session.
+func (t Tmux) Ping(timeout time.Duration) (int, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	defer cancel()
+	var out, errb bytes.Buffer
+	c := exec.CommandContext(ctx, "tmux", "-L", t.Socket, "-f", "/dev/null", "list-sessions", "-F", "#{session_name}")
+	c.Stdout, c.Stderr = &out, &errb
+	if err := c.Run(); err != nil {
+		if ctx.Err() != nil {
+			return 0, fmt.Errorf("tmux did not answer in %s", timeout)
+		}
+		if m := errb.String(); strings.Contains(m, "no server running") || strings.Contains(m, "error connecting") {
+			return 0, nil
+		}
+		return 0, fmt.Errorf("tmux list-sessions: %v: %s", err, strings.TrimSpace(errb.String()))
+	}
+	return len(strings.Fields(out.String())), nil
 }

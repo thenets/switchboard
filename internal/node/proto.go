@@ -14,20 +14,30 @@ import (
 	"io"
 	"regexp"
 	"time"
+
+	"switchboard/internal/version"
 )
 
-// Version is the build version, set with -ldflags "-X
-// switchboard/internal/node.Version=...". sb-node and the server share it,
-// so a server always pairs with the sb-node it carries.
+// Version is the build version: internal/version's, which `make` stamps
+// into the server and sb-node alike, so a server always pairs with the
+// sb-node it carries. Stamping node.Version itself (-ldflags "-X
+// switchboard/internal/node.Version=...", as test/machines does) still
+// wins.
 var Version = "dev"
+
+func init() {
+	if Version == "dev" {
+		Version = version.Version
+	}
+}
 
 // Proto is the protocol version. The server accepts Proto and Proto-1; an
 // older daemon is attached read-only (resync and stop) so its sessions can
 // finish (§5.3).
-const Proto = 1
+const Proto = version.NodeProto
 
 // MinProto is the oldest protocol the server still drives fully.
-const MinProto = Proto - 1
+const MinProto = version.MinNodeProto
 
 var versionRe = regexp.MustCompile(`^[A-Za-z0-9._+-]{1,64}$`)
 

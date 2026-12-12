@@ -162,6 +162,8 @@ type Server struct {
 	// diag keeps voice diagnostics, the app's (POST /diag) and the
 	// server's own (diag.go, docs/diagnostics.md).
 	diag *diag.Store
+	// life: version, health and the graceful stop (lifecycle.go).
+	life lifecycle
 }
 
 // New loads the registry and reconciles it with the terminals that are
@@ -1013,12 +1015,23 @@ func (s *Server) Subscribe() (<-chan Event, func()) {
 
 // ---- watcher ----
 
-// Run watches every live session until ctx ends.
+// Run watches every live session until ctx ends. It returns after the
+// pass in flight, the stream pump and the dispatcher's launches are done,
+// so a message being typed is never cut (Shutdown waits for it).
 func (s *Server) Run(ctx context.Context) {
 	tick := time.NewTicker(s.cfg.Poll)
 	defer tick.Stop()
+	s.life.running.Store(true)
+	defer s.life.running.Store(false)
+	go s.probeLoop(ctx) // health's slow checks (lifecycle.go)
+	pumped := make(chan struct{})
+	defer func() {
+		<-pumped
+		s.launches.Wait()
+	}()
 	// Structured sessions' streams, read often: text arrives token by token.
 	go func() {
+		defer close(pumped)
 		pump := time.NewTicker(150 * time.Millisecond)
 		defer pump.Stop()
 		for {
@@ -1032,6 +1045,7 @@ func (s *Server) Run(ctx context.Context) {
 	}()
 	for {
 		s.Tick()
+		s.tickedNow()
 		select {
 		case <-ctx.Done():
 			return

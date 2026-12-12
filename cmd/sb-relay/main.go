@@ -38,11 +38,17 @@ import (
 	"sync"
 	"syscall"
 	"time"
+
+	"switchboard/internal/version"
 )
 
 func main() {
+	if len(os.Args) == 2 && os.Args[1] == "version" {
+		fmt.Printf("sb-relay %s, relay proto %d\n", version.String(), version.RelayProto)
+		return
+	}
 	if len(os.Args) < 2 || os.Args[1] != "opencode" {
-		fmt.Fprintln(os.Stderr, "usage: sb-relay opencode [--io DIR] [--port N] [--ask edit,bash] [--no-tui]")
+		fmt.Fprintln(os.Stderr, "usage: sb-relay opencode [--io DIR] [--port N] [--ask edit,bash] [--no-tui] | sb-relay version")
 		os.Exit(2)
 	}
 	fs := flag.NewFlagSet("sb-relay", flag.ExitOnError)

@@ -28,11 +28,13 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 
 	"switchboard/internal/agent"
 	"switchboard/internal/native"
+	"switchboard/internal/version"
 )
 
 // Session modes.
@@ -41,7 +43,8 @@ const (
 	ModeStructured = "structured"
 )
 
-// relayLabel marks an image that carries sb-relay (containers/opencode).
+// relayLabel marks an image that carries sb-relay (containers/opencode);
+// its value is the relay protocol, version.RelayProto.
 const relayLabel = "org.thenets.switchboard.relay"
 
 // errNotStructured: the session runs in its terminal (no items).
@@ -87,7 +90,7 @@ func (s *Server) imageHasRelay(image string) bool {
 		return r.HasRelay(image)
 	}
 	out, err := exec.Command("docker", "image", "inspect", "-f", `{{index .Config.Labels "`+relayLabel+`"}}`, image).Output()
-	return err == nil && strings.TrimSpace(string(out)) == "1"
+	return err == nil && strings.TrimSpace(string(out)) == strconv.Itoa(version.RelayProto)
 }
 
 // relayCommand is what the container runs for a structured session.

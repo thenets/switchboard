@@ -1,6 +1,7 @@
 package host
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"os"
@@ -8,6 +9,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"time"
 )
 
 // Sandbox runs agents in Docker containers that cannot touch the Mac:
@@ -280,4 +282,19 @@ func (s Sandbox) Command(r RunSpec) []string {
 // matters when its terminal went away first).
 func (s Sandbox) Remove(name string) error {
 	return exec.Command("docker", "rm", "-f", name).Run()
+}
+
+// Ping says whether the Docker daemon answers within timeout, and its
+// version (the health check, docs/production.md, step 1a).
+func (s Sandbox) Ping(timeout time.Duration) (string, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	defer cancel()
+	out, err := exec.CommandContext(ctx, "docker", "version", "--format", "{{.Server.Version}}").Output()
+	if ctx.Err() != nil {
+		return "", fmt.Errorf("docker did not answer in %s", timeout)
+	}
+	if err != nil {
+		return "", fmt.Errorf("docker version: %v", err)
+	}
+	return strings.TrimSpace(string(out)), nil
 }

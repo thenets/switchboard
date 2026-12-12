@@ -22,6 +22,7 @@ import (
 	"os/signal"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"syscall"
 	"text/tabwriter"
 	"time"
@@ -49,6 +50,11 @@ Server:
         [--no-sandbox] [--tmux-socket NAME] [--client-config FILE]
                                            a test server: no container agents,
                                            and the Docker VM's firewall left alone
+                                           SIGTERM/SIGINT stop it gracefully (15 s)
+  version [--json]                         this binary's version, build, commit
+                                           and protocol numbers
+  health [--json]                          ask the server how it is (GET /health);
+                                           exit 0 if well, 1 if not
 
 Clients:
   pair [--name NAME] [--role owner|main] [--url URL]
@@ -233,6 +239,10 @@ func main() {
 		err = cmdSchedule(args)
 	case "machines", "machine":
 		err = cmdMachines(args)
+	case "version", "--version":
+		err = cmdVersion(args)
+	case "health":
+		err = cmdHealth(args)
 	case "help", "-h", "--help":
 		fmt.Print(usage)
 	default:
@@ -387,37 +397,44 @@ func serve(args []string) error {
 	defer stop()
 	mgr.Start(srv)
 	defer mgr.Stop()
-	go srv.Run(ctx)
+	runDone := make(chan struct{})
+	go func() {
+		defer close(runDone)
+		srv.Run(ctx)
+	}()
 
 	handler := srv.Handler()
 	errs := make(chan error, len(addrs))
 	var servers []*http.Server
-	for _, a := range addrs {
+	up := make([]atomic.Bool, len(addrs)) // listener i still serves (GET /health)
+	for i, a := range addrs {
 		ln, err := net.Listen("tcp", a)
 		if err != nil {
 			return err
 		}
-		hs := &http.Server{Handler: handler, TLSConfig: tlsx.ServerConfig(cert), ReadHeaderTimeout: 10 * time.Second}
+		hs := &http.Server{Addr: a, Handler: handler, TLSConfig: tlsx.ServerConfig(cert), ReadHeaderTimeout: 10 * time.Second}
 		servers = append(servers, hs)
-		go func() { errs <- hs.ServeTLS(ln, "", "") }()
+		up[i].Store(true)
+		go func() {
+			err := hs.ServeTLS(ln, "", "")
+			up[i].Store(false)
+			errs <- err
+		}()
 		fmt.Fprintf(os.Stderr, "switchboard: listening on https://%s\n", a)
 	}
+	srv.AddCheck(func() server.Check { return listenersCheck(addrs, up) })
 	fmt.Fprintf(os.Stderr, "switchboard: state %s, agents: %s\n", *state, strings.Join(agent.Names(defs), ", "))
 	fmt.Fprintln(os.Stderr, "switchboard: sessions keep running when the server stops")
 	fmt.Fprintf(os.Stderr, "switchboard: TLS key pin %s; %d paired client(s); pair another with: switchboard pair\n", tlsx.Short(pin), len(store.Devices()))
+	var failed error
 	select {
 	case <-ctx.Done():
 	case err := <-errs:
 		if !errors.Is(err, http.ErrServerClosed) {
-			return err
+			failed = err
 		}
 	}
-	sctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-	defer cancel()
-	for _, hs := range servers {
-		_ = hs.Shutdown(sctx)
-	}
-	return nil
+	return gracefulStop(srv, stop, servers, runDone, failed)
 }
 
 // defaultNodeDir is where the sb-node builds ship: share/switchboard/sb-node

@@ -1,12 +1,28 @@
-.PHONY: build test agent-images sb-node machines-test
+.PHONY: build test agent-images sb-node machines-test version
 
-# The build version names sb-node's folder on remote machines
-# (docs/machines.md §5.3): the server and the sb-node it carries share it.
-VERSION ?= $(shell git describe --always --dirty 2>/dev/null || echo dev)
-LDFLAGS = -X switchboard/internal/node.Version=$(VERSION)
+# Version stamping (internal/version, docs/production.md §1). Every Go
+# binary built here carries the same three values:
+#   VERSION  X.Y.Z when HEAD is exactly at a clean tag vX.Y.Z, otherwise
+#            dev-<git describe --always --dirty>; it also names sb-node's
+#            folder on remote machines (docs/machines.md §5.3), so the
+#            server and the sb-node it carries share it.
+#   BUILD    git rev-list --count HEAD: later on main is always larger.
+#   COMMIT   the full commit hash.
+GIT_DESCRIBE := $(shell git describe --always --dirty 2>/dev/null)
+GIT_TAG      := $(shell git describe --tags --exact-match --match 'v[0-9]*' 2>/dev/null)
+VERSION ?= $(if $(and $(GIT_TAG),$(if $(findstring -dirty,$(GIT_DESCRIBE)),,clean)),$(patsubst v%,%,$(GIT_TAG)),dev-$(or $(GIT_DESCRIBE),unknown))
+BUILD   ?= $(shell git rev-list --count HEAD 2>/dev/null || echo 0)
+COMMIT  ?= $(shell git rev-parse HEAD 2>/dev/null)
+LDFLAGS = -X switchboard/internal/version.Version=$(VERSION) \
+	-X switchboard/internal/version.build=$(BUILD) \
+	-X switchboard/internal/version.Commit=$(COMMIT)
 
 build: sb-node
 	go build -ldflags "$(LDFLAGS)" -o bin/switchboard ./cmd/switchboard
+
+# version: what the next build will be stamped with.
+version:
+	@echo "version $(VERSION) build $(BUILD) commit $(COMMIT)"
 
 test:
 	go vet ./...
@@ -41,14 +57,14 @@ OPENCODE_VERSION ?= 2.5.1
 OPENCODE_IMAGE ?= switchboard-opencode:$(OPENCODE_VERSION)-relay1
 agent-images: sb-relay
 	docker build -t $(OPENCODE_IMAGE) --build-arg OPENCODE_VERSION=$(OPENCODE_VERSION) containers/opencode
-	GOOS=linux GOARCH=$(DOCKER_ARCH) CGO_ENABLED=0 go build -o containers/main/switchboard ./cmd/switchboard
+	GOOS=linux GOARCH=$(DOCKER_ARCH) CGO_ENABLED=0 go build -trimpath -ldflags "$(LDFLAGS)" -o containers/main/switchboard ./cmd/switchboard
 	docker build -t switchboard-main:1 containers/main
 
 # sb-relay: the structured-mode relay, a static Linux binary copied into
 # the agent images (docs/native-sessions.md §3.1).
 .PHONY: sb-relay
 sb-relay:
-	GOOS=linux GOARCH=$(DOCKER_ARCH) CGO_ENABLED=0 go build -trimpath -o containers/opencode/sb-relay ./cmd/sb-relay
+	GOOS=linux GOARCH=$(DOCKER_ARCH) CGO_ENABLED=0 go build -trimpath -ldflags "$(LDFLAGS)" -o containers/opencode/sb-relay ./cmd/sb-relay
 
 DOCKER_ARCH ?= $(shell docker info --format '{{.Architecture}}' 2>/dev/null | sed 's/aarch64/arm64/; s/x86_64/amd64/')
 

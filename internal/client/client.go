@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/url"
 	"os"
@@ -126,6 +127,25 @@ func (c *Client) Do(method, path string, in, out any) error {
 		return nil
 	}
 	return json.NewDecoder(resp.Body).Decode(out)
+}
+
+// Get sends a GET and returns the status and body whatever the status
+// (GET /health answers 503 with a body worth reading).
+func (c *Client) Get(path string) (int, []byte, error) {
+	req, err := http.NewRequest("GET", c.Base+path, nil)
+	if err != nil {
+		return 0, nil, err
+	}
+	if c.Token != "" {
+		req.Header.Set("Authorization", "Bearer "+c.Token)
+	}
+	resp, err := c.HTTP.Do(req)
+	if err != nil {
+		return 0, nil, fmt.Errorf("server not reachable at %s (is `switchboard serve` running?): %w", c.Base, err)
+	}
+	defer resp.Body.Close()
+	body, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	return resp.StatusCode, body, err
 }
 
 // Events streams events (optionally for one session) until ctx ends,

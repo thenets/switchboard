@@ -19,11 +19,12 @@ import (
 type right int
 
 const (
-	public right = iota // no token: only claiming a pairing code
-	read                // owner, main
-	drive               // owner, main: start workers, send, interrupt
-	owner               // owner only: prompts, stopping, devices
-	speak               // owner, or the agent of that very session
+	public  right = iota // no token: claiming a pairing code; GET /health from loopback
+	read                 // owner, main
+	drive                // owner, main: start workers, send, interrupt
+	owner                // owner only: prompts, stopping, devices
+	speak                // owner, or the agent of that very session
+	anyRole              // any paired caller: owner, main, an agent
 )
 
 var errForbidden = errors.New("forbidden: this client may not do that")
@@ -493,6 +494,7 @@ func (s *Server) Handler() http.Handler {
 		reply(w, map[string]string{"task": task}, err)
 	})
 	handle("GET /events", read, s.serveEvents)
+	s.lifecycleRoutes(handle) // GET /version, GET /health (lifecycle.go)
 	handle("POST /diag", owner, s.serveDiag)
 
 	// Remote machines (machines.go, docs/machines.md §2.4): Luiz alone
@@ -687,6 +689,9 @@ func forMain(e Event) bool {
 }
 
 func allowed(role auth.Role, need right) bool {
+	if need == anyRole {
+		return role == auth.Owner || role == auth.Main || role == auth.Agent
+	}
 	switch role {
 	case auth.Owner:
 		return true
@@ -721,6 +726,22 @@ func (s *Server) serveEvents(w http.ResponseWriter, r *http.Request) {
 	// A comment now and then, so a quiet stream isn't taken for a dead one.
 	ping := time.NewTicker(15 * time.Second)
 	defer ping.Stop()
+	// send writes e if this client may see it; true once it was the
+	// server.restarting event, which every client gets and which ends
+	// the stream (lifecycle.go).
+	send := func(e Event) bool {
+		last := e.Type == EventRestarting
+		if !last && session != "" && e.Session != session {
+			return false
+		}
+		if main && !forMain(e) {
+			return false
+		}
+		data, _ := json.Marshal(e)
+		fmt.Fprintf(w, "data: %s\n\n", data)
+		fl.Flush()
+		return last
+	}
 	for {
 		select {
 		case <-r.Context().Done():
@@ -729,15 +750,25 @@ func (s *Server) serveEvents(w http.ResponseWriter, r *http.Request) {
 			fmt.Fprint(w, ": ping\n\n")
 			fl.Flush()
 		case e := <-ch:
-			if session != "" && e.Session != session {
-				continue
+			if send(e) {
+				return
 			}
-			if main && !forMain(e) {
-				continue
+		case <-s.draining():
+			// The server is stopping: what is queued, then the
+			// restart event (if it was dropped for want of room).
+			for {
+				select {
+				case e := <-ch:
+					if send(e) {
+						return
+					}
+					continue
+				default:
+				}
+				break
 			}
-			data, _ := json.Marshal(e)
-			fmt.Fprintf(w, "data: %s\n\n", data)
-			fl.Flush()
+			send(s.life.restart)
+			return
 		}
 	}
 }
@@ -780,6 +811,12 @@ func (s *Server) serveStream(w http.ResponseWriter, r *http.Request) {
 	for {
 		select {
 		case <-r.Context().Done():
+			return
+		case <-s.draining():
+			// The server is stopping: the client reconnects with its
+			// last seq (a comment, so no op decoder trips on it).
+			fmt.Fprint(w, ": "+EventRestarting+"\n\n")
+			fl.Flush()
 			return
 		case <-ping.C:
 			fmt.Fprint(w, ": ping\n\n")
