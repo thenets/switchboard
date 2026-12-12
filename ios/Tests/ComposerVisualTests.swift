@@ -58,11 +58,6 @@ final class ComposerVisualTests: XCTestCase {
         XCTAssertEqual(box.width, 44, accuracy: 1.6)
     }
 
-    func testEndedRow() {
-        XCTAssertEqual(EndedRow.duration(15), "15s")
-        XCTAssertEqual(EndedRow.duration(75), "1m 15s")
-        XCTAssertEqual(WaveGlyph.heights.max()! * EndedRow.glyphScale, 11.3, accuracy: 0.01)
-    }
 
     func testSendPhrase() {
         XCTAssertEqual(Composer.withoutSendPhrase("Fix the build, okay send."), "Fix the build")

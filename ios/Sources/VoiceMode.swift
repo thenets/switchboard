@@ -3,7 +3,7 @@ import UIKit
 
 // OWNER: agent "composer" (docs/duet-ui.md). The hands-free conversation:
 // the engine wrapper, the orb above the input, the input bar while it runs,
-// and the "Conversation ended" row after it.
+// (nothing is shown after it ends: Luiz removed the ended row).
 
 /// The hands-free conversation with the main session, inside the chat:
 /// no call screen. The orb above the input shows who has the turn (dim and
@@ -14,13 +14,8 @@ import UIKit
 final class VoiceMode {
     private(set) var call: CallController?
     private(set) var problem: String?
-    /// When the conversation started (for "Conversation ended · 15s").
+    /// When the conversation started.
     private(set) var startedAt: Date?
-    /// How long the last conversation lasted, in whole seconds (at least 1),
-    /// set when it ends wherever it was ended (the composer's ×, the voice
-    /// row's ×, "end call"); nil while one runs. The main chat's composer
-    /// shows its "Conversation ended" row from this.
-    private(set) var endedSeconds: Int?
     private var audio: CallAudio?
     /// Cuts a reply when he talks over it (nil: barge-in off or no echo
     /// cancellation). docs/voice-call.md, "Barge-in".
@@ -34,7 +29,6 @@ final class VoiceMode {
     func start(api: API, mainID: String, language: String) async {
         guard call == nil else { return }
         problem = nil
-        endedSeconds = nil
         let env = ProcessInfo.processInfo.environment
         // Relative paths are in the app's own folder (copied there with
         // `devicectl device copy to --domain-type appDataContainer`).
@@ -97,7 +91,6 @@ final class VoiceMode {
     @discardableResult
     func stop() -> TimeInterval? {
         let lasted = startedAt.map { Date().timeIntervalSince($0) }
-        if let lasted { endedSeconds = max(1, Int(lasted.rounded())) }
         bargeIn?.stop()
         bargeIn = nil
         call?.end()
@@ -497,65 +490,6 @@ struct VoiceModeBar: View {
 }
 
 // MARK: - after it
-
-/// "Conversation ended · 15s" with × above the input (composer.md
-/// §2.6, §3.5; no rating: Luiz removed the 👍 👎): a `chip` row with a hairline along its top. It slides up
-/// 19 pt from behind the bar as it fades in (`motion.fade`), and back.
-struct EndedRow: View {
-    let seconds: Int
-    let onClose: () -> Void
-
-    /// The hairline along the top (component-only).
-    static let hairline = Color(hex: 0x2B2B2B)
-    static let entrance: AnyTransition = .offset(y: 19).combined(with: .opacity)
-    /// The 5-bar glyph at 11.3 pt tall.
-    static let glyphScale: CGFloat = 11.3 / WaveGlyph.heights.max()!
-
-    var body: some View {
-        HStack(spacing: 0) {
-            WaveGlyph(color: Theme.iconSecondary, scale: Self.glyphScale)
-                .frame(width: 20)
-                .padding(.leading, 5.8)
-            VStack(alignment: .leading, spacing: 1) {
-                Text("Conversation ended")
-                    .typeStyle(Typography.headline)
-                    .foregroundStyle(Theme.textPrimary)
-                Text(Self.duration(seconds))
-                    .typeStyle(Typography.footnote)
-                    .foregroundStyle(Theme.textSecondary)
-            }
-            .padding(.leading, 7.2)
-            Spacer(minLength: 0)
-            HStack(spacing: Theme.space8) {
-                Button(action: onClose) {
-                    Image(systemName: "xmark")
-                        .font(.system(size: ComposerStyle.closeFont(glyph: 11.7), weight: .light))
-                        .foregroundStyle(Theme.iconSecondary)
-                        .frame(width: 44, height: 44)
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel("Dismiss")
-            }
-            .padding(.trailing, 4)
-        }
-        .frame(height: Theme.sizeComposer)
-        .background {
-            let shape = RoundedRectangle(cornerRadius: Theme.radiusHint, style: .continuous)
-            shape.fill(Theme.chip)
-                .overlay(alignment: .top) {
-                    shape.stroke(Self.hairline, lineWidth: 1)
-                        .mask(LinearGradient(colors: [.white, .clear], startPoint: .top, endPoint: .init(x: 0.5, y: 0.25)))
-                }
-        }
-        .accessibilityElement(children: .contain)
-        .accessibilityIdentifier("conversationEnded")
-    }
-
-    static func duration(_ s: Int) -> String {
-        s < 60 ? "\(s)s" : "\(s / 60)m \(s % 60)s"
-    }
-}
 
 /// The old screens (SessionView) still use this: the new bar and its orb.
 struct VoiceBar: View {

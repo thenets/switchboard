@@ -52,10 +52,8 @@ what the video didn't show).
       slashed mic. Tap again to unmute.
 - [ ] **End.** Tap ×: the disc swells and lightens, the orb flies up and
       vanishes, the discs merge back into the bar, the voice button fades
-      in, and "Conversation ended · Ns" slides up 19 pt into place above
-      the bar.
-- [ ] **Ended row.** Grey wave glyph, bold "Conversation ended", grey
-      seconds; no 👍 / 👎; × slides it down and away.
+      in. Nothing appears above the bar afterwards (no "Conversation
+      ended" row, no 👍 / 👎).
 
 ## Barge-in (talking over a reply)
 

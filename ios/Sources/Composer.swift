@@ -163,7 +163,6 @@ struct Composer: View {
     /// The orb and the in-composer voice bar show here (the main chat);
     /// elsewhere the shell's voice row shows the conversation.
     @Environment(\.voiceInComposer) private var voiceHere
-    @State private var ended: Int?
     @State private var showAdd = false
     /// The main session's id, and the agent behind `sessionID`.
     @State private var mainID: String?
@@ -185,10 +184,6 @@ struct Composer: View {
             if conversation {
                 VoiceOrb(mood: orbMood, heard: heardWords, loudness: orbLoudness)
                     .transition(VoiceOrb.exit)
-            } else if let ended {
-                EndedRow(seconds: ended) { withAnimation(Motion.fade) { self.ended = nil } }
-                    .padding(.bottom, Theme.space20)
-                    .transition(EndedRow.entrance)
             }
             ComposerGlassContainer {
             if conversation {
@@ -224,7 +219,6 @@ struct Composer: View {
         .animation(Motion.morph.animation, value: dictating)
         .animation(Motion.morph.animation, value: expanded)
         .animation(Motion.keyboard.animation, value: focused)
-        .animation(Motion.fade, value: ended)
         .onChange(of: dictating, initial: true) { _, now in
             micLive = false
             guard now else { return }
@@ -243,7 +237,6 @@ struct Composer: View {
         }
         .onAppear { voice.onPause = { dictationPaused() } }
         .onDisappear { voice.stopSpeaking(); if shellVoice == nil { voiceMode.stop() } }
-        .onChange(of: voiceMode.endedSeconds) { _, s in if voiceHere, let s { ended = s } }
         .onChange(of: voice.transcript) { _, said in heardWhileDictating(said) }
         .onChange(of: draft) { _, now in if now.isEmpty { dictated = false } }
         // What it heard goes to the chat at once, and so does the answer.
@@ -483,7 +476,6 @@ struct Composer: View {
         #if DEBUG
         if let demo {
             draft = demo.draft
-            if demo == .ended { ended = 15 }
             if demo == .listening {
                 Task {
                     while !Task.isCancelled {
@@ -627,12 +619,10 @@ struct Composer: View {
         }
         voice.stopSpeaking()
         focused = false
-        ended = nil
         await voiceMode.start(api: api, mainID: mainID, language: voice.language)
     }
 
     private func endConversation() {
-        // The "Conversation ended" row follows voiceMode.endedSeconds.
         voiceMode.stop()
     }
 }
