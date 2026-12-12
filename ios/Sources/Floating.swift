@@ -119,11 +119,13 @@ enum FloatSide: String {
 }
 
 /// The card's geometry: where a released card settles, whether it tucks
-/// into a side, and the order of the stack. Pure, for tests.
+/// into a side, where it rests under a header, and the order of the deck.
+/// Pure, for tests.
 enum FloatLayout {
-    /// How much of a tucked card stays on screen (29 pt in the reference).
-    static let strip: CGFloat = 29
-    static let margin: CGFloat = 8
+    /// How much of a tucked card stays on screen (chat.md §3.13).
+    static let strip: CGFloat = 26
+    /// From the screen's sides (`marginScreen`, chat.md §3.12).
+    static let margin: CGFloat = Theme.marginScreen
     /// A card released with more than this much of its width past a side
     /// tucks into it.
     static let tuckPast: CGFloat = 0.4
@@ -178,6 +180,20 @@ enum FloatLayout {
         return (Double(min(max(fx, 0), 1)), Double(min(max(fy, 0), 1)))
     }
 
+    /// The card's center at rest under a screen's header (chat.md §3.12,
+    /// §7.5 item 5): its top at `top` (the area's y; it may be above the
+    /// area) plus `dy` from a drag, against the trailing or leading edge, or
+    /// tucked into `side`. Kept on screen.
+    static func anchored(trailing: Bool, side: FloatSide, top: CGFloat, dy: CGFloat, size: CGSize, area: CGSize,
+                         margin m: CGFloat = margin) -> CGPoint {
+        let x = trailing ? area.width - m - size.width / 2 : m + size.width / 2
+        let lo = min(top, m) + size.height / 2
+        let hi = max(lo, area.height - m - size.height / 2)
+        let dy = dy.isFinite ? dy : 0
+        let y = min(max(top + dy + size.height / 2, lo), hi)
+        return side == .none ? CGPoint(x: x, y: y) : CGPoint(x: tuckedX(side, size: size, area: area), y: y)
+    }
+
     /// The cards drawn, front first: the selected one, then those after it
     /// in turn (wrapping), at most `limit`.
     static func stack(ids: [String], selected: String?, limit: Int = 3) -> [(id: String, depth: Int)] {
@@ -186,23 +202,80 @@ enum FloatLayout {
     }
 }
 
+// MARK: - What a card previews
+
+/// One block of a card's preview (chat.md §7.5 item 7).
+struct PreviewItem: Equatable, Sendable {
+    enum Kind: Equatable, Sendable { case user, reply, summary }
+    let kind: Kind
+    let text: String
+}
+
+/// What the card shows under its header: the session's transcript as
+/// prose, or its terminal's last lines when there is none yet.
+enum CardPreview: Equatable, Sendable {
+    case empty
+    case prose([PreviewItem])
+    case terminal([String])
+    case unreadable
+
+    /// The last `limit` tasks (Luiz's text and the reply), then a waiting
+    /// session's summary. Pure, for tests.
+    static func items(tasks: [ChatTask], worker: AgentSession, limit: Int = 4) -> [PreviewItem] {
+        var out: [PreviewItem] = []
+        for t in tasks.suffix(limit) {
+            if !t.text.isEmpty { out.append(PreviewItem(kind: .user, text: t.text)) }
+            if let r = t.reply, !r.isEmpty { out.append(PreviewItem(kind: .reply, text: r)) }
+        }
+        if worker.status == "waiting", let s = PromptSummary.text(worker.prompt_text), !s.isEmpty {
+            out.append(PreviewItem(kind: .summary, text: s))
+        }
+        return out
+    }
+
+    /// Reads a session's preview: its tasks, else its terminal.
+    @MainActor
+    static func load(api: API, worker: AgentSession, rows: Int = 40) async -> CardPreview {
+        if let tasks = try? await api.chatTasks(session: worker.id) {
+            let items = items(tasks: tasks, worker: worker)
+            if items.contains(where: { $0.kind != .user }) { return .prose(items) }
+        }
+        do {
+            return .terminal(TerminalText.tail(try await api.screen(session: worker.id), count: rows))
+        } catch {
+            return .unreadable
+        }
+    }
+}
+
 // MARK: - The floating cards
 
 extension EnvironmentValues {
     /// Opens a screen: the navigation stack's path, from wherever it is.
     @Entry var openRoute: @MainActor (Route) -> Void = { _ in }
+    /// Another screen is over the chat (access page, Sessions, a session's
+    /// page): the card tucks itself into the strip while it is (chat.md §5).
+    /// Set by the app shell.
+    @Entry var floatAutoTuck = false
+    /// The namespace the session page zooms out of (`motion.zoom`): the card
+    /// is its `matchedTransitionSource`, with the session's id. Set by the
+    /// app shell next to `.navigationTransition(.zoom(sourceID:in:))`.
+    @Entry var floatZoom: Namespace.ID? = nil
 }
 
-/// The "needs you" card's colours and words, measured from the reference.
+/// The card's words and its component-only fills (chat.md §3.12–§3.14).
 enum NeedsYou {
-    /// The card: #AF4F34.
-    static let orange = Color(red: 175 / 255, green: 79 / 255, blue: 52 / 255)
-    /// A worker that doesn't need him: the deep accent.
-    static let calm = Theme.accentDeep
-    /// The strip a tucked card leaves: #91422B.
-    static let strip = Color(red: 145 / 255, green: 66 / 255, blue: 43 / 255)
-    static let chip = Color(red: 57 / 255, green: 57 / 255, blue: 55 / 255)
-    static let screen = Color(red: 14 / 255, green: 14 / 255, blue: 12 / 255)
+    /// The needs-you card's × disc.
+    static let closeDisc = Color(hex: 0x423B37)
+    /// The chip, and the working card's × disc (glass over the preview).
+    static let chip = Color(hex: 0x3A3736)
+    /// The working card's ‹ › and ■ discs.
+    static let disc = Color(hex: 0x464342)
+    /// The needs-you card's hairline rim, lighter than its frame.
+    static let rim = Color(hex: 0xB8715C)
+    /// The enlarged modal's top buttons and its Close.
+    static let modalButton = Color(hex: 0x1D1D1D)
+    static let modalClose = Color(hex: 0x434343)
 
     static func title(_ w: AgentSession) -> String {
         switch w.status {
@@ -221,100 +294,157 @@ enum NeedsYou {
         }
     }
 
-    static func tint(_ w: AgentSession) -> Color { w.status == "waiting" ? orange : calm }
+    static func isWorking(_ w: AgentSession) -> Bool { ["busy", "running", "starting"].contains(w.status) }
+
+    /// Since when it works (the server's `active_at` turns over when the
+    /// status changes): the run time's start.
+    static func workingSince(_ w: AgentSession) -> Date? {
+        isWorking(w) ? ServerTime.parse(w.active_at) : nil
+    }
+
+    /// "Working · 4:12": the status, with a live run time while it works.
+    static func statusLine(_ w: AgentSession) -> Text {
+        if let since = workingSince(w) {
+            return Text("\(title(w)) · \(Text(since, style: .timer).monospacedDigit())")
+        }
+        return Text(title(w))
+    }
 }
 
-/// Workers floating over the chat, like the iPhone's "needs you" stack:
-/// an orange card at the top right showing the worker's screen. Drag it
-/// anywhere (it snaps to a side), flip with ‹ › (the cards shuffle), tap
-/// to open the worker's terminal, hold to enlarge it, × or a push past a
+/// `accentNeedsLow` ↔ `accentNeedsHigh` on a 2.2 s sine (`motion.needsPulse`),
+/// in step everywhere it is drawn, whenever it appears.
+struct NeedsPulse: View {
+    var body: some View {
+        TimelineView(.animation(minimumInterval: 1.0 / 30)) { ctx in
+            let t = ctx.date.timeIntervalSinceReferenceDate
+            let p = (1 - cos(t * .pi / Motion.needsPulseHalfPeriod)) / 2
+            Theme.accentNeedsLow.mix(with: Theme.accentNeedsHigh, by: p)
+        }
+    }
+}
+
+/// Sessions floating over the chat, like the iPhone's "needs you" stack: a
+/// card at the top right, under the screen's header, showing the session.
+/// Orange and pulsing when it waits on Luiz, dark while it works (with its
+/// run time and ■). Drag it (it snaps to a side), shuffle with ‹ ›, tap to
+/// zoom into the session's page, hold to enlarge it; × or a push past a
 /// side tucks it into a strip with ‹ and a count.
 struct FloatingSessions: View {
     let api: API
     let workers: [AgentSession]
+    /// The card's top at rest, in screen points (152 on the main chat, 122
+    /// on a channel); nil: the area's top margin.
+    var anchorTop: CGFloat? = nil
     @Environment(\.openRoute) private var open
+    @Environment(\.floatAutoTuck) private var autoTuck
+    @Environment(\.floatZoom) private var zoom
 
-    /// 143 × 215 pt in the reference.
-    static let cardSize = CGSize(width: 143, height: 215)
-    /// From the screen's sides (16 pt in the reference).
-    static let edge: CGFloat = 16
+    /// 144 × 216 pt (chat.md §3.12).
+    static let cardSize = CGSize(width: 144, height: 216)
+    static let edge = Theme.marginScreen
+    /// How far the back card slides out from under the front one (chat.md §6.5).
+    static let shuffleReach: CGFloat = 125
 
+    /// Which edge it rests against (0 leading, 1 trailing).
     @AppStorage("floatX") private var fx = 1.0
-    @AppStorage("floatY") private var fy = 0.0
+    /// A drag's vertical offset from the header anchor.
+    @AppStorage("floatDY") private var dy = 0.0
     @AppStorage("floatSide") private var side = FloatSide.none
     @State private var picker = FloatingPicker()
-    @State private var screens: [String: [String]] = [:]
-    @State private var unreadable: Set<String> = []
-    /// The card's center while a finger moves it (else the stored spot).
+    @State private var previews: [String: CardPreview] = [:]
+    /// The card's center while a finger moves it (else its resting spot).
     @State private var dragging: CGPoint?
     @State private var dragStart: CGPoint?
-    /// The front card on its way aside during a flip: its id and direction.
-    @State private var departing: (id: String, by: Int)?
+    @State private var shuffle: Shuffle?
     @State private var refreshLater = false
     @State private var firstPick = ProcessInfo.processInfo.environment["SB_FLOAT"].flatMap(Int.init)
-    /// The worker shown enlarged in the middle (hold the card).
+    /// The session shown enlarged in the middle (hold the card).
     @State private var enlarged: AgentSession?
     /// A hold just enlarged it: the tap that ends it doesn't open.
     @State private var held = false
+    /// The ×1.03 lift before the modal grows.
+    @State private var lifted = false
+    @State private var cardFrame = CGRect.zero
+    @State private var stopAsk: AgentSession?
+
+    /// A ‹ › shuffle in flight: the card coming forward, the arrow, the phase.
+    struct Shuffle: Equatable {
+        enum Phase { case out, comeIn }
+        let incoming: String
+        let by: Int
+        var phase: Phase
+    }
 
     var body: some View {
         GeometryReader { geo in
             let area = geo.size
+            let top = anchorTop.map { $0 - geo.frame(in: .global).minY } ?? Self.edge
             ZStack(alignment: .topLeading) {
                 Color.clear.allowsHitTesting(false)
                 if !workers.isEmpty && area.width > 0 && area.height > 0 {
                     let size = Self.cardSize
-                    let rest = FloatLayout.center(fx: fx, fy: fy, side: side, size: size, area: area, margin: Self.edge)
-                    let tucked = side != .none && dragging == nil
-                    deck(size: size)
-                        .opacity(tucked ? 0 : 1)
-                        .accessibilityHidden(tucked)
+                    let tucked = (side != .none || autoTuck) && dragging == nil
+                    let tuckSide: FloatSide = side != .none ? side : (fx < 0.5 ? .leading : .trailing)
+                    let rest = FloatLayout.anchored(trailing: fx >= 0.5, side: tucked ? tuckSide : .none, top: top,
+                                                    dy: CGFloat(dy), size: size, area: area, margin: Self.edge)
+                    deck(size: size, tucked: tucked, tuckSide: tuckSide)
                         .frame(width: size.width, height: size.height)
-                        .overlay { if tucked { strip.transition(.opacity) } }
+                        .scaleEffect(lifted ? 1.03 : 1)
                         .accessibilityElement(children: .contain)
                         .accessibilityIdentifier("floatCard")
                         .contentShape(Rectangle())
                         // Any touch that moves drags, wherever it starts,
                         // even on a button; only a still tap opens.
-                        .highPriorityGesture(move(rest: rest, size: size, area: area))
-                        // Hold it still: it opens enlarged in the middle.
-                        .simultaneousGesture(LongPressGesture(minimumDuration: 0.45).onEnded { _ in
-                            guard !tucked, dragging == nil, let id = picker.selectedID,
-                                  let w = workers.first(where: { $0.id == id }) else { return }
-                            held = true
-                            UIImpactFeedbackGenerator(style: .medium).impactOccurred()
-                            quietly { enlarged = w }
-                        })
+                        .highPriorityGesture(move(rest: rest, top: top, size: size, area: area))
+                        // Hold it still: it lifts, then opens enlarged.
+                        .simultaneousGesture(LongPressGesture(minimumDuration: 0.45).onEnded { _ in hold(tucked: tucked) })
+                        .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { cardFrame = $0 }
                         .position(dragging ?? rest)
+                        // It glides with push and pop, and tucks for other screens.
+                        .animation(Motion.float.animation, value: top)
+                        .animation(Motion.float.animation, value: autoTuck)
                 }
             }
             .coordinateSpace(.named("floatArea"))
         }
         .onAppear {
             // SB_FLOAT_RESET=1 (UI tests): start from the default spot.
-            if ProcessInfo.processInfo.environment["SB_FLOAT_RESET"] == "1" { fx = 1; fy = 0; side = .none }
+            if ProcessInfo.processInfo.environment["SB_FLOAT_RESET"] == "1" { fx = 1; dy = 0; side = .none }
             refresh()
         }
         .onChange(of: workers) { refresh() }
         .task(id: picker.selectedID) { await fetchLoop() }
         .fullScreenCover(item: $enlarged) { w in
-            NeedsYouModal(api: api, worker: w, rows: screens[w.id] ?? []) {
+            NeedsYouModal(api: api, worker: workers.first { $0.id == w.id } ?? w, preview: previews[w.id] ?? .empty,
+                          from: cardFrame) {
                 held = false
                 quietly { enlarged = nil }
-            } openTerminal: {
+            } openSession: {
                 held = false
                 quietly { enlarged = nil }
-                open(Route(id: w.id, terminal: true))
+                open(Route(id: w.id))
+            } stop: {
+                stopAsk = w
             }
             .presentationBackground(.clear)
+        }
+        .confirmationDialog("Stop \(stopAsk?.label ?? "it")?", isPresented: Binding(
+            get: { stopAsk != nil }, set: { if !$0 { stopAsk = nil } }), titleVisibility: .visible, presenting: stopAsk) { w in
+            Button("Stop", role: .destructive) { Task { await stop(w) } }
+                .accessibilityIdentifier("confirmStop")
+        } message: { w in
+            Text(w.channel != nil ? "Its session ends and the running task fails. The channel's queue goes on."
+                 : "Its turn ends; the session stays.")
         }
     }
 
     private var waitingCount: Int { workers.filter { $0.status == "waiting" }.count }
 
+    private func worker(_ id: String) -> AgentSession? { workers.first { $0.id == id } }
+
     private func refresh() {
         // Mid-shuffle the order must hold still; catch up afterwards.
-        if departing != nil { refreshLater = true; return }
+        if shuffle != nil { refreshLater = true; return }
         picker.update(workers.map { .init(id: $0.id, waiting: $0.status == "waiting") }, now: Date())
         if let n = firstPick, picker.count > n {
             picker.select(index: n)
@@ -329,9 +459,20 @@ struct FloatingSessions: View {
         withTransaction(t, body)
     }
 
+    /// The working card's ■: a channel's Stop, or a worker's interrupt
+    /// (chat.md §7.5 item 1).
+    private func stop(_ w: AgentSession) async {
+        if let ch = w.channel, !ch.isEmpty {
+            _ = try? await api.channelOp(ch, "stop")
+        } else {
+            try? await api.interrupt(session: w.id)
+        }
+        stopAsk = nil
+    }
+
     // MARK: moving and tucking
 
-    private func move(rest: CGPoint, size: CGSize, area: CGSize) -> some Gesture {
+    private func move(rest: CGPoint, top: CGFloat, size: CGSize, area: CGSize) -> some Gesture {
         DragGesture(minimumDistance: 6, coordinateSpace: .named("floatArea"))
             .onChanged { v in
                 let start = dragStart ?? rest
@@ -344,10 +485,9 @@ struct FloatingSessions: View {
                 let predicted = CGPoint(x: start.x + v.predictedEndTranslation.width,
                                         y: start.y + v.predictedEndTranslation.height)
                 let (center, newSide) = FloatLayout.settle(predicted: predicted, size: size, area: area, margin: Self.edge)
-                let f = FloatLayout.fractions(center, size: size, area: area, margin: Self.edge)
-                withAnimation(.spring(duration: 0.35, bounce: 0.2)) {
-                    fx = f.fx
-                    fy = f.fy
+                withAnimation(Motion.float.animation) {
+                    if newSide == .none { fx = center.x < area.width / 2 ? 0 : 1 }
+                    dy = Double(center.y - size.height / 2 - top)
                     side = newSide
                     dragging = nil
                 }
@@ -355,363 +495,623 @@ struct FloatingSessions: View {
             }
     }
 
-    /// The card slides back out of the strip (0.3 s in the reference).
+    /// The card slides back out of the strip (chat.md §6.4).
     private func untuck() {
-        withAnimation(.spring(duration: 0.32, bounce: 0.12)) {
+        withAnimation(Motion.float.animation) {
             fx = side == .leading ? 0 : 1
             side = .none
         }
     }
 
-    /// The card slides into the nearer side, leaving the strip.
+    /// The card slides into the nearer side, leaving the strip (chat.md §6.3).
     private func tuck() {
-        withAnimation(.spring(duration: 0.3, bounce: 0.05)) {
+        withAnimation(Motion.float.animation) {
             side = fx < 0.5 ? .leading : .trailing
         }
     }
 
-    /// What shows of a tucked card: an orange tab with ‹ and the count.
-    private var strip: some View {
-        let r: CGFloat = 13
-        return HStack(spacing: 0) {
-            if side == .leading { Spacer(minLength: 0) }
-            ZStack {
-                UnevenRoundedRectangle(
-                    topLeadingRadius: side == .leading ? 0 : r, bottomLeadingRadius: side == .leading ? 0 : r,
-                    bottomTrailingRadius: side == .leading ? r : 0, topTrailingRadius: side == .leading ? r : 0,
-                    style: .continuous)
-                    .fill(NeedsYou.strip)
-                Image(systemName: side == .leading ? "chevron.right" : "chevron.left")
-                    .font(.system(size: 19, weight: .medium))
-                    .foregroundStyle(.white)
-                Text("\(waitingCount > 0 ? waitingCount : workers.count)")
-                    .font(.system(size: 13, weight: .semibold)).monospacedDigit()
-                    .foregroundStyle(.white)
-                    .offset(y: 31)
+    /// Held still: ×1.03 in 70 ms, then the modal grows out of it (chat.md §6.7).
+    private func hold(tucked: Bool) {
+        guard !tucked, dragging == nil, let id = picker.selectedID, let w = worker(id) else { return }
+        held = true
+        UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+        withAnimation(Motion.press.down) { lifted = true }
+        Task {
+            try? await Task.sleep(for: .milliseconds(330))
+            quietly {
+                enlarged = w
+                lifted = false
             }
-            .frame(width: FloatLayout.strip)
-            .frame(maxHeight: .infinity)
-            // A 44 pt target, though only the strip shows.
-            .frame(width: 44, alignment: side == .leading ? .trailing : .leading)
-            .contentShape(Rectangle())
-            .offset(x: side == .leading ? (44 - FloatLayout.strip) / 2 : -(44 - FloatLayout.strip) / 2)
-            .onTapGesture { untuck() }
-            .accessibilityElement(children: .ignore)
-            .accessibilityIdentifier("floatStrip")
-            .accessibilityLabel("Show workers (\(workers.count))")
-            .accessibilityAddTraits(.isButton)
-            .accessibilityAction { untuck() }
-            if side == .trailing { Spacer(minLength: 0) }
         }
     }
 
-    // MARK: the stack
+    // MARK: the deck
 
-    private func deck(size: CGSize) -> some View {
-        let order = FloatLayout.stack(ids: picker.ids, selected: picker.selectedID)
-        let shown = side == .none || dragging != nil ? order : Array(order.prefix(1))
+    private func deck(size: CGSize, tucked: Bool, tuckSide: FloatSide) -> some View {
+        var order = FloatLayout.stack(ids: picker.ids, selected: picker.selectedID)
+        // A shuffle to a card beyond the third: it comes from just behind.
+        if let s = shuffle, !order.contains(where: { $0.id == s.incoming }), !order.isEmpty {
+            order = [order[0], (s.incoming, 1)] + order.dropFirst().map { ($0.id, $0.depth + 1) }
+        }
+        let shown = tucked ? Array(order.prefix(1)) : order
+        let front = shown.first.flatMap { worker($0.id) }
         return ZStack {
             ForEach(shown, id: \.id) { item in
-                if let w = workers.first(where: { $0.id == item.id }) {
-                    card(w, front: item.depth == 0)
+                if let w = worker(item.id) {
+                    let depth = CGFloat(item.depth)
+                    card(w, front: item.depth == 0, tucked: tucked)
                         .frame(width: size.width, height: size.height)
-                        .scaleEffect(1 - 0.06 * CGFloat(item.depth))
-                        .offset(y: 8 * CGFloat(item.depth))
+                        .scaleEffect(1 - (1 - Motion.shuffle.backScale) * depth)
+                        .offset(y: Motion.shuffle.backOffsetY * depth)
                         .brightness(-0.08 * Double(item.depth))
-                        .offset(x: departingOffset(item.id, size: size))
-                        .rotationEffect(.degrees(departingTilt(item.id)))
+                        .offset(x: shuffleOffset(item.id))
+                        .rotationEffect(.degrees(shuffleTilt(item.id)))
                         .zIndex(-Double(item.depth))
-                        .allowsHitTesting(item.depth == 0 && departing == nil)
+                        .allowsHitTesting(item.depth == 0 && shuffle == nil)
                         .accessibilityHidden(item.depth > 0)
                         .transition(.opacity)
                 }
             }
         }
+        // The ‹ › discs and the badge stay put on top while cards move.
+        .overlay {
+            if let front, !tucked { frontControls(front) }
+        }
+        .overlay { tuckFace(tucked: tucked, side: tuckSide) }
     }
 
-    private func departingOffset(_ id: String, size: CGSize) -> CGFloat {
-        guard let d = departing, d.id == id else { return 0 }
-        return CGFloat(d.by) * size.width * 0.6
+    private func shuffleOffset(_ id: String) -> CGFloat {
+        guard let s = shuffle, s.incoming == id, s.phase == .out else { return 0 }
+        return CGFloat(s.by) * Self.shuffleReach
     }
 
-    private func departingTilt(_ id: String) -> Double {
-        guard let d = departing, d.id == id else { return 0 }
-        return Double(d.by) * 8
+    private func shuffleTilt(_ id: String) -> Double {
+        guard let s = shuffle, s.incoming == id, s.phase == .out else { return 0 }
+        return Double(s.by) * Motion.shuffle.backTilt
     }
 
-    /// The front card slides aside, then the stack reorders and springs
-    /// into place: the card behind comes forward, the old one drops back.
+    /// ‹ / ›: the card behind slides out from under the front one to the
+    /// arrow's side (`motion.shuffle` out), then comes to the front, scales
+    /// to 1, straightens and slides back while the old one drops behind
+    /// (`motion.shuffle` in) (chat.md §6.5).
     private func flip(_ by: Int) {
-        guard departing == nil, let id = picker.selectedID, picker.count > 1 else { return }
-        withAnimation(.easeIn(duration: 0.16)) {
-            departing = (id, by)
+        guard shuffle == nil, let i = picker.index, picker.count > 1 else { return }
+        let incoming = picker.ids[((i + by) % picker.count + picker.count) % picker.count]
+        withAnimation(Motion.shuffle.cardOut.animation) {
+            shuffle = Shuffle(incoming: incoming, by: by, phase: .out)
         } completion: {
-            withAnimation(.spring(duration: 0.4, bounce: 0.25)) {
+            withAnimation(Motion.shuffle.cardIn.animation) {
                 picker.flip(by, now: Date())
-                departing = nil
+                shuffle?.phase = .comeIn
+            } completion: {
+                shuffle = nil
+                if refreshLater { refreshLater = false; refresh() }
             }
-            if refreshLater { refreshLater = false; refresh() }
         }
     }
 
-    private func card(_ w: AgentSession, front: Bool) -> some View {
-        NeedsYouCard(worker: w, rows: screens[w.id] ?? [], unreadable: unreadable.contains(w.id),
-                     large: false, front: front, onClose: { tuck() })
-            .overlay { if front { arrows } }
-            .contentShape(RoundedRectangle(cornerRadius: 17))
+    private func card(_ w: AgentSession, front: Bool, tucked: Bool) -> some View {
+        NeedsYouCard(worker: w, preview: previews[w.id] ?? .empty, front: front,
+                     onClose: { tuck() }, onStop: { stopAsk = w })
+            .contentShape(RoundedRectangle(cornerRadius: Theme.radiusFloating, style: .continuous))
             .onTapGesture {
                 // The finger that held it to enlarge it lifts here too.
                 if held { held = false; return }
-                open(Route(id: w.id, terminal: true))
+                open(Route(id: w.id))
             }
             .accessibilityAction(named: "Enlarge") { quietly { enlarged = w } }
-            .shadow(color: .black.opacity(front ? 0.45 : 0.2), radius: front ? 14 : 6, y: 4)
+            // Faint: black ≈15–20 %, radius ≈8, y ≈3 (chat.md §3.12).
+            .shadow(color: .black.opacity(front ? 0.18 : 0.1), radius: 8, y: 3)
+            .modifier(ZoomSource(id: w.id, namespace: zoom))
     }
 
-    /// ‹ and ›: round, see-through buttons halfway down each side; each
-    /// takes a 44 pt touch though it shows 26 pt.
-    @ViewBuilder private var arrows: some View {
-        if picker.count > 1 {
-            HStack(spacing: 0) {
-                arrow(-1, "chevron.left", "Previous worker")
-                Spacer(minLength: 0)
-                arrow(1, "chevron.right", "Next worker")
+    /// ‹ and › (≈30 pt discs, 21 pt inside each edge, 44 pt targets) and,
+    /// on a card that doesn't wait, the count of those that do.
+    @ViewBuilder private func frontControls(_ front: AgentSession) -> some View {
+        ZStack {
+            if picker.count > 1 {
+                HStack(spacing: 0) {
+                    arrow(-1, "chevron.left", "Previous worker")
+                    Spacer(minLength: 0)
+                    arrow(1, "chevron.right", "Next worker")
+                }
+                .padding(.horizontal, 21 - 22)
             }
-            .padding(.horizontal, -9)
+            let others = front.status == "waiting" ? 0 : waitingCount
+            if others > 0 {
+                Text("\(others)")
+                    .font(Typography.caption.font.weight(.semibold)).monospacedDigit()
+                    .foregroundStyle(.white)
+                    .frame(width: 20, height: 20)
+                    .background(Theme.accentDot, in: Circle())
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing)
+                    .offset(x: 4, y: -4)
+                    .opacity(shuffle == nil ? 1 : 0)
+                    .animation(Motion.fade, value: shuffle == nil)
+                    .accessibilityLabel("\(others) need you")
+                    .accessibilityIdentifier("floatBadge")
+                    .allowsHitTesting(false)
+            }
         }
     }
 
     private func arrow(_ by: Int, _ symbol: String, _ label: String) -> some View {
         Button { flip(by) } label: {
             Image(systemName: symbol)
-                .font(.system(size: 11, weight: .bold))
+                .font(.system(size: 13, weight: .semibold))
                 .foregroundStyle(.white)
-                .frame(width: 26, height: 26)
-                .background(.black.opacity(0.6), in: Circle())
-                .overlay(Circle().strokeBorder(.white.opacity(0.18), lineWidth: 0.5))
+                .frame(width: 30, height: 30)
+                .background(NeedsYou.disc.opacity(0.92), in: Circle())
                 .frame(width: 44, height: 44)
                 .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(GrowPress())
         .accessibilityLabel(label)
     }
 
-    /// The front card's screen every 1.5 s, the others' every 6 s; nothing
+    /// Tucked: an opaque face fades in over the card while it slides, with ‹
+    /// and the count in the 26 pt left on screen (chat.md §6.3, §3.13).
+    /// Orange and pulsing when someone waits; dark when they only work.
+    private func tuckFace(tucked: Bool, side: FloatSide) -> some View {
+        let waiting = waitingCount
+        let leading = side == .leading
+        return ZStack {
+            Group {
+                if waiting > 0 { NeedsPulse() } else { Theme.bg }
+            }
+            .clipShape(RoundedRectangle(cornerRadius: Theme.radiusFloating, style: .continuous))
+            .overlay {
+                if waiting == 0 {
+                    RoundedRectangle(cornerRadius: Theme.radiusFloating, style: .continuous)
+                        .strokeBorder(Theme.chipStroke, lineWidth: 1)
+                }
+            }
+            ZStack {
+                Image(systemName: leading ? "chevron.right" : "chevron.left")
+                    .font(.system(size: 17, weight: .medium))
+                Text("\(waiting > 0 ? waiting : workers.count)")
+                    .font(Typography.caption.font.weight(.semibold)).monospacedDigit()
+                    .offset(y: 30)
+            }
+            .foregroundStyle(.white)
+            .frame(width: FloatLayout.strip)
+            .frame(maxWidth: .infinity, alignment: leading ? .trailing : .leading)
+            .opacity(tucked ? 1 : 0)
+            .animation(Motion.fade.delay(0.05), value: tucked)
+        }
+        .opacity(tucked ? 1 : 0)
+        .animation(Motion.fade, value: tucked)
+        .allowsHitTesting(tucked)
+        .onTapGesture { untuck() }
+        // A 44 pt target, though only the strip shows.
+        .overlay(alignment: leading ? .trailing : .leading) {
+            if tucked {
+                Color.clear
+                    .frame(width: 44)
+                    .contentShape(Rectangle())
+                    .offset(x: leading ? (44 - FloatLayout.strip) / 2 : -(44 - FloatLayout.strip) / 2)
+                    .onTapGesture { untuck() }
+                    .accessibilityElement(children: .ignore)
+                    .accessibilityIdentifier("floatStrip")
+                    .accessibilityLabel("Show workers (\(workers.count))")
+                    .accessibilityAddTraits(.isButton)
+                    .accessibilityAction { untuck() }
+            }
+        }
+    }
+
+    /// The front card's preview every 1.5 s, the others' every 6 s; nothing
     /// while tucked away.
     private func fetchLoop() async {
         var tick = 0
         while !Task.isCancelled {
-            if side == .none {
+            if side == .none && !autoTuck {
                 let order = FloatLayout.stack(ids: picker.ids, selected: picker.selectedID)
                 for item in order where item.depth == 0 || tick % 4 == 0 {
-                    await fetch(item.id)
+                    if let w = worker(item.id) {
+                        previews[item.id] = await CardPreview.load(api: api, worker: w)
+                    }
                 }
             }
             tick += 1
             try? await Task.sleep(for: .seconds(1.5))
         }
     }
+}
 
-    private func fetch(_ id: String) async {
-        do {
-            screens[id] = TerminalText.tail(try await api.screen(session: id), count: 40)
-            unreadable.remove(id)
-        } catch {
-            unreadable.insert(id)
+/// The card as a zoom source, when the app shell gives a namespace.
+private struct ZoomSource: ViewModifier {
+    let id: String
+    let namespace: Namespace.ID?
+
+    func body(content: Content) -> some View {
+        if let namespace {
+            content.matchedTransitionSource(id: id, in: namespace)
+        } else {
+            content
         }
     }
 }
 
-/// One "needs you" card: an orange card with × and two lines of words, the
-/// worker's screen on black below, and a chip with its title. `large` is
-/// the enlarged one in the middle of the screen.
+/// One floating card. Waiting: the orange needs-you card (chat.md §3.12),
+/// pulsing, with × "Needs you" / "Answer" over the preview and a chip with
+/// the title. Otherwise the dark working card (§3.12a): the preview from
+/// the top, ×, and a two-line chip "<> title / Working · 4:12" with ■.
+/// `large` is the enlarged one in the modal (×1.79, §3.14).
 struct NeedsYouCard: View {
     let worker: AgentSession
-    let rows: [String]
-    var unreadable = false
-    let large: Bool
+    var preview: CardPreview = .empty
+    var large = false
     var front = true
     var onClose: (() -> Void)?
+    var onStop: (() -> Void)?
+
+    /// The modal's card over the small one: 258 / 144.
+    static let largeScale: CGFloat = 258.0 / 144
+    private var scale: CGFloat { large ? Self.largeScale : 1 }
+    private var waiting: Bool { worker.status == "waiting" }
+    private var radius: CGFloat { large ? 32 : Theme.radiusFloating }
 
     var body: some View {
-        let r: CGFloat = large ? 26 : 17
-        VStack(alignment: .leading, spacing: 0) {
-            header
-            screen
-                .clipShape(UnevenRoundedRectangle(bottomLeadingRadius: r - 2, bottomTrailingRadius: r - 2, style: .continuous))
-                .padding([.horizontal, .bottom], large ? 3 : 2)
+        Group {
+            if waiting { needsCard } else { workingCard }
         }
-        .background(NeedsYou.tint(worker), in: RoundedRectangle(cornerRadius: r, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: r, style: .continuous)
-            .strokeBorder(.white.opacity(0.16), lineWidth: 0.6))
+        .accessibilityElement(children: .contain)
     }
 
-    @ViewBuilder private var header: some View {
+    // MARK: needs you
+
+    private var needsCard: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            needsHeader
+            previewView(top: 4, bottom: large ? 10 : 32)
+                .background(Theme.bg)
+                .clipShape(UnevenRoundedRectangle(bottomLeadingRadius: radius - 2, bottomTrailingRadius: radius - 2,
+                                                  style: .continuous))
+                .overlay(alignment: .bottom) { if !large { chip } }
+                .padding([.horizontal, .bottom], 2 * (large ? 1.5 : 1))
+        }
+        .background { NeedsPulse() }
+        .clipShape(RoundedRectangle(cornerRadius: radius, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: radius, style: .continuous).strokeBorder(NeedsYou.rim, lineWidth: 1.0 / 3))
+    }
+
+    @ViewBuilder private var needsHeader: some View {
         if large {
             Text(NeedsYou.title(worker))
-                .font(.system(size: 21, weight: .semibold))
-                .foregroundStyle(.white)
-                .padding(.leading, 24)
-                .frame(maxWidth: .infinity, minHeight: 70, alignment: .leading)
+                .typeStyle(Typography.title)
+                .foregroundStyle(Theme.textOnSheetTitle)
+                .padding(.leading, 25.7)
+                .frame(maxWidth: .infinity, minHeight: 71, maxHeight: 71, alignment: .leading)
         } else {
-            VStack(alignment: .leading, spacing: 0) {
-                HStack(spacing: 7) {
-                    if let onClose {
-                        Button(action: onClose) {
-                            Image(systemName: "xmark")
-                                .font(.system(size: 12, weight: .semibold))
-                                .foregroundStyle(.white)
-                                .frame(width: 24, height: 24)
-                                .background(.black.opacity(0.62), in: Circle())
-                                .padding(6)
-                                .contentShape(Rectangle())
-                                .padding(-6)
-                        }
-                        .buttonStyle(.plain)
-                        .accessibilityLabel("Tuck the workers away")
-                    }
-                    Text(NeedsYou.title(worker))
-                        .font(.system(size: 13, weight: .semibold))
-                        .foregroundStyle(.white)
-                        .lineLimit(1)
-                }
-                .padding(.leading, 7).padding(.top, 8)
-                Text(NeedsYou.action(worker))
-                    .font(.system(size: 13, weight: .medium))
-                    .foregroundStyle(.white.opacity(0.92))
+            ZStack(alignment: .topLeading) {
+                closeButton(fill: NeedsYou.closeDisc)
+                Text(NeedsYou.title(worker))
+                    .font(Typography.caption2.font.weight(.semibold))
+                    .foregroundStyle(Theme.textOnSheetTitle)
                     .lineLimit(1)
-                    .padding(.leading, 10).padding(.top, 6)
+                    .frame(height: 20.5)
+                    .offset(x: 38.7, y: 9.75)
+                // Baseline 45 pt from the card's top.
+                Text(NeedsYou.action(worker))
+                    .font(Typography.caption2.font.weight(.medium))
+                    .foregroundStyle(Theme.textOnSheetTitle)
+                    .lineLimit(1)
+                    .offset(x: 10, y: 34.5)
             }
-            .frame(maxWidth: .infinity, minHeight: 56, maxHeight: 56, alignment: .topLeading)
+            .frame(maxWidth: .infinity, minHeight: 58, maxHeight: 58, alignment: .topLeading)
         }
     }
 
-    private var screen: some View {
-        let size: CGFloat = large ? 7 : 5.5
-        return VStack(alignment: .leading, spacing: large ? 2.4 : 2) {
-            if rows.isEmpty {
-                Text(unreadable ? "Can't read the screen." : "…").foregroundStyle(.secondary)
-            }
-            ForEach(Array(rows.enumerated()), id: \.offset) { _, row in
-                Text(row).lineLimit(1).truncationMode(.tail)
-            }
-        }
-        .font(.system(size: size, design: .monospaced))
-        .foregroundStyle(Theme.text.opacity(unreadable ? 0.5 : 0.95))
-        .padding(.horizontal, large ? 8 : 5)
-        .padding(.bottom, large ? 10 : 32)
-        .frame(maxWidth: .infinity, minHeight: 0, maxHeight: .infinity, alignment: .bottomLeading)
-        .clipped()
-        .padding(.top, 4)
-        .background(NeedsYou.screen)
-        .overlay(alignment: .bottom) { if !large { chip } }
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel("Open \(worker.label)'s terminal")
-        .accessibilityAddTraits(.isButton)
-    }
-
+    /// "<> DedNets-mono…": 123 × 22, 8 from the preview's sides, 7.7 from the bottom.
     private var chip: some View {
-        HStack(spacing: 5) {
+        HStack(spacing: 7) {
             Image(systemName: "chevron.left.forwardslash.chevron.right")
-                .font(.system(size: 9, weight: .bold))
+                .font(.system(size: 8, weight: .bold))
             Text(worker.label)
-                .font(.system(size: 12.5, weight: .semibold))
+                .font(Typography.caption2.font.weight(.semibold))
                 .lineLimit(1).truncationMode(.tail)
                 .accessibilityIdentifier(front ? "floatTitle" : "")
+            Spacer(minLength: 0)
         }
         .foregroundStyle(.white)
-        .padding(.horizontal, 8)
-        .frame(maxWidth: .infinity, minHeight: 21)
+        .padding(.leading, 6.3).padding(.trailing, Theme.space8)
+        .frame(height: 22)
         .background(NeedsYou.chip, in: Capsule())
-        .padding(.horizontal, 4).padding(.bottom, 6)
+        .padding(.horizontal, Theme.space8).padding(.bottom, 5.7)
+    }
+
+    // MARK: working
+
+    private var workingCard: some View {
+        ZStack(alignment: .topLeading) {
+            Theme.bg
+            if large {
+                VStack(alignment: .leading, spacing: 0) {
+                    NeedsYou.statusLine(worker)
+                        .typeStyle(Typography.title)
+                        .foregroundStyle(Theme.textOnSheetTitle)
+                        .padding(.leading, 25.7)
+                        .frame(height: 71)
+                    previewView(top: 0, bottom: 10)
+                }
+            } else {
+                previewView(top: 6, bottom: 52)
+                closeButton(fill: NeedsYou.chip)
+            }
+        }
+        .clipShape(RoundedRectangle(cornerRadius: radius, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: radius, style: .continuous).strokeBorder(Theme.chipStroke, lineWidth: 1.0 / 3))
+        .overlay(alignment: .bottom) { if !large { workingChip } }
+    }
+
+    /// "<> title" over "Working · 4:12", ≈128 × 36, 8 from the sides and
+    /// bottom, with the ■ stop disc while it works (chat.md §7.5 item 1).
+    private var workingChip: some View {
+        HStack(spacing: 0) {
+            VStack(alignment: .leading, spacing: 0) {
+                HStack(spacing: 6) {
+                    Image(systemName: "chevron.left.forwardslash.chevron.right")
+                        .font(.system(size: 8, weight: .bold))
+                    Text(worker.label)
+                        .font(Typography.caption2.font.weight(.semibold))
+                        .lineLimit(1).truncationMode(.tail)
+                        .accessibilityIdentifier(front ? "floatTitle" : "")
+                }
+                .foregroundStyle(.white)
+                NeedsYou.statusLine(worker)
+                    .font(Typography.caption2.font)
+                    .foregroundStyle(Theme.textSecondary)
+                    .lineLimit(1)
+                    .accessibilityIdentifier(front ? "floatStatus" : "")
+            }
+            Spacer(minLength: 2)
+            if NeedsYou.isWorking(worker), let onStop {
+                Button(action: onStop) {
+                    Image(systemName: "stop.fill")
+                        .font(.system(size: 8, weight: .bold))
+                        .foregroundStyle(.white)
+                        .frame(width: 22, height: 22)
+                        .background(NeedsYou.disc, in: Circle())
+                        .frame(width: 36, height: 36)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(GrowPress())
+                .padding(.trailing, -7)
+                .accessibilityLabel("Stop \(worker.label)")
+                .accessibilityIdentifier(front ? "floatStop" : "")
+            }
+        }
+        .padding(.leading, 10).padding(.trailing, Theme.space8)
+        .frame(height: 36)
+        .background(NeedsYou.chip, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+        .padding([.horizontal, .bottom], Theme.space8)
+    }
+
+    // MARK: shared
+
+    /// The × disc: 20.5 pt, centred 20 pt in from the top-left, a 44 pt target.
+    @ViewBuilder private func closeButton(fill: Color) -> some View {
+        if let onClose, !large {
+            Button(action: onClose) {
+                Image(systemName: "xmark")
+                    .font(.system(size: 8, weight: .bold))
+                    .foregroundStyle(.white)
+                    .frame(width: 20.5, height: 20.5)
+                    .background(fill, in: Circle())
+                    .padding(11.75)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .padding(-2)
+            .accessibilityLabel("Tuck the workers away")
+        }
+    }
+
+    /// The session, bottom-anchored: its last lines show, the top is cut off.
+    private func previewView(top: CGFloat, bottom: CGFloat) -> some View {
+        Group {
+            switch preview {
+            case .prose(let items):
+                PreviewProse(items: items, scale: scale)
+            case .terminal(let rows):
+                VStack(alignment: .leading, spacing: 2 * scale) {
+                    ForEach(Array(rows.enumerated()), id: \.offset) { _, row in
+                        Text(row).lineLimit(1).truncationMode(.tail)
+                    }
+                }
+                .font(.system(size: 5.5 * scale, design: .monospaced))
+                .foregroundStyle(Theme.textPrimary.opacity(0.95))
+            case .unreadable:
+                Text("Can't read the screen.").font(Typography.micro.font).foregroundStyle(Theme.textSecondary)
+            case .empty:
+                Text("…").font(Typography.micro.font).foregroundStyle(Theme.textSecondary)
+            }
+        }
+        .padding(.horizontal, 4 * scale)
+        .padding(.bottom, bottom)
+        .frame(maxWidth: .infinity, minHeight: 0, maxHeight: .infinity, alignment: .bottomLeading)
+        .clipped()
+        .padding(.top, top)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("Open \(worker.label)")
+        .accessibilityAddTraits(.isButton)
     }
 }
 
-/// The card enlarged in the middle, over a blurred screen: × and … at the
-/// top, the worker's title and "Answer" under it, and Close.
+/// The session's chat at `micro` (≈0.36× the page): Luiz's messages in small
+/// bubbles on the right, replies as prose (chat.md §3.12).
+struct PreviewProse: View {
+    let items: [PreviewItem]
+    var scale: CGFloat = 1
+
+    private var style: TypeStyle {
+        TypeStyle(size: Typography.micro.size * scale, weight: .regular, lineHeight: (Typography.micro.lineHeight ?? 8.5) * scale)
+    }
+    private var mono: TypeStyle {
+        TypeStyle(size: Typography.micro.size * 0.875 * scale, weight: .regular, lineHeight: nil, monospaced: true)
+    }
+    /// The page's 12 pt paragraph gap at this size.
+    private var gap: CGFloat { 6 * scale }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: gap) {
+            ForEach(Array(items.enumerated()), id: \.offset) { _, item in
+                switch item.kind {
+                case .user:
+                    HStack(spacing: 0) {
+                        Spacer(minLength: 12 * scale)
+                        Text(item.text)
+                            .padding(.horizontal, Theme.cardPadH * 0.36 * scale)
+                            .padding(.vertical, Theme.cardPadV * 0.36 * scale)
+                            .background(Theme.bubbleUserMain, in: RoundedRectangle(cornerRadius: Theme.radiusCard * 0.36 * scale,
+                                                                                   style: .continuous))
+                    }
+                    .fixedSize(horizontal: false, vertical: true)
+                case .reply, .summary:
+                    VStack(alignment: .leading, spacing: gap) {
+                        ForEach(Array(ReplyCard.blocks(item.text).enumerated()), id: \.offset) { _, b in
+                            block(b)
+                        }
+                    }
+                    .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+        }
+        .typeStyle(style)
+        .foregroundStyle(Theme.textPrimary)
+    }
+
+    @ViewBuilder private func block(_ b: ReplyCard.Block) -> some View {
+        switch b {
+        case .para(let s): ReplyCard.prose(s, style: style, mono: mono, iconScale: 0.4 * scale)
+        case .heading(let s): ReplyCard.prose(s, style: style, mono: mono, iconScale: 0.4 * scale).fontWeight(.semibold)
+        case .bullet(let s):
+            HStack(alignment: .firstTextBaseline, spacing: 3 * scale) {
+                Text("•")
+                ReplyCard.prose(s, style: style, mono: mono, iconScale: 0.4 * scale)
+            }
+        case .code(let s):
+            Text(s).font(mono.font)
+                .padding(3 * scale)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(Theme.cardGrouped, in: RoundedRectangle(cornerRadius: Theme.radiusSmall, style: .continuous))
+        }
+    }
+}
+
+/// The card enlarged in the middle, over a blurred screen (chat.md §3.14):
+/// × and … at the top, the card (258 × 387, top 220) grown out of the small
+/// card's own frame, the title and "Answer" (or "Working · 4:12") under it,
+/// and Close (and Stop while it works).
 struct NeedsYouModal: View {
     let api: API
     let worker: AgentSession
-    @State var rows: [String]
+    @State var preview: CardPreview
+    /// The small card's frame on screen: the card grows out of it.
+    var from: CGRect = .zero
     let close: () -> Void
-    let openTerminal: () -> Void
+    let openSession: () -> Void
+    var stop: (() -> Void)?
 
     @State private var shown = false
+    static let size = CGSize(width: 258, height: 387)
+    static let top: CGFloat = 220
 
     var body: some View {
-        ZStack {
-            Rectangle().fill(.ultraThinMaterial)
-                .overlay(Color.black.opacity(0.18))
-                .ignoresSafeArea()
-                .opacity(shown ? 1 : 0)
-                .onTapGesture { dismiss() }
-            VStack(spacing: 0) {
+        GeometryReader { geo in
+            let final = CGRect(x: (geo.size.width - Self.size.width) / 2, y: Self.top,
+                               width: Self.size.width, height: Self.size.height)
+            let start = from.width > 0 ? from : final
+            ZStack(alignment: .topLeading) {
+                Rectangle().fill(.ultraThinMaterial)
+                    .overlay(Color.black.opacity(0.35))
+                    .opacity(shown ? 1 : 0)
+                    .onTapGesture { dismiss() }
                 HStack {
                     round("xmark", "Close") { dismiss() }
                     Spacer()
                     Menu {
-                        Button { openTerminal() } label: { Label("Open terminal", systemImage: "terminal") }
+                        Button { openSession() } label: { Label("Open session", systemImage: "arrow.up.left.and.arrow.down.right") }
+                        if NeedsYou.isWorking(worker), let stop {
+                            Button(role: .destructive) { stop() } label: { Label("Stop", systemImage: "stop.fill") }
+                        }
                     } label: { roundLabel("ellipsis") }
                         .accessibilityLabel("More")
                 }
-                .padding(.horizontal, 16).padding(.top, 9)
+                .padding(.horizontal, 17)
+                .frame(width: geo.size.width)
+                .offset(y: 80 - Theme.sizeSmallButton / 2)
                 .opacity(shown ? 1 : 0)
-                Spacer(minLength: 0)
-            }
-            VStack(spacing: 0) {
-                NeedsYouCard(worker: worker, rows: rows, large: true)
-                    .frame(width: 252, height: 375)
-                    .shadow(color: .black.opacity(0.5), radius: 24, y: 8)
-                    .onTapGesture { openTerminal() }
-                    .accessibilityElement(children: .contain)
+                NeedsYouCard(worker: worker, preview: preview, large: true)
+                    .frame(width: Self.size.width, height: Self.size.height)
+                    .shadow(color: .black.opacity(0.35), radius: 20, y: 8)
+                    .scaleEffect(shown ? 1 : start.width / Self.size.width, anchor: .topLeading)
+                    .offset(x: shown ? final.minX : start.minX, y: shown ? final.minY : start.minY)
+                    .onTapGesture { openSession() }
                     .accessibilityIdentifier("needsYouLarge")
-                HStack(spacing: 5) {
-                    Image(systemName: "chevron.left.forwardslash.chevron.right").font(.system(size: 11, weight: .bold))
-                    Text(worker.label).font(.system(size: 15, weight: .semibold)).lineLimit(1)
-                }
-                .foregroundStyle(Theme.text)
-                .frame(maxWidth: 255)
-                .padding(.top, 10)
-                Text(NeedsYou.action(worker))
-                    .font(.system(size: 13, weight: .medium)).foregroundStyle(Theme.text.opacity(0.9))
+                VStack(spacing: 0) {
+                    HStack(spacing: 5) {
+                        Image(systemName: "chevron.left.forwardslash.chevron.right").font(.system(size: 10, weight: .bold))
+                        Text(worker.label).font(Typography.footnoteEmphasis.font).lineLimit(1)
+                    }
+                    .foregroundStyle(Theme.textOnSheetTitle)
+                    .frame(maxWidth: Self.size.width)
+                    Group {
+                        if worker.status == "waiting" { Text(NeedsYou.action(worker)) } else { NeedsYou.statusLine(worker) }
+                    }
+                    .font(Typography.caption.font)
+                    .foregroundStyle(Theme.textOnSheetTitle.opacity(0.85))
                     .padding(.top, 2)
-                Button { dismiss() } label: {
-                    Text("Close").font(.system(size: 15, weight: .medium)).foregroundStyle(Theme.text)
-                        .padding(.horizontal, 20).frame(height: 35)
-                        .background(.white.opacity(0.14), in: Capsule())
+                    HStack(spacing: Theme.space8) {
+                        capsule("Close", color: Theme.textOnSheetTitle) { dismiss() }
+                        if NeedsYou.isWorking(worker), let stop {
+                            capsule("Stop", color: Theme.destructive) { stop() }
+                                .accessibilityIdentifier("modalStop")
+                        }
+                    }
+                    .padding(.top, 28)
                 }
-                .buttonStyle(.plain)
-                .padding(.top, 33)
+                .frame(width: geo.size.width)
+                .offset(y: final.maxY + 6)
+                .opacity(shown ? 1 : 0)
             }
-            .scaleEffect(shown ? 1 : 0.55, anchor: UnitPoint(x: 0.8, y: 0.25))
-            .opacity(shown ? 1 : 0)
-            .offset(y: 18)
         }
+        .ignoresSafeArea()
         .preferredColorScheme(.dark)
-        .onAppear { withAnimation(.spring(duration: 0.42, bounce: 0.18)) { shown = true } }
+        .onAppear { withAnimation(Motion.panel.animation) { shown = true } }
         .task {
             while !Task.isCancelled {
-                if let s = try? await api.screen(session: worker.id) { rows = TerminalText.tail(s, count: 46) }
+                preview = await CardPreview.load(api: api, worker: worker, rows: 46)
                 try? await Task.sleep(for: .seconds(1.5))
             }
         }
     }
 
+    /// The reverse of the expand: back into the card (`motion.panel`).
     private func dismiss() {
-        withAnimation(.easeIn(duration: 0.2)) { shown = false } completion: { close() }
+        withAnimation(Motion.panel.animation) { shown = false } completion: { close() }
+    }
+
+    private func capsule(_ title: String, color: Color, _ action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Text(title).font(Typography.subhead.font.weight(.medium)).foregroundStyle(color)
+                .frame(width: 76, height: Theme.sizeSmallButton)
+                .background(NeedsYou.modalClose, in: Capsule())
+        }
+        .buttonStyle(GrowPress())
     }
 
     private func round(_ symbol: String, _ label: String, _ action: @escaping () -> Void) -> some View {
-        Button(action: action) { roundLabel(symbol) }.buttonStyle(.plain).accessibilityLabel(label)
+        Button(action: action) { roundLabel(symbol) }.buttonStyle(GrowPress()).accessibilityLabel(label)
     }
 
     private func roundLabel(_ symbol: String) -> some View {
         Image(systemName: symbol)
             .font(.system(size: 14, weight: .semibold))
-            .foregroundStyle(Theme.text)
-            .frame(width: 34, height: 34)
-            .background(.white.opacity(0.1), in: Circle())
-            .overlay(Circle().strokeBorder(.white.opacity(0.1), lineWidth: 0.5))
+            .foregroundStyle(Theme.textOnSheetTitle)
+            .frame(width: Theme.sizeSmallButton, height: Theme.sizeSmallButton)
+            .background(NeedsYou.modalButton, in: Circle())
     }
 }
 

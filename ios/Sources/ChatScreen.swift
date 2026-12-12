@@ -1,14 +1,17 @@
 import SwiftUI
 
-// OWNER: agent "chat" (docs/duet-ui.md). The main / channel conversation,
-// with the floating "needs you" card over it and the Composer under it.
+// OWNER: agent "chat" (docs/design/chat.md). The main / channel
+// conversation, with the floating "needs you" card over it and the
+// Composer under it.
 //
-// After the reference recording: replies are dark cards (#202020, 20 pt
-// corners, 17 pt text), Luiz's messages are deep orange bubbles on the
-// right, days are split by a centered "Today", a channel's work in the
-// main chat sits under a "#channel ›" tag, and in a channel each task says
-// where it went ("Sent to opencode · title ›") or that it waits on him
-// ("title · Needs input") with quick replies under it.
+// Replies are dark cards that hug their text (`card`, `radiusCard`, `body`
+// 16/23), Luiz's messages are bubbles tinted with the channel's colour
+// (`bubbleUser`), days are split by a centred "Today", a channel's work in
+// the main chat sits under a "#channel ›" tag, and in a channel each task
+// says where it went ("Sent to opencode · title ›", which opens the message
+// Details sheet) or that it waits on him ("title · Needs input") with quick
+// replies under it. Every value is a token from Theme.swift; the few
+// component-only values are named where they are used (chat.md §3).
 
 /// A task as the chat shows it: AgentTask plus when it was sent.
 struct ChatTask: Decodable, Identifiable, Hashable, Sendable {
@@ -22,9 +25,13 @@ struct ChatTask: Decodable, Identifiable, Hashable, Sendable {
     var channel: String? = nil
     var origin: String? = nil
     var route: String? = nil
+    var started: String? = nil
+    /// Luiz said it (voice mode): the bubble and its reply get the ılı glyph.
+    var voice: Bool? = nil
 
     var date: Date? { ServerTime.parse(created) }
     var open: Bool { status == "queued" || status == "running" || status == "waiting" }
+    var spoken: Bool { voice ?? false }
 }
 
 extension API {
@@ -39,25 +46,37 @@ extension API {
         let list: [ChatTask]? = try await call("GET", "/tasks?channel=\(id)")
         return (list ?? []).reversed()
     }
+
+    /// Ends a session's turn (its agent's interrupt key); the session stays.
+    func interrupt(session: String) async throws {
+        let _: [String: Bool] = try await call("POST", "/sessions/\(session)/interrupt")
+    }
+}
+
+/// What the message Details sheet shows for a "Sent to" row.
+struct SentDetail: Equatable {
+    let text: String
+    let date: Date?
+    let folder: String
 }
 
 /// One line of the conversation, in order.
 enum ChatLine: Identifiable, Equatable {
     case day(String)
-    case tag(id: String, channel: String, session: String?)
+    case tag(id: String, channel: String, channelID: String?)
     case label(id: String, text: String)
-    case user(id: String, text: String)
-    case sent(id: String, agent: String, title: String, session: String)
+    case user(id: String, text: String, voice: Bool)
+    case sent(id: String, agent: String, title: String, session: String, detail: SentDetail)
     case needs(id: String, title: String, session: String?)
-    case card(id: String, text: String)
+    case card(id: String, text: String, voice: Bool)
     case status(id: String, text: String, busy: Bool)
     case chips(id: String, session: String, start: Bool)
 
     var id: String {
         switch self {
         case .day(let d): "day-\(d)"
-        case .tag(let id, _, _), .label(let id, _), .user(let id, _), .sent(let id, _, _, _), .needs(let id, _, _),
-             .card(let id, _), .status(let id, _, _), .chips(let id, _, _): id
+        case .tag(let id, _, _), .label(let id, _), .user(let id, _, _), .sent(let id, _, _, _, _), .needs(let id, _, _),
+             .card(let id, _, _), .status(let id, _, _), .chips(let id, _, _): id
         }
     }
 
@@ -76,17 +95,28 @@ enum ChatLine: Identifiable, Equatable {
         }
     }
 
-    /// The space above `self` when it follows `prev` (measured).
+    /// The space above `self` when it follows `prev`, edge to edge
+    /// (chat.md §3.10). Where the doc measures to a cap top or from a
+    /// baseline, the value here is that distance less the line box's
+    /// half-leading, so the caps land where measured.
     func gap(after prev: Kind?) -> CGFloat {
-        guard let prev else { return 8 }
+        guard let prev else { return Theme.space8 }
         switch (prev, kind) {
+        // 31 to the cap top and from the baseline: `caption2`'s box adds ≈3.
         case (_, .day), (.day, _): return 28
-        case (.card, .card), (.user, .user): return 5
-        case (.tag, _), (.sent, _), (.needs, _), (.label, _): return 8
-        case (.card, .chips), (.status, .chips): return 14
-        case (.user, .sent): return 12
-        case (.user, _), (.card, .user), (.status, .user): return 20
-        default: return 26
+        case (.user, .user): return Theme.gapRun
+        // The tag's pill and the needs row sit 7–8 above the card they label.
+        case (.tag, _): return 7
+        case (.needs, _): return Theme.space8
+        case (.label, _): return Theme.space8
+        // 21 to the sent row's caps and from its baseline: `callout`'s box adds ≈5.
+        case (_, .sent): return 16
+        case (.sent, _): return 16
+        case (.card, .chips), (.status, .chips): return Theme.space16
+        case (_, .tag), (_, .needs): return Theme.space16
+        case (.user, _): return Theme.space16
+        case (.card, .user), (.status, .user), (.chips, .user): return Theme.space24
+        default: return Theme.gapMessages
         }
     }
 }
@@ -118,11 +148,11 @@ enum ChatBuilder {
                 if label != lastDay { out.append(.day(label)); lastDay = label }
             }
             if let ch = t.channel, !ch.isEmpty {
-                out.append(.tag(id: "tag-\(t.id)", channel: channels[ch] ?? ch, session: t.session.isEmpty ? nil : t.session))
-                appendAnswer(t, sessions: sessions, into: &out, waitingRow: false)
+                out.append(.tag(id: "tag-\(t.id)", channel: channels[ch] ?? ch, channelID: ch))
+                appendAnswer(t, sessions: sessions, into: &out)
             } else {
-                if !t.text.isEmpty { out.append(.user(id: "u-\(t.id)", text: t.text)) }
-                appendAnswer(t, sessions: sessions, into: &out, waitingRow: false)
+                if !t.text.isEmpty { out.append(.user(id: "u-\(t.id)", text: t.text, voice: t.spoken)) }
+                appendAnswer(t, sessions: sessions, into: &out)
             }
         }
         return out
@@ -144,26 +174,30 @@ enum ChatBuilder {
             case "event": out.append(.label(id: "l-\(t.id)", text: "Triggered"))
             default: break
             }
-            if !t.text.isEmpty { out.append(.user(id: "u-\(t.id)", text: t.text)) }
+            if !t.text.isEmpty { out.append(.user(id: "u-\(t.id)", text: t.text, voice: t.spoken)) }
             let s = sessions[t.session]
             let waiting = t.open && (t.status == "waiting" || s?.status == "waiting")
             if !t.session.isEmpty && !waiting {
-                out.append(.sent(id: "s-\(t.id)", agent: s?.agent ?? "worker",
-                                 title: s?.label ?? t.session, session: t.session))
+                out.append(.sent(id: "s-\(t.id)", agent: s?.agent ?? "worker", title: s?.label ?? t.session,
+                                 session: t.session,
+                                 detail: SentDetail(text: t.text, date: t.date, folder: s?.folder ?? "")))
             }
-            appendAnswer(t, sessions: sessions, into: &out, waitingRow: true)
+            appendAnswer(t, sessions: sessions, into: &out)
         }
         return out
     }
 
-    private static func appendAnswer(_ t: ChatTask, sessions: [String: AgentSession], into out: inout [ChatLine], waitingRow: Bool) {
+    private static func appendAnswer(_ t: ChatTask, sessions: [String: AgentSession], into out: inout [ChatLine]) {
         let s = sessions[t.session]
         let waiting = t.open && (t.status == "waiting" || s?.status == "waiting")
         if waiting {
             out.append(.needs(id: "n-\(t.id)", title: s?.label ?? t.session, session: t.session.isEmpty ? nil : t.session))
         }
         if let reply = t.reply, !reply.isEmpty {
-            out.append(.card(id: "c-\(t.id)", text: reply))
+            out.append(.card(id: "c-\(t.id)", text: reply, voice: t.spoken))
+        } else if waiting, let summary = PromptSummary.text(s?.prompt_text), !summary.isEmpty {
+            // No reply yet: what the agent said just above its question (chat.md §7.5 item 3).
+            out.append(.card(id: "c-\(t.id)", text: summary, voice: false))
         } else if !waiting {
             switch t.status {
             case "queued": out.append(.status(id: "st-\(t.id)", text: "Queued", busy: false))
@@ -178,6 +212,107 @@ enum ChatBuilder {
     }
 }
 
+/// A permission card's summary: the agent's lines just above its prompt, at
+/// most `limit` characters (chat.md §7.5 item 3). Pure, for tests.
+enum PromptSummary {
+    static let limit = 200
+
+    static func text(_ promptText: String?) -> String? {
+        guard let promptText, !promptText.isEmpty else { return nil }
+        let lines = promptText.split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
+        // The prompt is drawn under a rule: what is above it is the agent's.
+        let ruleAt = lines.lastIndex { isRule($0) }
+        var above = ruleAt.map { Array(lines[..<$0]) } ?? lines
+        var question: String?
+        if ruleAt == nil {
+            // No rule: drop the answers and hints, keep the question apart.
+            above = above.filter { !isOption($0) && !isHint($0) }
+            if let q = above.lastIndex(where: { $0.trimmingCharacters(in: .whitespaces).hasSuffix("?") }) {
+                question = clean(above[q])
+                above.removeSubrange(q...)
+            }
+        } else if let after = ruleAt.map({ lines[($0 + 1)...] }) {
+            question = after.map(clean).last { $0.hasSuffix("?") }
+        }
+        let kept = above.filter { !isUserLine($0) && !isRule($0) && !isOption($0) && !isHint($0) }
+            .map(clean).filter { !$0.isEmpty }
+        var out: [String] = []
+        var count = 0
+        for line in kept.reversed() {
+            let need = line.count + (out.isEmpty ? 0 : 1)
+            if count + need <= limit {
+                out.insert(line, at: 0)
+                count += need
+            } else {
+                if out.isEmpty || limit - count > 20 {
+                    let room = limit - count - (out.isEmpty ? 0 : 1) - 1
+                    if room > 0 { out.insert("…" + String(line.suffix(room)), at: 0) }
+                }
+                break
+            }
+        }
+        if out.isEmpty, let question { return String(question.prefix(limit)) }
+        return out.isEmpty ? nil : out.joined(separator: "\n")
+    }
+
+    private static func isRule(_ s: String) -> Bool {
+        let t = s.trimmingCharacters(in: .whitespaces)
+        return t.count >= 3 && t.allSatisfy { "─━═-".contains($0) }
+    }
+
+    private static func isOption(_ s: String) -> Bool {
+        var t = Substring(s.trimmingCharacters(in: .whitespaces))
+        if t.hasPrefix("❯") || t.hasPrefix(">") { t = t.dropFirst().drop { $0 == " " } }
+        guard let dot = t.firstIndex(of: "."), dot > t.startIndex else { return false }
+        return t[..<dot].allSatisfy(\.isNumber)
+    }
+
+    private static func isHint(_ s: String) -> Bool {
+        let t = s.lowercased()
+        return ["esc to", "to cancel", "enter to", "tab to", "ctrl+", "for shortcuts"].contains { t.contains($0) }
+    }
+
+    /// Luiz's own input in the agent's transcript (`❯ …`, `> …`).
+    private static func isUserLine(_ s: String) -> Bool {
+        let t = s.trimmingCharacters(in: .whitespaces)
+        return t.hasPrefix("❯") || t.hasPrefix("> ")
+    }
+
+    private static func clean(_ s: String) -> String {
+        var t = Substring(s)
+        while let c = t.first, c.isWhitespace || "⏺⎿│┃╭╰╮╯●•".contains(c) { t = t.dropFirst() }
+        while let c = t.last, c.isWhitespace || "│┃╮╯".contains(c) { t = t.dropLast() }
+        return String(t)
+    }
+}
+
+/// The sessions a reply's links can point at (chat.md §7.5 item 4).
+struct ChatSessions: Equatable {
+    var byID: [String: AgentSession] = [:]
+
+    /// A link is a session's when its URL is switchboard://session/<id> or
+    /// its text is a live session's title.
+    func session(url: URL?, text: String) -> AgentSession? {
+        if let url, url.scheme == "switchboard", url.host() == "session" {
+            return byID[url.lastPathComponent]
+        }
+        let t = text.trimmingCharacters(in: .whitespaces)
+        guard !t.isEmpty else { return nil }
+        return byID.values.filter(\.isLive).first { $0.label == t }
+    }
+
+    static func url(_ id: String) -> URL? { URL(string: "switchboard://session/\(id)") }
+
+    /// The id in a switchboard://session/<id> link.
+    static func id(in url: URL) -> String? {
+        url.scheme == "switchboard" && url.host() == "session" ? url.lastPathComponent : nil
+    }
+}
+
+extension EnvironmentValues {
+    @Entry var chatSessions = ChatSessions()
+}
+
 struct ChatScreen: View {
     let api: API
     /// nil: Everything (the main session's conversation).
@@ -190,9 +325,11 @@ struct ChatScreen: View {
     private var current: Channel? { channel ?? hooked }
 
     @Environment(\.openRoute) private var open
+    @Environment(\.openChannel) private var openChannel
     @State private var mainID: String?
     @State private var lines: [ChatLine] = []
     @State private var workers: [AgentSession] = []
+    @State private var sessions = ChatSessions()
     /// Workers waiting for him to let them start, and the main session
     /// itself when it waits on a prompt.
     @State private var asks: [AgentSession] = []
@@ -202,6 +339,19 @@ struct ChatScreen: View {
     @State private var error: String?
     @State private var answering = false
     @State private var atBottom = true
+    /// The "Sent to" row whose message Details sheet is open.
+    @State private var details: SentRow?
+
+    /// Where the floating card rests (screen y): under each screen's header.
+    static let floatTopMain: CGFloat = 152
+    static let floatTopChannel: CGFloat = 122
+
+    /// The user bubble's fill: the main chat's as measured, a channel's
+    /// from its colour (chat.md §7.5 item 6).
+    private var bubbleFill: Color {
+        guard let current else { return Theme.bubbleUserMain }
+        return Theme.bubbleUser(for: Color(sidebarHex: SidebarStore.look(current).color))
+    }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -210,68 +360,81 @@ struct ChatScreen: View {
                     VStack(alignment: .leading, spacing: 0) {
                         if loaded && lines.isEmpty && asks.isEmpty && pendingChannels.isEmpty {
                             Text("Nothing here yet.")
-                                .font(.system(size: 15))
-                                .foregroundStyle(Theme.secondary)
+                                .typeStyle(Typography.callout)
+                                .foregroundStyle(Theme.textSecondary)
                                 .frame(maxWidth: .infinity)
                                 .padding(.top, 60)
                         }
                         ForEach(Array(lines.enumerated()), id: \.element.id) { i, line in
-                            row(line)
+                            row(line, at: i)
                                 .padding(.top, line.gap(after: i > 0 ? lines[i - 1].kind : nil))
                         }
                         ForEach(asks) { s in
-                            askRows(s).padding(.top, 26)
+                            askRows(s).padding(.top, Theme.gapMessages)
                         }
                         ForEach(pendingChannels) { c in
-                            channelAskRows(c).padding(.top, 26)
+                            channelAskRows(c).padding(.top, Theme.gapMessages)
                         }
                         if let error {
-                            Text(error).font(.footnote).foregroundStyle(.red).padding(.top, 12)
+                            Text(error).typeStyle(Typography.footnote).foregroundStyle(Theme.destructive)
+                                .padding(.top, Theme.space12)
                         }
-                        Color.clear.frame(height: 16).id("bottom")
+                        Color.clear.frame(height: Theme.space16).id("bottom")
                     }
-                    .padding(.leading, 16).padding(.trailing, 21)
+                    .padding(.horizontal, Theme.marginScreen)
                 }
                 .scrollIndicators(.hidden)
                 .defaultScrollAnchor(.bottom)
                 .onScrollGeometryChange(for: Bool.self) { g in
                     g.contentOffset.y + g.containerSize.height >= g.contentSize.height - 40
                 } action: { _, now in
-                    withAnimation(.easeOut(duration: 0.2)) { atBottom = now }
+                    withAnimation(Motion.fade) { atBottom = now }
                 }
                 .onChange(of: lines.count) {
-                    if atBottom { withAnimation { proxy.scrollTo("bottom", anchor: .bottom) } }
+                    // New lines appear in one frame while pinned (chat.md §6.8).
+                    if atBottom { withAnimation(Motion.instant) { proxy.scrollTo("bottom", anchor: .bottom) } }
                 }
                 .onChange(of: current?.id) { proxy.scrollTo("bottom", anchor: .bottom) }
                 .overlay(alignment: .bottomTrailing) {
                     if !atBottom {
-                        Button { withAnimation { proxy.scrollTo("bottom", anchor: .bottom) } } label: {
-                            Image(systemName: "arrow.down")
-                                .font(.system(size: 15, weight: .medium))
-                                .foregroundStyle(Theme.text)
-                                .frame(width: 36, height: 36)
-                                .background(Glass(shape: Circle()))
-                        }
-                        .buttonStyle(Pressable())
-                        .accessibilityLabel("Scroll to the latest")
-                        .padding(.trailing, 14).padding(.bottom, 8)
-                        .transition(.opacity.combined(with: .scale(scale: 0.8)))
+                        ScrollToLatest { withAnimation(Motion.panel.animation) { proxy.scrollTo("bottom", anchor: .bottom) } }
+                            .padding(.trailing, Theme.marginScreen).padding(.bottom, 13)
+                            .transition(.opacity.combined(with: .scale(scale: 0.9)))
                     }
                 }
             }
             .overlay {
-                FloatingSessions(api: api, workers: workers)
+                FloatingSessions(api: api, workers: workers,
+                                 anchorTop: current == nil ? Self.floatTopMain : Self.floatTopChannel)
             }
             Composer(api: api, sessionID: current == nil ? mainID : nil, channelID: current?.id,
                      placeholder: current == nil ? "Message Switchboard" : "Message") {
                 await load()
             }
         }
+        .environment(\.chatSessions, sessions)
+        .environment(\.openURL, OpenURLAction { url in
+            if let id = ChatSessions.id(in: url) {
+                open(Route(id: id))
+                return .handled
+            }
+            return .systemAction
+        })
         .background(alignment: .bottom) {
             VStack(spacing: 0) {
-                Theme.background
-                LinearGradient(colors: [Theme.background, .black], startPoint: .top, endPoint: .bottom)
+                Theme.bg
+                LinearGradient(colors: [Theme.bg, Theme.bgBottom], startPoint: .top, endPoint: .bottom)
                     .frame(height: 90)
+            }
+        }
+        .sheet(item: $details) { d in
+            MessageDetailsSheet(row: d) {
+                details = nil
+                // The sheet goes first, then the page slides up (video2-motion.md §6.2).
+                Task {
+                    try? await Task.sleep(for: .milliseconds(230))
+                    open(Route(id: d.session))
+                }
             }
         }
         .task(id: current?.id) {
@@ -290,74 +453,36 @@ struct ChatScreen: View {
 
     // MARK: rows
 
-    @ViewBuilder private func row(_ line: ChatLine) -> some View {
+    @ViewBuilder private func row(_ line: ChatLine, at i: Int) -> some View {
         switch line {
         case .day(let d):
             Text(d)
-                .font(.system(size: 15, weight: .medium))
-                .foregroundStyle(Color(red: 185 / 255, green: 185 / 255, blue: 178 / 255))
+                .font(Typography.caption2.font.weight(.medium))
+                .foregroundStyle(Theme.textSecondary)
                 .frame(maxWidth: .infinity)
-        case .tag(_, let channel, let session):
-            Button { if let session { open(Route(id: session)) } } label: {
-                HStack(spacing: 6) {
-                    Image(systemName: "checkmark.square").font(.system(size: 13, weight: .medium))
-                        .foregroundStyle(Theme.accent)
-                    Text("#" + channel).font(.system(size: 15)).foregroundStyle(Theme.secondary)
-                    Image(systemName: "chevron.right").font(.system(size: 11, weight: .semibold))
-                        .foregroundStyle(Theme.secondary.opacity(0.8))
-                }
-                .padding(.leading, 9).padding(.trailing, 11)
-                .frame(height: 22)
-                .background(Capsule().strokeBorder(Theme.accent.opacity(0.35), lineWidth: 1))
-            }
-            .buttonStyle(Pressable())
-            .padding(.leading, 32)
-            .overlay(alignment: .bottomLeading) { Thread(color: Theme.accent.opacity(0.85)).offset(x: 17, y: 8) }
-            .accessibilityIdentifier("channelTag")
+        case .tag(_, let channel, let channelID):
+            ChannelTag(name: channel) { if let channelID { openChannel(channelID) } }
         case .label(_, let text):
-            Text(text).font(.system(size: 13)).foregroundStyle(Theme.secondary)
+            Text(text).typeStyle(Typography.footnote).foregroundStyle(Theme.textSecondary)
                 .frame(maxWidth: .infinity, alignment: .trailing)
-        case .user(_, let text):
-            UserBubble(text: text)
-        case .sent(_, let agent, let title, let session):
-            Button { open(Route(id: session)) } label: {
-                HStack(spacing: 0) {
-                    Image(systemName: "paperplane").font(.system(size: 13)).foregroundStyle(Theme.secondary)
-                        .padding(.trailing, 7)
-                    Text("Sent to \(agent) · ").foregroundStyle(Theme.secondary).layoutPriority(1)
-                    Text(title).foregroundStyle(Theme.text).fontWeight(.medium).lineLimit(1)
-                    Image(systemName: "chevron.right").font(.system(size: 11, weight: .semibold))
-                        .foregroundStyle(Theme.secondary).padding(.leading, 6)
-                    Spacer(minLength: 0)
-                }
-                .font(.system(size: 15))
-                .padding(.leading, 4)
+        case .user(_, let text, let voice):
+            UserBubble(text: text, fill: bubbleFill, voice: voice,
+                       joinAbove: i > 0 && lines[i - 1].kind == .user,
+                       joinBelow: i + 1 < lines.count && lines[i + 1].kind == .user)
+        case .sent(_, let agent, let title, let session, let detail):
+            SentRowView(agent: agent, title: title) {
+                details = SentRow(agent: agent, title: title, session: session, detail: detail)
             }
-            .buttonStyle(Pressable())
-            .accessibilityIdentifier("sentRow")
         case .needs(_, let title, let session):
-            Button { if let session { open(Route(id: session)) } } label: {
-                HStack(spacing: 0) {
-                    Image(systemName: "bubble.left").font(.system(size: 13)).foregroundStyle(Theme.secondary)
-                        .padding(.trailing, 7)
-                    Text(title).foregroundStyle(Theme.secondary).lineLimit(1)
-                    Text(" · Needs input").foregroundStyle(Theme.secondary).layoutPriority(1)
-                    Spacer(minLength: 0)
-                }
-                .font(.system(size: 15))
-                .padding(.leading, 34)
-            }
-            .buttonStyle(Pressable())
-            .overlay(alignment: .bottomLeading) { Thread(color: .white.opacity(0.22)).offset(x: 17, y: 8) }
-            .accessibilityIdentifier("needsRow")
-        case .card(_, let text):
-            ReplyCard(text: text)
+            NeedsRow(title: title) { if let session { open(Route(id: session)) } }
+        case .card(_, let text, let voice):
+            ReplyCard(text: text, voice: voice)
         case .status(_, let text, let busy):
-            HStack(spacing: 8) {
-                if busy { ProgressView().controlSize(.small).tint(Theme.secondary) }
-                Text(text).font(.system(size: 15)).foregroundStyle(Theme.secondary)
+            HStack(spacing: Theme.space8) {
+                if busy { ProgressView().controlSize(.small).tint(Theme.textSecondary) }
+                Text(text).typeStyle(Typography.callout).foregroundStyle(Theme.textSecondary)
             }
-            .padding(.leading, 4)
+            .padding(.leading, Theme.space4)
         case .chips(_, let session, let start):
             QuickReplies(options: start ? [("Start it", true), ("Not yet", false)] : [("Allow", true), ("Deny", false)],
                          busy: answering) { allow in
@@ -366,34 +491,42 @@ struct ChatScreen: View {
         }
     }
 
-    /// The main session's own prompt, or a worker it asked to start.
+    /// The main session's own prompt, or a worker it asked to start: the
+    /// needs row, a card with the summary, and the quick replies.
     @ViewBuilder private func askRows(_ s: AgentSession) -> some View {
         let start = s.prompt == "start"
-        VStack(alignment: .leading, spacing: 8) {
-            row(.needs(id: "ask-n-\(s.id)", title: start ? "Start \(s.label)?" : s.label, session: start ? nil : s.id))
-            if let text = s.prompt_text, !text.isEmpty {
-                ReplyCard(text: start ? text : "```\n\(text)\n```")
+        VStack(alignment: .leading, spacing: 0) {
+            NeedsRow(title: start ? "Start \(s.label)?" : s.label) { if !start { open(Route(id: s.id)) } }
+            let summary = start ? s.prompt_text : PromptSummary.text(s.prompt_text)
+            if let summary, !summary.isEmpty {
+                ReplyCard(text: summary).padding(.top, Theme.space8)
             }
             QuickReplies(options: start ? [("Start it", true), ("Not yet", false)] : [("Allow", true), ("Deny", false)],
                          busy: answering) { allow in
                 await answer(s.id, allow, prompt: start ? "start" : nil)
             }
-            .padding(.top, 6)
+            .padding(.top, Theme.space16)
         }
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("ask-\(s.id)")
     }
 
     /// A channel main asked to create: the same needs row, card and
     /// quick replies as any other question (TN-484 approval under "ask").
     @ViewBuilder private func channelAskRows(_ c: Channel) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
-            row(.needs(id: "chan-n-\(c.id)", title: "New channel #\(c.name)?", session: nil))
-            ReplyCard(text: ([c.topic, c.repo.isEmpty ? nil : "Folder: `\(c.repo)`"].compactMap { $0 }
-                .filter { !$0.isEmpty }).joined(separator: "\n\n"))
+        VStack(alignment: .leading, spacing: 0) {
+            NeedsRow(title: "New channel #\(c.name)?") {}
+            let text = [c.topic, c.repo.isEmpty ? nil : "Folder: `\(c.repo)`"].compactMap { $0 }
+                .filter { !$0.isEmpty }.joined(separator: "\n\n")
+            if !text.isEmpty {
+                ReplyCard(text: text).padding(.top, Theme.space8)
+            }
             QuickReplies(options: [("Create it", true), ("Not yet", false)], busy: answering) { allow in
                 await answerChannel(c.id, allow)
             }
-            .padding(.top, 6)
+            .padding(.top, Theme.space16)
         }
+        .accessibilityElement(children: .contain)
         .accessibilityIdentifier("channelAsk-\(c.name)")
     }
 
@@ -406,12 +539,14 @@ struct ChatScreen: View {
             if current?.id == ChatDemo.channel.id {
                 // SB_CHANNEL=demo: sample tasks (no channel on the server).
                 lines = ChatBuilder.channel(tasks: ChatDemo.tasks, sessions: ChatDemo.sessions)
+                sessions = ChatSessions(byID: ChatDemo.sessions.merging(byID) { a, _ in a })
                 workers = all.filter { $0.isLive && $0.agent != "main" && $0.channel == nil }
                 asks = []
                 pendingChannels = []
             } else if let channel = current {
                 let tasks = try await api.chatChannelTasks(channel.id)
                 lines = ChatBuilder.channel(tasks: tasks, sessions: byID)
+                sessions = ChatSessions(byID: byID)
                 workers = all.filter { $0.isLive && $0.channel == channel.id && $0.launching != true
                     && !($0.status == "waiting" && $0.prompt == "start") }
                 asks = []
@@ -419,6 +554,7 @@ struct ChatScreen: View {
             } else {
                 let main = all.first { $0.agent == "main" && $0.isLive } ?? all.first { $0.agent == "main" }
                 mainID = main?.id
+                sessions = ChatSessions(byID: byID)
                 guard let main else { lines = []; loaded = true; return }
                 async let t = api.chatTasks(session: main.id)
                 async let r = api.chatChannelTasks("all")
@@ -464,66 +600,222 @@ struct ChatScreen: View {
     }
 }
 
-/// The thin curve that ties a tag or a row to the card under it.
+// MARK: - Rows
+
+/// The thin curve that ties a tag or a needs row to the card under it: up
+/// from 4 pt above the card, curving (r ≈ 10) right towards the row
+/// (chat.md §3.5, §3.7). `height` runs from the row's middle to the curve's
+/// foot.
 private struct Thread: View {
     let color: Color
+    let height: CGFloat
+    /// From the vertical stroke to where the curve ends.
+    static let reach: CGFloat = 10
 
     var body: some View {
         Path { p in
-            p.move(to: CGPoint(x: 1, y: 16))
-            p.addLine(to: CGPoint(x: 1, y: 10))
-            p.addQuadCurve(to: CGPoint(x: 10, y: 1), control: CGPoint(x: 1, y: 1))
+            p.move(to: CGPoint(x: 1, y: height))
+            p.addLine(to: CGPoint(x: 1, y: Self.reach))
+            p.addQuadCurve(to: CGPoint(x: 1 + Self.reach, y: 1), control: CGPoint(x: 1, y: 1))
         }
         .stroke(color, style: StrokeStyle(lineWidth: 2, lineCap: .round))
-        .frame(width: 11, height: 16)
+        .frame(width: Self.reach + 2, height: height)
         .allowsHitTesting(false)
     }
 }
 
-/// What Luiz sent: a deep orange bubble on the right.
-struct UserBubble: View {
-    let text: String
-    static let fill = Color(red: 76 / 255, green: 31 / 255, blue: 18 / 255)
+/// "▣ #infra ›" over the work main routed to a channel (chat.md §3.5).
+private struct ChannelTag: View {
+    let name: String
+    let action: () -> Void
+    /// The pill's leading edge at x = 47; the hook's stroke at x ≈ 34.
+    static let inset: CGFloat = 47 - Theme.marginScreen
+    static let hookX: CGFloat = 34 - Theme.marginScreen - 1
+    static let height: CGFloat = 24
 
     var body: some View {
-        HStack {
-            Spacer(minLength: 56)
-            Text(text)
-                .font(.system(size: 17))
-                .lineSpacing(2.7)
-                .foregroundStyle(Theme.text)
-                .padding(.horizontal, 16).padding(.vertical, 8.5)
-                .background(Self.fill, in: RoundedRectangle(cornerRadius: 19, style: .continuous))
-                .textSelection(.enabled)
+        Button(action: action) {
+            HStack(spacing: 0) {
+                Image(systemName: "checkmark.square.fill")
+                    .font(.system(size: 12))
+                    .foregroundStyle(Theme.accentBright)
+                    .padding(.trailing, Theme.space8)
+                Text("#" + name).typeStyle(Typography.footnote).foregroundStyle(Theme.textSecondary)
+                    .lineLimit(1)
+                Image(systemName: "chevron.right")
+                    .font(.system(size: 9, weight: .semibold))
+                    .foregroundStyle(Theme.textTertiary)
+                    .padding(.leading, 11)
+            }
+            .padding(.leading, 10).padding(.trailing, 14)
+            .frame(height: Self.height)
+            .overlay(Capsule().strokeBorder(Theme.accent.opacity(0.2), lineWidth: 1))
+            .contentShape(Capsule())
         }
-        // Bubbles reach 4 pt further right than the cards.
-        .padding(.trailing, -4)
+        .buttonStyle(.plain)
+        .padding(.leading, Self.inset)
+        // From the pill's middle down to 4 pt above the card (7 below the pill).
+        .overlay(alignment: .bottomLeading) {
+            Thread(color: Theme.accent, height: Self.height / 2 + 3).offset(x: Self.hookX, y: 3)
+        }
+        .accessibilityIdentifier("channelTag")
     }
 }
 
-/// A reply: a dark card of Markdown-ish text (paragraphs, bullets, bold,
-/// code, links in blue).
-struct ReplyCard: View {
-    let text: String
-    static let link = Color(red: 104 / 255, green: 155 / 255, blue: 226 / 255)
+/// "◯ <title> · Needs input" over a waiting session's card (chat.md §3.7).
+private struct NeedsRow: View {
+    let title: String
+    let action: () -> Void
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 11) {
-            ForEach(Array(Self.blocks(text).enumerated()), id: \.offset) { _, b in
-                block(b)
+        Button(action: action) {
+            HStack(spacing: 0) {
+                Image(systemName: "bubble.left").font(.system(size: 12)).padding(.trailing, 7)
+                Text(title).lineLimit(1).truncationMode(.middle)
+                Text(" · Needs input").lineLimit(1).fixedSize()
+                Spacer(minLength: 0)
+            }
+            .typeStyle(Typography.footnote)
+            .foregroundStyle(Theme.textSecondary)
+            .padding(.leading, 50 - Theme.marginScreen)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .overlay(alignment: .bottomLeading) {
+            // From the row's middle to 4 pt above the card (8 below the row).
+            Thread(color: Theme.separatorStrong, height: 12).offset(x: ChannelTag.hookX, y: 4)
+        }
+        .accessibilityIdentifier("needsRow")
+    }
+}
+
+/// "◁ Sent to <agent> · <title> ›" (chat.md §3.6): opens message Details.
+private struct SentRowView: View {
+    let agent: String
+    let title: String
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: 0) {
+                Image(systemName: "paperplane").font(.system(size: 13)).foregroundStyle(Theme.textSecondary)
+                    .padding(.trailing, 10.7)
+                Text("Sent to \(agent) · ").foregroundStyle(Theme.textSecondary).layoutPriority(1)
+                Text(title).fontWeight(.semibold).foregroundStyle(Theme.textPrimary).lineLimit(1)
+                Image(systemName: "chevron.right").font(.system(size: 11, weight: .medium))
+                    .foregroundStyle(Theme.textSecondary).padding(.leading, Theme.space12)
+                Spacer(minLength: 0)
+            }
+            .typeStyle(Typography.callout)
+            .padding(.leading, 1)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityIdentifier("sentRow")
+    }
+}
+
+/// The ↓ button: a 40 pt glass circle (chat.md §3.11).
+private struct ScrollToLatest: View {
+    let action: () -> Void
+    static let size: CGFloat = 40
+
+    var body: some View {
+        Button(action: action) {
+            Image(systemName: "arrow.down")
+                .font(.system(size: 15, weight: .medium))
+                .foregroundStyle(Theme.iconPrimary)
+                .frame(width: Self.size, height: Self.size)
+                .chatGlass(Circle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("Scroll to the latest")
+        .accessibilityIdentifier("scrollToLatest")
+    }
+}
+
+extension View {
+    /// Liquid Glass on iOS 26 (interactive: it grows when pressed); the
+    /// hand-drawn veil before it.
+    @ViewBuilder func chatGlass<S: Shape>(_ shape: S) -> some View {
+        if #available(iOS 26, *) {
+            glassEffect(.regular.interactive(), in: shape)
+        } else {
+            background(shape.fill(Theme.glassFill))
+        }
+    }
+}
+
+// MARK: - Bubbles and cards
+
+/// The ılı glyph that starts a message spoken in voice mode.
+private func voiceGlyph() -> Text {
+    Text(Image(systemName: "waveform")).font(.system(size: 11, weight: .semibold))
+        .foregroundStyle(Theme.textPrimary.opacity(0.7))
+}
+
+/// What Luiz sent: a bubble tinted with the channel's colour on the right,
+/// flush with the cards, at most 323 pt wide (chat.md §3.4). In a run the
+/// trailing corners that face each other are `radiusBubbleJoin`.
+struct UserBubble: View {
+    let text: String
+    var fill: Color = Theme.bubbleUserMain
+    var voice = false
+    var joinAbove = false
+    var joinBelow = false
+    static let maxWidth: CGFloat = 323
+
+    var body: some View {
+        HStack(spacing: 0) {
+            Spacer(minLength: 370 - Self.maxWidth)
+            content
+                .typeStyle(Typography.body)
+                .foregroundStyle(Theme.textPrimary)
+                .padding(.horizontal, Theme.cardPadH).padding(.vertical, Theme.cardPadV)
+                .background {
+                    GeometryReader { g in
+                        let r = min(Theme.radiusCard, g.size.height / 2)
+                        UnevenRoundedRectangle(
+                            topLeadingRadius: r,
+                            bottomLeadingRadius: r,
+                            bottomTrailingRadius: joinBelow ? Theme.radiusBubbleJoin : r,
+                            topTrailingRadius: joinAbove ? Theme.radiusBubbleJoin : r,
+                            style: .continuous)
+                            .fill(fill)
+                    }
+                }
+                .textSelection(.enabled)
+        }
+    }
+
+    private var content: Text {
+        voice ? Text("\(voiceGlyph())\u{2002}\(text)") : Text(text)
+    }
+}
+
+/// A reply: a dark card of Markdown (paragraphs, bullets, bold, inline
+/// code, links) that hugs its text, at most the column's 370 pt (chat.md
+/// §3.2). Links to a session get the ◯ icon and a status dot (§3.3).
+struct ReplyCard: View {
+    let text: String
+    var voice = false
+    @Environment(\.chatSessions) private var sessions
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: Typography.bodyParagraphGap) {
+            ForEach(Array(Self.blocks(text).enumerated()), id: \.offset) { i, b in
+                block(b, first: i == 0)
             }
         }
-        .font(.system(size: 17))
-        .lineSpacing(2.7)
-        .foregroundStyle(Theme.text)
-        .tint(Self.link)
-        .padding(.horizontal, 14).padding(.vertical, 12)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(Theme.card, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
+        .typeStyle(Typography.body)
+        .foregroundStyle(Theme.textPrimary)
+        .tint(Theme.link)
+        .padding(.horizontal, Theme.cardPadH).padding(.vertical, Theme.cardPadV)
+        .background(Theme.card, in: RoundedRectangle(cornerRadius: Theme.radiusCard, style: .continuous))
         .textSelection(.enabled)
     }
 
-    enum Block { case para(String), bullet(String), code(String), heading(String) }
+    enum Block: Equatable { case para(String), bullet(String), code(String), heading(String) }
 
     static func blocks(_ text: String) -> [Block] {
         var out: [Block] = []
@@ -553,67 +845,107 @@ struct ReplyCard: View {
         return out
     }
 
-    @ViewBuilder private func block(_ b: Block) -> some View {
+    @ViewBuilder private func block(_ b: Block, first: Bool) -> some View {
+        let lead: Text? = first && voice ? voiceGlyph() : nil
         switch b {
-        case .para(let s): Text(Self.inline(s))
-        case .heading(let s): Text(Self.inline(s)).fontWeight(.semibold)
+        case .para(let s): Self.prose(s, style: Typography.body, sessions: sessions, lead: lead)
+        case .heading(let s): Self.prose(s, style: Typography.bodyStrong, sessions: sessions, lead: lead)
         case .bullet(let s):
-            HStack(alignment: .firstTextBaseline, spacing: 10) {
-                Text("•")
-                Text(Self.inline(s))
+            HStack(alignment: .firstTextBaseline, spacing: 0) {
+                Text("•").frame(width: 18, alignment: .leading).padding(.leading, 3)
+                Self.prose(s, style: Typography.body, sessions: sessions, lead: lead)
             }
-            .padding(.leading, 8)
         case .code(let s):
             Text(s)
-                .font(.system(size: 12, design: .monospaced))
-                .lineSpacing(1)
+                .font(Typography.monoCode.font)
+                .lineSpacing(Typography.monoCode.lineSpacing)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(10)
-                .background(Theme.field, in: RoundedRectangle(cornerRadius: 10))
+                .background(Theme.cardGrouped, in: RoundedRectangle(cornerRadius: Theme.radiusTile, style: .continuous))
         }
     }
 
-    static func inline(_ s: String) -> AttributedString {
+    /// One paragraph as Text: inline Markdown at `style`, and each session
+    /// link with its ◯ icon before it and its status dot after it.
+    static func prose(_ s: String, style: TypeStyle, sessions: ChatSessions = ChatSessions(), lead: Text? = nil,
+                      mono: TypeStyle = Typography.monoChat, iconScale: CGFloat = 1) -> Text {
+        let a = inline(s, style: style, mono: mono)
+        var out = lead.map { Text("\($0)\u{2002}") } ?? Text("")
+        var lastLink: URL?
+        for run in a.runs {
+            let piece = Text(AttributedString(a[run.range]))
+            let text = String(a[run.range].characters)
+            if let url = run.link, url != lastLink, let session = sessions.session(url: url, text: text) {
+                var linked = AttributedString(a[run.range])
+                if let u = ChatSessions.url(session.id) { linked.link = u }
+                let icon = Text(Image(systemName: "bubble.left"))
+                    .font(.system(size: 12.3 * iconScale)).foregroundStyle(Theme.link)
+                out = Text("\(out)\(icon)\u{2009}\(Text(linked))")
+                if let dot = linkDot(session) {
+                    let disc = Text(Image(systemName: "circle.fill"))
+                        .font(.system(size: Theme.sizeBadge * 0.79 * iconScale)).foregroundStyle(dot)
+                        .baselineOffset(1.5 * iconScale)
+                    out = Text("\(out)\u{2009}\(disc)")
+                }
+            } else {
+                out = Text("\(out)\(piece)")
+            }
+            lastLink = run.link
+        }
+        return out
+    }
+
+    /// The link's dot: waiting is the needs-you orange, working is `running`.
+    static func linkDot(_ s: AgentSession) -> Color? {
+        switch s.status {
+        case "waiting": Theme.accentDot
+        case "busy", "running", "starting": Theme.running
+        default: nil
+        }
+    }
+
+    static func inline(_ s: String, style: TypeStyle = Typography.body, mono: TypeStyle = Typography.monoChat) -> AttributedString {
         var a = (try? AttributedString(markdown: s, options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace)))
             ?? AttributedString(s)
         for run in a.runs {
             if run.link != nil {
-                a[run.range].foregroundColor = link
-                a[run.range].underlineStyle = .single
+                a[run.range].foregroundColor = Theme.link
+                a[run.range].underlineStyle = Text.LineStyle(pattern: .solid, color: Theme.link.opacity(Theme.linkUnderlineOpacity))
             }
             if run.inlinePresentationIntent?.contains(.code) == true {
-                a[run.range].font = .system(size: 14, design: .monospaced)
-                a[run.range].backgroundColor = Color.white.opacity(0.07)
+                a[run.range].font = mono.font
+                a[run.range].backgroundColor = Theme.cardGrouped
             }
             if run.inlinePresentationIntent?.contains(.stronglyEmphasized) == true {
-                a[run.range].font = .system(size: 17, weight: .semibold)
+                a[run.range].font = Font.system(size: style.size, weight: .semibold)
             }
         }
         return a
     }
 }
 
-/// "↳ Push and deploy" "↳ Not yet": answers in one tap.
+/// "↳ Push and deploy" "↳ Not yet": answers in one tap (chat.md §3.8).
 struct QuickReplies: View {
     let options: [(String, Bool)]
     let busy: Bool
     let pick: (Bool) async -> Void
 
     var body: some View {
-        HStack(spacing: 8) {
+        HStack(spacing: Theme.gapChips) {
             ForEach(options, id: \.0) { title, value in
                 Button { Task { await pick(value) } } label: {
-                    HStack(spacing: 8) {
-                        Image(systemName: "arrow.turn.down.right").font(.system(size: 13))
-                        Text(title).font(.system(size: 17))
+                    HStack(spacing: Theme.space8) {
+                        Image(systemName: "arrow.turn.down.right").font(.system(size: 12, weight: .medium))
+                        Text(title).typeStyle(Typography.calloutEmphasis)
                     }
-                    .foregroundStyle(Theme.text)
-                    .padding(.horizontal, 14)
-                    .frame(height: 35)
-                    .background(Capsule().fill(Color(red: 20 / 255, green: 20 / 255, blue: 20 / 255)))
-                    .overlay(Capsule().strokeBorder(.white.opacity(0.17), lineWidth: 1))
+                    .foregroundStyle(Theme.textPrimary)
+                    .padding(.leading, 18).padding(.trailing, 17)
+                    .frame(height: Theme.sizeSmallButton)
+                    .background(Capsule().fill(Theme.chip))
+                    .overlay(Capsule().strokeBorder(Theme.chipStroke, lineWidth: 1))
+                    .contentShape(Capsule())
                 }
-                .buttonStyle(Pressable())
+                .buttonStyle(GrowPress())
                 .accessibilityIdentifier("quickReply-\(title)")
             }
         }
@@ -621,6 +953,180 @@ struct QuickReplies: View {
         .opacity(busy ? 0.5 : 1)
     }
 }
+
+/// `motion.press` by hand: down ease-out to `Motion.press.scale` with a
+/// light veil, up on its spring. It grows; it never shrinks.
+struct GrowPress: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .overlay(Capsule().fill(.white.opacity(configuration.isPressed ? Motion.press.overlay : 0)).allowsHitTesting(false))
+            .scaleEffect(configuration.isPressed ? Motion.press.scale : 1)
+            .animation(configuration.isPressed ? Motion.press.down : Motion.press.up.animation, value: configuration.isPressed)
+    }
+}
+
+// MARK: - Message Details
+
+/// A "Sent to" row, as the Details sheet needs it.
+struct SentRow: Identifiable, Equatable {
+    let agent: String
+    let title: String
+    let session: String
+    let detail: SentDetail
+    var id: String { session + (detail.date?.description ?? "") + detail.text }
+}
+
+/// The message Details sheet (session-native.md §3.12): × and "Details",
+/// the session's title, the message as sent, where and when, and Open
+/// session. Context sharing and "Ask before messaging" need the native
+/// backend and are left out.
+struct MessageDetailsSheet: View {
+    let row: SentRow
+    let openSession: () -> Void
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 0) {
+                ZStack {
+                    Text("Details").typeStyle(Typography.headline).foregroundStyle(Theme.textOnSheetTitle)
+                    HStack {
+                        Button { dismiss() } label: {
+                            Image(systemName: "xmark").font(.system(size: 15, weight: .semibold))
+                                .foregroundStyle(Theme.iconPrimary)
+                                .frame(width: Theme.sizeSheetButton, height: Theme.sizeSheetButton)
+                                .background(Theme.buttonFill, in: Circle())
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("Close")
+                        Spacer()
+                    }
+                }
+                .padding(.top, 22)
+                Text(row.title).typeStyle(Typography.title).foregroundStyle(Theme.textPrimary)
+                    .padding(.top, 20)
+                if !row.detail.text.isEmpty {
+                    Text(row.detail.text)
+                        .typeStyle(Typography.callout)
+                        .foregroundStyle(Theme.textPrimary)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.horizontal, Theme.space8).padding(.vertical, 10)
+                        .background(Theme.sheetCard, in: RoundedRectangle(cornerRadius: Theme.radiusThumb, style: .continuous))
+                        .textSelection(.enabled)
+                        .padding(.top, Theme.space16)
+                }
+                Text(meta).typeStyle(Typography.footnote).foregroundStyle(Theme.textSecondary)
+                    .padding(.top, 11)
+                Rectangle().fill(Theme.separator).frame(height: 1).padding(.top, Theme.space24)
+                Button(action: openSession) {
+                    Text("Open session")
+                        .font(.system(size: Typography.bodyLarge.size, weight: .medium))
+                        .foregroundStyle(Theme.iconOnLight)
+                        .frame(maxWidth: .infinity)
+                        .frame(height: Theme.sizeOpenButton)
+                        .background(Theme.onLight, in: Capsule())
+                }
+                .buttonStyle(.plain)
+                .accessibilityIdentifier("openSession")
+                .padding(.top, Theme.space24)
+            }
+            .padding(.horizontal, Theme.marginInSheet)
+            .padding(.bottom, 40)
+        }
+        .presentationDetents([.medium, .large])
+        .presentationBackground(Theme.sheet)
+        .presentationDragIndicator(.visible)
+        .accessibilityIdentifier("messageDetails")
+    }
+
+    private var meta: String {
+        var parts: [String] = []
+        if !row.detail.folder.isEmpty { parts.append(row.detail.folder) }
+        parts.append("Sent to \(row.agent)")
+        if let d = row.detail.date { parts.append("Sent \(d.formatted(date: .omitted, time: .shortened))") }
+        return parts.joined(separator: " · ")
+    }
+}
+
+// MARK: - The channel pill's menu
+
+/// The channel pill's menu (chat.md §7.5 item 2): Merge into <folder>, and
+/// Stop while the channel works. The top bar wraps its pill in it:
+/// `ChannelPillMenu(api: api, channel: channel) { pill }`.
+struct ChannelPillMenu<Label: View>: View {
+    let api: API
+    let channel: Channel
+    @ViewBuilder let label: () -> Label
+
+    @State private var fresh: Channel?
+    @State private var confirmMerge = false
+    @State private var confirmStop = false
+    @State private var result: ChannelOpResult?
+
+    private var c: Channel { fresh ?? channel }
+    private var canMerge: Bool { !(c.branch ?? "").isEmpty }
+    private var busy: Bool { c.running != nil }
+
+    var body: some View {
+        Menu {
+            if canMerge {
+                Button { confirmMerge = true } label: {
+                    SwiftUI.Label("Merge into \(c.folder)", systemImage: "arrow.triangle.merge")
+                }
+                .accessibilityIdentifier("channelMerge")
+            }
+            if busy {
+                Button(role: .destructive) { confirmStop = true } label: {
+                    SwiftUI.Label("Stop", systemImage: "stop.fill")
+                }
+                .accessibilityIdentifier("channelMenuStop")
+            }
+            if !canMerge && !busy {
+                Text("Works in \(c.folder) directly: nothing to merge")
+            }
+        } label: {
+            label()
+        }
+        .confirmationDialog("Merge #\(c.name) into \(c.folder)?", isPresented: $confirmMerge, titleVisibility: .visible) {
+            Button("Merge") { run("merge") }
+        } message: {
+            Text("Its branch is merged into the folder's current branch. Nothing is pushed.")
+        }
+        .confirmationDialog("Stop #\(c.name)?", isPresented: $confirmStop, titleVisibility: .visible) {
+            Button("Stop", role: .destructive) { run("stop") }
+        } message: {
+            Text("Its session ends and the running task fails. The queue goes on.")
+        }
+        .alert(item: $result) { r in
+            Alert(title: Text(r.title), message: Text(r.message))
+        }
+        .task(id: channel.id) {
+            await poll(every: 5) { fresh = try? await api.channel(channel.id) }
+        }
+    }
+
+    private func run(_ op: String) {
+        Task {
+            do {
+                let out = try await api.channelOp(c.id, op)
+                if op == "merge" {
+                    result = ChannelOpResult(title: "Merged", message: (out ?? "").isEmpty ? "#\(c.name) is merged into \(c.folder)." : out!)
+                }
+                fresh = try? await api.channel(c.id)
+            } catch {
+                result = ChannelOpResult(title: op == "merge" ? "Can't merge" : "Can't stop", message: error.localizedDescription)
+            }
+        }
+    }
+}
+
+struct ChannelOpResult: Identifiable {
+    let title: String
+    let message: String
+    var id: String { title + message }
+}
+
+// MARK: - Sample channel
 
 /// SB_CHANNEL=demo: a channel with sample tasks, to see the channel chat
 /// when the server has none. Built by the same ChatBuilder as real ones.
@@ -633,7 +1139,8 @@ enum ChatDemo {
     static let sessions: [String: AgentSession] = {
         let list: [AgentSession] = try! JSONDecoder().decode([AgentSession].self, from: Data("""
         [{"id":"demo-w1","agent":"opencode","dir":"/work/dednets","status":"waiting","prompt":"permission",
-          "title":"Connect forge to the DedNets console MCP","channel":"demo"},
+          "title":"Connect forge to the DedNets console MCP","channel":"demo",
+          "prompt_text":"⏺ The OAuth sign-in build is ready on fn-oauth.\\n────────\\n Bash command\\n git push origin fn-oauth:main\\n Do you want to proceed?\\n ❯ 1. Yes\\n   2. No"},
          {"id":"demo-w0","agent":"opencode","dir":"/work/dednets","status":"idle",
           "title":"Read-only token for the console","channel":"demo"}]
         """.utf8))
@@ -649,7 +1156,10 @@ enum ChatDemo {
                      created: at(30), channel: "demo"),
             ChatTask(id: "d2", session: "demo-w0", text: "Yeah, all tools work properly explained, so it's working.", status: "done",
                      reply: "Great, forge is now reading from the console in production. The OAuth sign-in build for forge's connectors is still going, and I'll check with you before anything is pushed.",
-                     created: at(20), channel: "demo"),
+                     created: at(20), channel: "demo", voice: true),
+            ChatTask(id: "d2b", session: "demo-w0", text: "Sounds good.", status: "done",
+                     reply: "Sorry, I only caught the start of that.",
+                     created: at(19), channel: "demo"),
             ChatTask(id: "d3", session: "demo-w1", text: "", status: "waiting",
                      reply: "OAuth sign-in for forge's MCP connectors is built and ready. Pushing it to forge's main needs your yes, because that deploys forge.thenets.org right away.\n\nAll checks pass except two older Go tests that can't run on that machine. Details are on [Connect forge to the DedNets console MCP](https://forge.thenets.org). Should I push it?",
                      created: at(5), channel: "demo", origin: "event"),

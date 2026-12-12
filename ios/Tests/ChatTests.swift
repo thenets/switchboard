@@ -1,0 +1,175 @@
+import XCTest
+import SwiftUI
+@testable import Switchboard
+
+/// The chat's pure parts: line spacing, the builder, permission-card
+/// summaries, session links and the floating card's preview and anchor
+/// (docs/design/chat.md).
+final class ChatTests: XCTestCase {
+    private func session(_ id: String, status: String = "idle", prompt: String? = nil, promptText: String? = nil,
+                         title: String? = nil, channel: String? = nil) -> AgentSession {
+        var json: [String: Any] = ["id": id, "agent": "opencode", "dir": "/work/x", "status": status]
+        if let prompt { json["prompt"] = prompt }
+        if let promptText { json["prompt_text"] = promptText }
+        if let title { json["title"] = title }
+        if let channel { json["channel"] = channel }
+        let data = try! JSONSerialization.data(withJSONObject: json)
+        return try! JSONDecoder().decode(AgentSession.self, from: data)
+    }
+
+    // MARK: gaps (chat.md §3.10)
+
+    func testGapsFollowTheMeasurements() {
+        XCTAssertEqual(ChatLine.user(id: "b", text: "", voice: false).gap(after: .user), Theme.gapRun)
+        XCTAssertEqual(ChatLine.card(id: "c", text: "", voice: false).gap(after: .user), Theme.space16)
+        XCTAssertEqual(ChatLine.user(id: "b", text: "", voice: false).gap(after: .card), Theme.space24)
+        XCTAssertEqual(ChatLine.card(id: "c", text: "", voice: false).gap(after: .card), Theme.gapMessages)
+        XCTAssertEqual(ChatLine.chips(id: "x", session: "s", start: false).gap(after: .card), Theme.space16)
+        XCTAssertEqual(ChatLine.card(id: "c", text: "", voice: false).gap(after: .tag), 7)
+        XCTAssertEqual(ChatLine.tag(id: "t", channel: "infra", channelID: nil).gap(after: .user), Theme.space16)
+    }
+
+    // MARK: builder
+
+    func testVoiceTasksMarkTheirBubbleAndReply() {
+        let t = ChatTask(id: "1", session: "m", text: "right?", status: "done", reply: "Yes.", voice: true)
+        let lines = ChatBuilder.main(tasks: [t], routed: [], channels: [:], sessions: [:])
+        XCTAssertEqual(lines, [.user(id: "u-1", text: "right?", voice: true), .card(id: "c-1", text: "Yes.", voice: true)])
+    }
+
+    func testMainTagCarriesTheChannelID() {
+        let t = ChatTask(id: "1", session: "w", text: "go", status: "done", reply: "Done.", channel: "c9", origin: "main")
+        let lines = ChatBuilder.main(tasks: [], routed: [t], channels: ["c9": "infra"], sessions: [:])
+        XCTAssertEqual(lines.first, .tag(id: "tag-1", channel: "infra", channelID: "c9"))
+    }
+
+    func testWaitingChannelTaskShowsTheSummaryCard() {
+        let w = session("w1", status: "waiting", prompt: "permission", promptText: claudePrompt, title: "Probe")
+        let t = ChatTask(id: "1", session: "w1", text: "", status: "waiting", channel: "c")
+        let lines = ChatBuilder.channel(tasks: [t], sessions: ["w1": w])
+        XCTAssertEqual(lines.map(\.kind), [.needs, .card, .chips])
+        if case .card(_, let text, _) = lines[1] {
+            XCTAssertTrue(text.contains("Creating empty probe file"), text)
+        }
+    }
+
+    func testSentRowCarriesTheMessage() {
+        let w = session("w0", title: "Token")
+        let t = ChatTask(id: "1", session: "w0", text: "make a token", status: "done", reply: "Made.", channel: "c")
+        let lines = ChatBuilder.channel(tasks: [t], sessions: ["w0": w])
+        guard case .sent(_, let agent, let title, let s, let detail) = lines[1] else { return XCTFail("\(lines)") }
+        XCTAssertEqual(agent, "opencode")
+        XCTAssertEqual(title, "Token")
+        XCTAssertEqual(s, "w0")
+        XCTAssertEqual(detail.text, "make a token")
+        XCTAssertEqual(detail.folder, "x")
+    }
+
+    // MARK: permission-card summaries (chat.md §7.5 item 3)
+
+    private let claudePrompt = """
+    ❯ Run this exact shell command with Bash: touch probe-made-this.txt
+    ⏺ Creating empty probe file
+      ⎿  $ touch probe-made-this.txt
+    ────────────────────────────────────────────────────────────────────────────────
+     Bash command
+     Create empty probe file
+     touch probe-made-this.txt
+     Do you want to proceed?
+     ❯ 1. Yes
+       2. Yes, and always allow access to /tmp/probe from this project
+       4. No
+     tab to amend · ctrl+x r to report unwanted prompt · esc to cancel
+    """
+
+    func testSummaryIsTheAgentsLinesAboveTheRule() {
+        XCTAssertEqual(PromptSummary.text(claudePrompt), "Creating empty probe file\n$ touch probe-made-this.txt")
+    }
+
+    func testSummaryWithoutARuleDropsAnswersAndHints() {
+        let s = "I built the OAuth flow.\nPush it to main?\n❯ 1. Yes\n  2. No\nesc to cancel"
+        XCTAssertEqual(PromptSummary.text(s), "I built the OAuth flow.")
+    }
+
+    func testSummaryFallsBackToTheQuestion() {
+        XCTAssertEqual(PromptSummary.text("Do you trust this folder?\n❯ 1. Yes\n  2. No"), "Do you trust this folder?")
+        XCTAssertNil(PromptSummary.text(nil))
+        XCTAssertNil(PromptSummary.text(""))
+    }
+
+    func testSummaryIsAtMost200Characters() {
+        let long = (0..<12).map { "Line \($0) says something fairly long about the change it made here." }.joined(separator: "\n")
+        let s = PromptSummary.text(long + "\n────\nAllow?") ?? ""
+        XCTAssertLessThanOrEqual(s.count, PromptSummary.limit)
+        XCTAssertTrue(s.hasSuffix("Line 11 says something fairly long about the change it made here."), s)
+        let one = PromptSummary.text(String(repeating: "x", count: 500) + "\n────\nAllow?") ?? ""
+        XCTAssertEqual(one.count, PromptSummary.limit)
+        XCTAssertTrue(one.hasPrefix("…"))
+    }
+
+    // MARK: session links (chat.md §7.5 item 4)
+
+    func testSessionLinksByURLOrTitle() {
+        let w = session("s1", status: "waiting", title: "Connect forge")
+        let links = ChatSessions(byID: ["s1": w])
+        XCTAssertEqual(links.session(url: URL(string: "switchboard://session/s1"), text: "anything")?.id, "s1")
+        XCTAssertEqual(links.session(url: URL(string: "https://forge.example"), text: "Connect forge")?.id, "s1")
+        XCTAssertNil(links.session(url: URL(string: "https://forge.example"), text: "Somewhere else"))
+        XCTAssertEqual(ChatSessions.id(in: URL(string: "switchboard://session/s1")!), "s1")
+        XCTAssertNil(ChatSessions.id(in: URL(string: "switchboard://pair?code=1")!))
+        XCTAssertEqual(ReplyCard.linkDot(w), Theme.accentDot)
+        XCTAssertEqual(ReplyCard.linkDot(session("s2", status: "busy")), Theme.running)
+        XCTAssertNil(ReplyCard.linkDot(session("s3")))
+    }
+
+    // MARK: the floating card
+
+    func testPreviewIsTheTranscriptThenTheSummary() {
+        let w = session("w", status: "waiting", promptText: "Pushing deploys it.\n────\nPush?")
+        let tasks = [ChatTask(id: "1", session: "w", text: "build it", status: "done", reply: "Built."),
+                     ChatTask(id: "2", session: "w", text: "", status: "waiting")]
+        XCTAssertEqual(CardPreview.items(tasks: tasks, worker: w), [
+            PreviewItem(kind: .user, text: "build it"),
+            PreviewItem(kind: .reply, text: "Built."),
+            PreviewItem(kind: .summary, text: "Pushing deploys it."),
+        ])
+        let many = (0..<9).map { ChatTask(id: "\($0)", session: "w", text: "t\($0)", status: "done") }
+        XCTAssertEqual(CardPreview.items(tasks: many, worker: session("w")).map(\.text), ["t5", "t6", "t7", "t8"])
+    }
+
+    func testCardRestsUnderTheHeader() {
+        let size = FloatingSessions.cardSize, area = CGSize(width: 402, height: 600)
+        // The area starts at y 130; the main chat's anchor is 152.
+        let p = FloatLayout.anchored(trailing: true, side: .none, top: 22, dy: 0, size: size, area: area)
+        XCTAssertEqual(p.x, 402 - 16 - 72)
+        XCTAssertEqual(p.y - size.height / 2, 22)
+        // Above the area (a channel's 122): allowed, not pulled down to the margin.
+        let q = FloatLayout.anchored(trailing: false, side: .none, top: -8, dy: 0, size: size, area: area)
+        XCTAssertEqual(q.x, 16 + 72)
+        XCTAssertEqual(q.y - size.height / 2, -8)
+        // A drag's offset holds, but the card stays on screen.
+        XCTAssertEqual(FloatLayout.anchored(trailing: true, side: .none, top: 22, dy: 100, size: size, area: area).y - 108, 122)
+        XCTAssertEqual(FloatLayout.anchored(trailing: true, side: .none, top: 22, dy: 9999, size: size, area: area).y, 600 - 16 - 108)
+        XCTAssertEqual(FloatLayout.anchored(trailing: true, side: .none, top: 22, dy: .nan, size: size, area: area).y, 22 + 108)
+        // Tucked: all but the strip off the side.
+        let t = FloatLayout.anchored(trailing: true, side: .trailing, top: 22, dy: 0, size: size, area: area)
+        XCTAssertEqual(t.x - size.width / 2, 402 - FloatLayout.strip)
+    }
+
+    func testStatusLineNamesTheState() {
+        XCTAssertEqual(NeedsYou.title(session("a", status: "busy")), "Working")
+        XCTAssertTrue(NeedsYou.isWorking(session("a", status: "busy")))
+        XCTAssertFalse(NeedsYou.isWorking(session("a", status: "waiting")))
+        XCTAssertNil(NeedsYou.workingSince(session("a", status: "idle")))
+    }
+
+    func testChannelBubbleIsADeepTintOfItsColour() {
+        // dednets pink (#E56E9A) → ≈#431325 (chat.md §3.4).
+        let c = UIColor(Theme.bubbleUser(for: Color(sidebarHex: "E56E9A")))
+        var r: CGFloat = 0, g: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 0
+        c.getRed(&r, green: &g, blue: &b, alpha: &a)
+        XCTAssertEqual(r * 255, 0x43, accuracy: 6)
+        XCTAssertEqual(g * 255, 0x13, accuracy: 7) // the formula gives #431925
+        XCTAssertEqual(b * 255, 0x25, accuracy: 6)
+    }
+}
