@@ -68,8 +68,12 @@ Sessions:
   screen SESSION                           print what its terminal shows now
   attach SESSION                           take over its terminal (tmux; detach: C-b d)
   approve SESSION | deny SESSION           answer the prompt it waits on
+  approve|deny SESSION --stop              answer the main session's request
+                                           to close it
   interrupt SESSION                        send the agent's interrupt key
   stop SESSION                             kill the session
+  request-stop SESSION [--why W]           (main session) ask Luiz to close it;
+                                           nothing stops until he approves
 
 Main session:
   chat                                     talk to the main session (starts it if
@@ -151,6 +155,8 @@ func main() {
 		err = cmdSimple(args, "POST", "/interrupt", "interrupted")
 	case "stop":
 		err = cmdSimple(args, "DELETE", "", "stopped")
+	case "request-stop":
+		err = cmdRequestStop(args)
 	case "send":
 		err = cmdSend(args)
 	case "tasks":
@@ -562,6 +568,9 @@ func cmdList() error {
 		if s.Prompt != "" {
 			st += " (" + s.Prompt + ")"
 		}
+		if s.StopAsked != nil {
+			st += " (close asked)"
+		}
 		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\n", s.ID, dash(s.Name), s.Agent, st, s.Dir)
 	}
 	return tw.Flush()
@@ -578,6 +587,10 @@ func cmdShow(args []string) error {
 	fmt.Printf("%s  %s  %s\ndir: %s\nlog: %s\n", s.ID, s.Agent, s.Status, s.Dir, s.Log)
 	if s.Status == server.SessWaiting {
 		printPrompt(s)
+	}
+	if s.StopAsked != nil {
+		fmt.Printf("the main session asks to close it: %s\nanswer with: switchboard approve %s --stop | switchboard deny %s --stop\n",
+			dash(s.StopWhy), s.ID, s.ID)
 	}
 	return nil
 }
@@ -610,14 +623,49 @@ func cmdAttach(args []string) error {
 }
 
 func cmdAnswer(verb string, args []string) error {
-	if err := need(args, 1, verb+" SESSION"); err != nil {
+	fs := flag.NewFlagSet(verb, flag.ExitOnError)
+	stop := fs.Bool("stop", false, "answer the main session's request to close it")
+	pos := parse(fs, args)
+	if err := need(pos, 1, verb+" SESSION [--stop]"); err != nil {
 		return err
 	}
+	path := "/sessions/" + pos[0] + "/" + verb
+	if *stop {
+		path += "?prompt=stop"
+	}
 	var out struct{ Prompt string }
-	if err := api().Do("POST", "/sessions/"+args[0]+"/"+verb, nil, &out); err != nil {
+	if err := api().Do("POST", path, nil, &out); err != nil {
 		return err
 	}
 	fmt.Printf("%s: %s prompt\n", verb, out.Prompt)
+	return nil
+}
+
+// cmdRequestStop asks Luiz to close a session (the main session's
+// stop_worker tool). It returns at once: the answer comes as an event.
+func cmdRequestStop(args []string) error {
+	fs := flag.NewFlagSet("request-stop", flag.ExitOnError)
+	why := fs.String("why", "", "one line: why close it (Luiz sees it)")
+	pos := parse(fs, args)
+	if err := need(pos, 1, "request-stop SESSION [--why W]"); err != nil {
+		return err
+	}
+	var out struct {
+		Session server.Session
+		Filed   bool
+	}
+	if err := api().Do("POST", "/sessions/"+pos[0]+"/stop-request", map[string]string{"why": *why}, &out); err != nil {
+		return err
+	}
+	name := out.Session.Name
+	if name == "" {
+		name = out.Session.ID
+	}
+	if out.Filed {
+		fmt.Printf("asked Luiz to close %s (%s); it stays open until he approves\n", name, out.Session.ID)
+	} else {
+		fmt.Printf("a request to close %s (%s) already waits for Luiz; nothing new was filed\n", name, out.Session.ID)
+	}
 	return nil
 }
 

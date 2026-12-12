@@ -58,6 +58,11 @@ type Session struct {
 	// answered yet; there is no terminal. StartedBy says who asked.
 	PendingStart bool   `json:"pending_start,omitempty"`
 	StartedBy    string `json:"started_by,omitempty"`
+	// StopAsked: the main session asked to close this worker and Luiz has
+	// not answered yet (stop.go). StopWhy is its one-line reason. One per
+	// session: asking again changes nothing.
+	StopAsked *time.Time `json:"stop_asked,omitempty"`
+	StopWhy   string     `json:"stop_why,omitempty"`
 	// MainDevice is the main session's token (auth device), revoked at its end.
 	MainDevice string `json:"main_device,omitempty"`
 	// Channel is the channel this session works for ("" = main's own).

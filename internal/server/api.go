@@ -174,6 +174,19 @@ func (s *Server) Handler() http.Handler {
 			reply(w, map[string]string{"prompt": p}, err)
 		}
 	}
+	// The main session asks to close a worker; Luiz answers with
+	// approve|deny ?prompt=stop (stop.go). Each session holds one request.
+	handle("POST /sessions/{id}/stop-request", drive, func(w http.ResponseWriter, r *http.Request) {
+		if !s.visible(w, r) {
+			return
+		}
+		var in struct{ Why string }
+		if !decode(w, r, &in) {
+			return
+		}
+		sess, filed, err := s.RequestStop(r.PathValue("id"), in.Why, callerOf(r))
+		reply(w, map[string]any{"session": sess, "filed": filed}, err)
+	})
 	handle("POST /sessions/{id}/approve", owner, answer(true))
 	handle("POST /sessions/{id}/deny", owner, answer(false))
 	handle("POST /sessions/{id}/interrupt", drive, func(w http.ResponseWriter, r *http.Request) {

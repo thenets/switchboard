@@ -559,6 +559,11 @@ func (s *Server) SendSpoken(ref, text string) (Task, error) {
 	if text == "" {
 		return Task{}, errors.New("empty message")
 	}
+	// A short spoken "allow" to the main session answers what waits for
+	// Luiz instead (stop.go): decided from his words, before any model.
+	if t, consumed := s.voiceApproval(ref, text); consumed {
+		return t, nil
+	}
 	s.mu.Lock()
 	var in *CleanupInput
 	if sess, err := s.findLocked(ref); err == nil && sess.live() && s.cleanupOnLocked() {
@@ -676,12 +681,18 @@ func (s *Server) Answer(ref string, allow bool) (string, error) {
 // AnswerPrompt answers only if the session waits on the named prompt
 // ("start" for a start the main session asked for); "" answers any. A voice
 // "approve" meant for a start can then never approve a later prompt.
+// "stop" answers the main session's request to close the session
+// (stop.go), and only "stop" does: a stop is never answered by accident.
 func (s *Server) AnswerPrompt(ref string, allow bool, expect string) (string, error) {
 	s.mu.Lock()
 	sess, err := s.findLocked(ref)
 	if err != nil {
 		s.mu.Unlock()
 		return "", err
+	}
+	if expect == promptStop {
+		defer s.mu.Unlock()
+		return promptStop, s.answerStopLocked(sess, allow, false)
 	}
 	if sess.Status != SessWaiting {
 		s.mu.Unlock()
@@ -1215,6 +1226,7 @@ func (s *Server) endSession(sess *Session, status, code, taskStatus, why string)
 	}
 	sess.Status, sess.ExitCode, sess.Updated, sess.ActiveAt = status, code, time.Now(), time.Now()
 	sess.Prompt, sess.PromptTxt = "", ""
+	sess.StopAsked, sess.StopWhy = nil, "" // nothing left to close
 	s.emit(Event{Type: "session.status", Session: sess.ID, Status: status, Text: why})
 	for _, t := range s.reg.Tasks {
 		if t.Session != sess.ID || !t.open() {
