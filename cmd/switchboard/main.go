@@ -288,6 +288,7 @@ func serve(args []string) error {
 		Pin:         pin,
 		RemoteURLs:  remote,
 		MainKeyFile: filepath.Join(configDir(), "anthropic-api-key"),
+		Titler:      server.HaikuTitler{KeyFile: filepath.Join(configDir(), "anthropic-api-key")},
 		AgentEnv: func(session string) map[string]string {
 			// A host agent's `switchboard speak` may speak for its own
 			// session and nothing else.

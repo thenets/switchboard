@@ -15,7 +15,15 @@ struct AgentSession: Decodable, Identifiable, Hashable, Sendable {
     /// The server is still starting it: no terminal yet.
     var launching: Bool? = nil
 
-    var title: String { name?.isEmpty == false ? name! : agent == "main" ? "main" : id }
+    /// A short human name a cheap model wrote from its work (the server
+    /// refreshes it as the work moves on).
+    var title: String? = nil
+
+    /// What to call it on screen: the written title, else its name.
+    var label: String {
+        if let title, !title.isEmpty { return title }
+        return name?.isEmpty == false ? name! : agent == "main" ? "main" : id
+    }
     var folder: String { URL(fileURLWithPath: dir).lastPathComponent }
     var isLive: Bool { status != "exited" && status != "lost" }
 }

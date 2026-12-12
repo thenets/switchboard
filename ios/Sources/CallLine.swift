@@ -115,6 +115,6 @@ final class ServerLine: Line {
     }
 
     static func request(_ s: AgentSession) -> StartRequest {
-        StartRequest(session: s.id, name: s.title, agent: s.agent, folder: s.folder)
+        StartRequest(session: s.id, name: s.label, agent: s.agent, folder: s.folder)
     }
 }

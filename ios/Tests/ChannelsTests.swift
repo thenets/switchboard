@@ -61,13 +61,14 @@ final class ChannelsTests: XCTestCase {
         let s = try decode([AgentSession].self, """
         [{"id":"s1","name":"#docs","agent":"opencode","dir":"/x","terminal":"sb-s1","log":"/l","status":"starting",
           "primed":false,"channel":"c1","launching":true,"created":"2026-12-12T00:51:53Z","updated":"2026-12-12T00:51:53Z"},
-         {"id":"s2","agent":"opencode","dir":"/x","terminal":"sb-s2","log":"/l","status":"idle","primed":true,
+         {"id":"s2","name":"scratch","title":"Fixing the login bug","agent":"opencode","dir":"/x","terminal":"sb-s2","log":"/l","status":"idle","primed":true,
           "created":"2026-12-12T00:51:53Z","updated":"2026-12-12T00:51:53Z"}]
         """)
         XCTAssertEqual(s[0].channel, "c1")
         XCTAssertEqual(s[0].launching, true)
-        XCTAssertEqual(s[0].title, "#docs")
+        XCTAssertEqual(s[0].label, "#docs", "no written title yet: its name")
         XCTAssertNil(s[1].channel)
+        XCTAssertEqual(s[1].label, "Fixing the login bug", "the written title wins")
     }
 
     func testSchedules() throws {

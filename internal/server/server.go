@@ -98,6 +98,8 @@ type Config struct {
 	ChannelsDir string
 	// ChannelIdleStop: a channel session idle this long is stopped (30 min).
 	ChannelIdleStop time.Duration
+	// Titler names sessions from their work (titles.go); nil: no titles.
+	Titler Titler
 }
 
 // Sandbox runs agent sessions in isolated containers (internal/host.Sandbox).
@@ -128,6 +130,7 @@ type Server struct {
 
 	chanMu     sync.Mutex        // one channel create or delete at a time; before mu
 	chanStatus map[string]string // last channel.status sent, by channel id, under mu
+	titling    map[string]bool   // sessions with a title check in flight, under mu
 	launches   sync.WaitGroup    // the dispatcher's launches in flight
 }
 
@@ -160,7 +163,7 @@ func New(cfg Config) (*Server, error) {
 		return nil, fmt.Errorf("registry: %w", err)
 	}
 	s := &Server{cfg: cfg, reg: reg, subs: map[chan Event]struct{}{},
-		sizes: map[string]*termSize{}, resizedAt: map[string]time.Time{}, chanStatus: map[string]string{}}
+		sizes: map[string]*termSize{}, resizedAt: map[string]time.Time{}, chanStatus: map[string]string{}, titling: map[string]bool{}}
 
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -818,6 +821,9 @@ func (s *Server) Tick() {
 	for _, sess := range s.reg.Sessions {
 		if sess.live() && !sess.PendingStart && !sess.Launching {
 			live = append(live, sess)
+			if sess.Title == "" && sess.TitledAt == 0 {
+				s.maybeTitleLocked(sess) // workers from before titles existed
+			}
 		}
 	}
 	s.mu.Unlock()
@@ -1016,6 +1022,9 @@ func (s *Server) finishLocked(t *Task, status, reply, note string) {
 	}
 	s.emit(Event{Type: "task." + status, Session: t.Session, Task: t.ID, Status: status, Text: text})
 	s.taskEndedLocked(t)
+	if sess, err := s.findLocked(t.Session); err == nil {
+		s.maybeTitleLocked(sess)
+	}
 }
 
 func (s *Server) endSession(sess *Session, status, code, taskStatus, why string) {

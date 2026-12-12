@@ -31,8 +31,13 @@ const (
 
 // Session is one agent running in a terminal held by the host.
 type Session struct {
-	ID        string `json:"id"`
-	Name      string `json:"name,omitempty"`
+	ID   string `json:"id"`
+	Name string `json:"name,omitempty"`
+	// Title is a short human name written by a model from the session's
+	// work (titles.go); TitledAt is how many tasks had finished when it
+	// was last checked.
+	Title     string `json:"title,omitempty"`
+	TitledAt  int    `json:"titled_at,omitempty"`
 	Agent     string `json:"agent"`
 	Dir       string `json:"dir"`
 	Terminal  string `json:"terminal"` // host terminal name

@@ -70,7 +70,7 @@ struct SessionView: View {
             }
             composer
         }
-        .navigationTitle(session?.title ?? sessionID)
+        .navigationTitle(session?.label ?? sessionID)
         .navigationBarTitleDisplayMode(.inline)
         .fullScreenCover(isPresented: $inCall) {
             CallView(api: api, mainID: sessionID, language: voice.language) { inCall = false }
@@ -321,7 +321,7 @@ struct PromptCard: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            Label(session.prompt == "start" ? "Start \(session.title) (\(session.agent), \(session.folder))?"
+            Label(session.prompt == "start" ? "Start \(session.label) (\(session.agent), \(session.folder))?"
                   : "\((session.prompt ?? "prompt").capitalized) needs your answer",
                   systemImage: "exclamationmark.shield.fill")
                 .font(.headline)

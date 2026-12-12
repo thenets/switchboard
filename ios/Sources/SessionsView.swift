@@ -149,11 +149,11 @@ private struct SessionRow: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
             HStack {
-                Text(session.title).font(.headline)
+                Text(session.label).font(.headline)
                 Spacer()
                 StatusBadge(status: session.status)
             }
-            Text("\(session.agent) · \(session.folder)")
+            Text([session.title?.isEmpty == false ? session.name : nil, session.agent, session.folder].compactMap { $0 }.joined(separator: " · "))
                 .font(.subheadline).foregroundStyle(.secondary)
         }
         .padding(.vertical, 2)

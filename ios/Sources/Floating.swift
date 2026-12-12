@@ -385,7 +385,7 @@ struct FloatingSessions: View {
             header(w, front: front)
             screen(w)
                 .accessibilityElement(children: .ignore)
-                .accessibilityLabel("Open \(w.title)'s terminal")
+                .accessibilityLabel("Open \(w.label)'s terminal")
                 .accessibilityAddTraits(.isButton)
                 .accessibilityAction { open(Route(id: w.id, terminal: true)) }
             footer(w)
@@ -417,9 +417,8 @@ struct FloatingSessions: View {
     private func header(_ w: AgentSession, front: Bool) -> some View {
         HStack(spacing: 5) {
             Circle().fill(dot(w.status)).frame(width: 6, height: 6)
-            Text(w.title).font(.caption2.weight(.semibold)).lineLimit(1)
+            Text(w.label).font(.caption2.weight(.semibold)).lineLimit(1).minimumScaleFactor(0.8)
                 .accessibilityIdentifier(front ? "floatTitle" : "")
-            Text(w.agent).font(.system(size: 9)).foregroundStyle(.secondary).lineLimit(1)
             Spacer(minLength: 2)
             Button { tuck() } label: {
                 Image(systemName: "xmark").font(.system(size: 9, weight: .bold)).frame(width: 22, height: 22)
@@ -601,7 +600,7 @@ struct TerminalView: View {
             }
             .background(.bar)
         }
-        .navigationTitle(session?.title ?? sessionID)
+        .navigationTitle(session?.label ?? sessionID)
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
