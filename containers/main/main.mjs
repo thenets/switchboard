@@ -11,7 +11,12 @@
 // token: it can list, start (subject to Luiz's setting), message, watch and
 // interrupt workers, and ask Luiz to close one (stop_worker: one confirmation
 // per session, which he taps or says "allow" to), but never approve, deny or
-// stop anything itself; the server enforces that, not this file.
+// stop anything itself; the server enforces that, not this file. The same
+// goes for closing, deleting or stopping a channel, cancelling a task and
+// removing a schedule (one confirmation each, POST /requests), while it
+// renames channels and workers, sets topics, re-opens channels and
+// withdraws its own pending requests by itself (docs/contract.md, "What
+// the main session can do").
 //
 // It reads Luiz's profile (what to call him, the language to speak) at the
 // start of each conversation. His spoken goodbye is answered by the server,
@@ -65,6 +70,13 @@ function sb(...args) {
 
 const result = (text) => ({ content: [{ type: "text", text }] });
 
+// A request Luiz confirms (close, delete, stop, cancel, remove): it only
+// asks; the outcome comes later as an event.
+async function requestAction(kind, target, why) {
+  const out = await sb("request", kind, target, "--why", why || "");
+  return result(out.startsWith("error") ? out : out + "\nIt is NOT done yet: wait for the event with Luiz's answer before saying it is done.");
+}
+
 const tools = [
   tool("list_sessions", "List every session: workers and their status (idle, busy, waiting = needs Luiz, exited).", {},
     async () => result(await sb("ls"))),
@@ -111,8 +123,9 @@ const tools = [
   tool("interrupt_worker", "Interrupt what a worker is doing.", { session: z.string() },
     async ({ session }) => result(await sb("interrupt", session))),
   tool("list_channels",
-    "List Luiz's channels: name, status (idle, busy, waiting = needs Luiz, done, failed, pending = waits for his approval), queued tasks, folder and a one-line summary of the last result.",
-    {}, async () => result(await sb("channels"))),
+    "List Luiz's channels: name, status (idle, busy, waiting = needs Luiz, done, failed, pending = waits for his approval), queued tasks, folder and a one-line summary of the last result. Pass archived: true to also see archived (closed) channels, e.g. to re-open one.",
+    { archived: z.boolean().optional() },
+    async ({ archived }) => result(await sb(...(archived ? ["channels", "--archived"] : ["channels"])))),
   tool("create_channel",
     "Create a channel: a topic with its own worker and task queue, on a project folder. A git repo gets its own clone on branch sb/<name>. If the setting is 'ask', the channel waits for Luiz's approval; the reply says so.",
     {
@@ -136,6 +149,64 @@ const tools = [
       if (!out.startsWith("error")) routed.add(channel);
       return result(out);
     }),
+  // ---- changing channels and sessions yourself (harmless, reversible) ----
+  tool("rename_channel",
+    "Rename a channel, now, yourself (no confirmation needed). Works on a channel still waiting for Luiz's approval too: rename it instead of asking for a second channel. An approved channel keeps its clone folder and git branch under the old name.",
+    {
+      channel: z.string().describe("the channel's current name or id"),
+      name: z.string().describe("the new name: lowercase letters, digits and dashes, at most 32, e.g. vita"),
+    },
+    async ({ channel, name }) => {
+      const out = await sb("channel", "rename", channel, name);
+      if (!out.startsWith("error") && routed.delete(channel)) routed.add(name);
+      return result(out);
+    }),
+  tool("set_channel_topic", "Set what a channel is for (one line), now, yourself.",
+    { channel: z.string(), topic: z.string() },
+    async ({ channel, topic }) => result(await sb("channel", "topic", channel, topic))),
+  tool("cancel_channel_request",
+    "Withdraw a channel YOU asked for that still waits for Luiz's approval (status pending). Done now, no confirmation: nothing was made on disk yet. Use it when Luiz says to cancel, drop or close a channel that is still pending.",
+    { channel: z.string() },
+    async ({ channel }) => result(await sb("channel", "withdraw", channel))),
+  tool("cancel_worker_start",
+    "Withdraw a worker start YOU asked for that still waits for Luiz's approval. Done now, no confirmation.",
+    { session: z.string().describe("worker id or name") },
+    async ({ session }) => result(await sb("withdraw", session))),
+  tool("rename_worker", "Give a worker session a name Luiz sees (an empty title lets it be named automatically again).",
+    { session: z.string(), title: z.string() },
+    async ({ session, title }) => result(await sb("rename", session, title))),
+  tool("reopen_channel",
+    "Re-open (unarchive) an archived channel, now, yourself; its schedules paused by archiving run again. list_channels with archived: true shows them.",
+    { channel: z.string() },
+    async ({ channel }) => result(await sb("channel", "unarchive", channel))),
+
+  // ---- closing, removing and stopping: Luiz confirms each ----
+  tool("close_channel",
+    "Ask Luiz to close (archive) a channel: its session stops, queued tasks fail, schedules pause; its folder stays and it can be re-opened. Nothing happens now: it puts one confirmation card in his app, which he answers by tapping Allow or saying \"allow\". For a channel that is still pending (your own request), use cancel_channel_request instead.",
+    { channel: z.string(), why: z.string().optional().describe("one short line Luiz sees on the card") },
+    async ({ channel, why }) => requestAction("channel.archive", channel, why)),
+  tool("delete_channel",
+    "Ask Luiz to delete a channel: it is archived, then removed with its tasks and schedules. The project folder is never touched; its clone is removed only if it holds nothing uncommitted or unmerged (otherwise it stays archived and you hear why). One confirmation card, like close_channel.",
+    { channel: z.string(), why: z.string().optional() },
+    async ({ channel, why }) => requestAction("channel.delete", channel, why)),
+  tool("stop_channel_session",
+    "Ask Luiz to stop a channel's running session: its running task fails, the queue goes on with a new session. One confirmation card.",
+    { channel: z.string(), why: z.string().optional() },
+    async ({ channel, why }) => requestAction("channel.stop", channel, why)),
+  tool("cancel_task",
+    "Ask Luiz to cancel a queued or running task: a worker's task (ids from worker_tasks) or a channel task you queued (the id send_to_channel returned). One confirmation card.",
+    { task: z.string().describe("task id, like t1a2b3c"), why: z.string().optional() },
+    async ({ task, why }) => requestAction("task.cancel", task, why)),
+  tool("remove_schedule",
+    "Ask Luiz to remove a schedule for good (pause_schedule stops it without asking). One confirmation card.",
+    { schedule: z.string(), why: z.string().optional() },
+    async ({ schedule, why }) => requestAction("schedule.delete", schedule, why)),
+  tool("list_requests", "What waits for Luiz's confirmation now: your close, delete, stop, cancel and remove requests, with their ids.", {},
+    async () => result(await sb("requests"))),
+  tool("withdraw_request", "Withdraw one of your requests before Luiz answers it (not a request to close a worker).",
+    { request: z.string().describe("request id from list_requests") },
+    async ({ request }) => result(await sb("request", "withdraw", request))),
+
   tool("list_schedules", "List the channels' schedules: recurring and event-triggered tasks.", {},
     async () => result(await sb("schedules"))),
   tool("add_schedule",
@@ -154,8 +225,11 @@ const tools = [
       if (limit_min) args.push("--limit", String(limit_min));
       return result(await sb(...args, "--", text));
     }),
-  tool("pause_schedule", "Pause a schedule (only Luiz can resume it).", { schedule: z.string() },
+  tool("pause_schedule", "Pause a schedule. You can resume only the ones you paused yourself.", { schedule: z.string() },
     async ({ schedule }) => result(await sb("schedule", "pause", schedule))),
+  tool("resume_schedule", "Resume a schedule you paused yourself (one Luiz or the server paused stays paused until he resumes it).",
+    { schedule: z.string() },
+    async ({ schedule }) => result(await sb("schedule", "resume", schedule))),
   tool("speak",
     "Say something to Luiz. He hears it read aloud: one or two short sentences, no code, paths or lists.",
     { text: z.string() },
@@ -177,6 +251,8 @@ A message you send a worker is delivered when it is idle, and its result reaches
 When Luiz says goodbye in a voice conversation ("ok bye", "that's all for now", "tchau"), the server answers it, not you: it says a closing line and ends the conversation. You hear of it as a note at the start of a later message; never answer it or speak about it.
 
 You cannot approve or deny prompts, and you never stop a session yourself: only Luiz can. Starting a worker may need his approval (get_settings); if a start is waiting for him, say so.
+
+Never tell Luiz you can't rename, close, delete or cancel something: you have a tool for each. Do these yourself, at once: rename_channel (also a channel still pending: rename it rather than asking for a second one), set_channel_topic, cancel_channel_request (drop a pending channel you asked for), cancel_worker_start, rename_worker, reopen_channel, resume_schedule (only ones you paused). These only ask, one confirmation card each, answered by his tap or a spoken "allow": close_channel, delete_channel, stop_channel_session, cancel_task, remove_schedule (and stop_worker). Say how many you asked for and that he can say "allow"; say it is done only when the event with his answer comes. If he wants a pending channel gone, that is cancel_channel_request, not close_channel. Pairing, devices, settings, his profile, machines, merging a channel and answering any request stay his alone.
 
 To close (stop) workers, call stop_worker once per session: it only asks. Each call puts its own confirmation on Luiz's phone ("Close vita?"), so closing five sessions means five calls and five confirmations, and asking twice for the same session changes nothing. Tell him briefly how many you asked to close and that he can tap Allow on each or just say "allow" to approve them all. A session is closed only when the [switchboard event] saying Luiz approved closing it arrives: never say it is closed before that. If he declined, leave it running. His spoken "allow" is handled by the server, not by you: you may get an event saying what he approved by voice.
 
@@ -318,6 +394,19 @@ function describeChannel(e) {
       return `${e.text} It waits for Luiz to approve it.`;
     case "schedule.paused":
       return `a schedule paused: ${e.text || ""}`;
+    case "channel.renamed": {
+      // Status is the old name: keep following it under the new one.
+      const m = / to ([a-z0-9-]+)\.$/.exec(e.text || "");
+      if (m && routed.delete(e.status)) routed.add(m[1]);
+      // Luiz renamed it: worth knowing, not worth a turn.
+      if (!/^The main session/.test(e.text || "")) notes.push(e.text);
+      return null;
+    }
+    case "channel.archived":
+    case "channel.deleted":
+    case "channel.unarchived":
+      routed.delete(e.text);
+      return null;
     default:
       return null;
   }
@@ -331,6 +420,9 @@ function describe(e) {
   // Luiz's spoken "allow", answered by the server: it never reaches us as a
   // message, so this is how we hear of it.
   if (e.type === "voice.approved") return e.text;
+  // Luiz's answer to one of our requests (close, delete, stop, cancel,
+  // remove), or one that no longer applies.
+  if (e.type === "request.answered" || e.type === "request.dropped") return e.text;
   // His goodbye, answered by the server (it said the closing line and ended
   // the voice conversation): a note, never a turn, so nothing replies.
   if (e.type === "voice.end") {
