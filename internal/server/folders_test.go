@@ -33,18 +33,15 @@ func TestFolders(t *testing.T) {
 	os.Symlink(filepath.Join(other, "gamma"), filepath.Join(projects, "linked"))
 
 	s := newTestServer(t, t.TempDir(), newFakeHost())
-	// The real sandbox rule: nothing under ~/Library or a hidden folder.
-	s.cfg.Sandbox = host.Sandbox{SharedRoot: home}
+	// The real sandbox rule: only folders inside ~/projects, none hidden,
+	// and a symlink counts where it leads.
+	s.cfg.Sandbox = host.Sandbox{SharedRoot: home, ProjectsRoot: projects}
 	s.cfg.FolderRoots = []string{projects, other, home, filepath.Join(home, "missing")}
 
 	got := s.Folders()
 	want := []Folder{
 		{Name: "Alpha", Path: filepath.Join(projects, "Alpha")},
 		{Name: "beta", Path: filepath.Join(projects, "beta"), Git: true},
-		{Name: "gamma", Path: filepath.Join(other, "gamma")},
-		{Name: "linked", Path: filepath.Join(projects, "linked")},
-		{Name: "projects", Path: projects},
-		{Name: "work", Path: other},
 	}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("Folders:\n got  %+v\n want %+v", got, want)
