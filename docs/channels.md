@@ -193,7 +193,10 @@ A change emits `channel.status {channel, status, text}` (text is
   - `send_to_channel(channel, text, continue|fresh|auto, why)`, where `why`
     is stored as the task's Route and shown in the app;
   - `add_schedule(channel, text, every|on, limit_min?)`;
-  - `pause_schedule`.
+  - `pause_schedule`;
+  - `stop_worker(session, why?)` asks Luiz to close one of its own workers,
+    one confirmation per session (docs/contract.md, "Closing sessions");
+    a channel's session is refused like any other route.
 
   It never gets a sub-channel's conversation.
 - **The server enforces this for the main role** (every event carries a

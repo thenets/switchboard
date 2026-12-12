@@ -18,6 +18,7 @@ Status:
 | S2 | Main restarted with the channel tools | Done | The main session s58c0f3 is idle. The tools `list_channels`, `create_channel`, `send_to_channel` and the schedule tools are at `main.mjs:94–138`. It answered "There are no channels right now." |
 | S3 | Reachable over Tailscale and the LAN, never the public internet | Done | `serve --lan` listens on 127.0.0.1, 192.168.50.16, 100.80.0.7 (Tailscale) and 192.168.64.1. `internal/server/netaddr.go` allows only private and CGNAT addresses. |
 | S4 | AirDrop inbox | Done | The launchd job `org.thenets.airdrop-inbox` runs `tools/airdrop-inbox`. `inbox/` is git-ignored, and the reference video arrived through it. AirDrop from the iPhone failed once earlier: screenshots of the terminal bugs never came through. |
+| S5 | The main session can close sessions, but only with Luiz's confirmation: one per session (five closes, five cards), answered by a tap (Allow / Not now) or by saying "allow", decided by the server from his own voice message, never by the model | Done (built; live after the main image rebuild and restarts) | `internal/server/stop.go` (`POST /sessions/{id}/stop-request`, approve/deny `?prompt=stop`, `IsVoiceApproval`); `stop_worker` in `containers/main/main.mjs`; the cards in `ios/Sources/ChatScreen.swift` and `SessionView.swift`; tests in `internal/server/stop_test.go` and `ios/Tests/StopRequestsTests.swift`; rule in `docs/contract.md` "Closing sessions" and "Voice approval" |
 
 ## Voice
 | # | Item | Status | Evidence / gap |

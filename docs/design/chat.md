@@ -902,6 +902,27 @@ it's better". Each is built from existing tokens.
    namespace, so the page can zoom out of it (`motion.zoom`). The terminal
    stays reachable from the session page and from the modal's … menu
    ("Open session").
+10. **Close confirmations** (the main session's `stop_worker`,
+    docs/contract.md "Closing sessions"). Each worker the main session
+    asked to close is **its own ask row** in the main chat, after the start
+    asks and before the channel asks, oldest request first (the order main
+    asked in). Five requests are five rows, each answered on its own; a row
+    leaves on the next poll once answered.
+    - The needs row (§3.7) reads "Close <title>?" (the session's `label`);
+      tapping it opens the session page, so he can look before he answers.
+    - The card under it (§3.2, `body`) is the main session's reason
+      (`stop_why`), or "The main session asks to close it." when it gave
+      none, then "Folder: `<folder>`".
+    - The quick replies (§3.8) are **Allow** and **Not now**: the same
+      `chip` capsules as every other ask, no destructive red. The row is
+      itself the confirmation he was asked for, so no system dialog follows
+      (unlike the card's ■ in item 1, which is a stray-tap guard). Allow is
+      `POST /sessions/{id}/approve?prompt=stop`, Not now `.../deny?prompt=stop`.
+    - A spoken "allow" answers every row at once (server-side, contract.md
+      "Voice approval"); the rows simply go on the next poll.
+    - The older session screen (`SessionView`, the main session's page
+      there) shows the same request as a `PromptCard` titled "Close
+      <title>?" with Not now / Allow, beside the start cards.
 
 ---
 
