@@ -138,5 +138,5 @@ Source: `inbox/ScreenRecording_12-12-2026 04-30-56_1.MP4`. It is being mapped in
 
 | # | Requirement | Status | Evidence |
 |---|---|---|---|
-| M1 | Design first, settled in conversation before any code; no test containers yet | Done (design written) | `docs/machines.md`: Luiz's decisions (compute, SSH, user-configured, CLI and API with SSH-config suggestions, warn don't block in CLI and app, no credentials exchanged, docs links for missing harnesses, stale-then-resync), the sb-node thin layer (owns sessions, journal, copied automatically per OS/arch, versions, location), Windows notes, 13 risk warnings, the test setup on paper, 9 open questions |
+| M1 | Design first, settled in conversation before any code; no test containers yet | Done (design written) | `docs/machines.md`: Luiz's decisions (compute, SSH, user-configured, CLI and API with SSH-config suggestions, warn don't block in CLI and app, no credentials exchanged, docs links for missing harnesses, stale-then-resync), the sb-node thin layer (owns sessions, journal, copied automatically per OS/arch, versions, location), machine selector with main-session pre-select, default plus custom keys, no containers on machines, Windows notes, 13 risk warnings, the test setup on paper, 4 open questions |
 | M2 | Build it | Waiting on Luiz | after he reviews `docs/machines.md` and answers its open questions |

@@ -33,6 +33,19 @@ All of these come from his own words on the 2026-12-12 call:
   binary, not tmux and not anything else the user installs. It owns the
   sessions there and keeps their output in small local storage while the
   connection is down, so the server can pull it back.
+- **Picking a machine** (§7): a machine selector on the start card. The
+  main session may pre-select a machine; that pick needs no extra
+  confirmation from Luiz, and he can always switch it to another machine.
+- **Keys** (§3): by default, the default SSH key of the user the server
+  runs as, as a plain `ssh` would use; a custom key per machine is allowed.
+- **The machine list is part of the main session's setup** (§7): it sees
+  the machines, their state and agents, and uses that to decide where work
+  goes.
+- **No containers on machines**: sessions run directly on the machine as
+  its SSH user. Containers appear only in the test setup (§10).
+- **Where the server runs is the deployer's choice**: in a container (the
+  isolation plan) or directly on the host. Either is fine, and so is adding
+  the server's own host as a machine (W6 only informs).
 - **The layer is copied automatically.** The server carries prebuilt
   binaries for Linux, macOS and Windows on x86_64 and ARM64. Each time the
   SSH connection is made, it copies the right one if it's missing or a
@@ -83,7 +96,7 @@ container that doesn't see `~/.ssh` (isolation.md 2.2). There, the Mac CLI
 (`switchboard machines suggest`) reads the Mac's config and sends only the
 host, user and port lines to the server. Mounting `~/.ssh/config` read-only
 into the container would also work, but it shows the container more than
-it needs. Open question 6.
+it needs. Open question 1.
 
 Reading the config is for **suggestions only**. The connection itself still
 uses the server's own options (§3), so a `ProxyCommand`, `Match exec` or an
@@ -93,11 +106,12 @@ agent forward in the config never runs from the server.
 
 1. **Pick or type the target**: name (a short lowercase label), host, port
    and user.
-2. **Key**: the server's own key (the default), or a key the user brings
-   (§3).
-3. **Authorize the key**: the server's public key is shown on one line,
-   with Copy and Share, and "Add this line to `~/.ssh/authorized_keys` for
-   `<user>` on `<host>`." Windows machines get the path their OpenSSH reads
+2. **Key**: the server user's default key (the default), or a custom key
+   for this machine (§3).
+3. **Authorize the key**: the public half of the chosen key is shown on
+   one line, with Copy and Share, and "Add this line to
+   `~/.ssh/authorized_keys` for `<user>` on `<host>`" (if it isn't there
+   already). Windows machines get the path their OpenSSH reads
    (§9).
 4. **Trust the host key**: the server fetches the machine's host key
    (`ssh-keyscan`) and shows its fingerprint. On **Trust**, it is pinned
@@ -106,7 +120,7 @@ agent forward in the config never runs from the server.
    runs its read-only probe:
    - OS, CPU architecture, memory, free disk;
    - each harness, found or missing, and whether it looks logged in (§4);
-   - `git`, and `docker` (optional);
+   - `git`;
    - the risk checks (§8).
 6. **Folders**: one or more roots on that machine (for example `~/work`).
    Sessions may use folders strictly inside a root, under the same rules as
@@ -117,7 +131,7 @@ agent forward in the config never runs from the server.
 Remove asks first. It stops using the machine, but leaves its running
 sessions, sb-node and its files alone, and says so. The CLI and the app
 offer a separate, explicit "also remove sb-node and its data from the
-machine" (open question 7).
+machine" (open question 2).
 
 ### 2.3 The CLI
 
@@ -145,33 +159,40 @@ been acknowledged.
 - `POST /machines/{name}/check`
 - `POST /machines/{name}/ack` (acknowledge a warning)
 
-The main session's role may read only a machine's name, state and agents
-(open question 3). It cannot call any of the routes that change a machine.
+The main session's role may read a machine's name, state, agents and roots
+(Luiz: the list is part of the main session's setup). It cannot call any of
+the routes that change a machine.
 
 ## 3. The SSH key
 
-- **The server's own key (default)**: one ed25519 key, made the first time
-  a machine is added. Today it lives at
-  `~/.local/state/switchboard/ssh/id_ed25519` (0600, in a 0700 folder).
-  After the isolation move it is in `/state/ssh/`, owned by the `sb` user,
-  out of the workers' reach. Only its public half is ever shown.
-- **A key the user brings**: from the CLI only
-  (`--key ~/.ssh/lab_ed25519`). The server copies it into its own folder
-  and never shows it again. A key with a passphrase, or a hardware key, is
-  refused with the reason, because the server can't type or touch anything.
-  If the SSH config names an `IdentityFile` for a suggested host, the CLI
-  offers that file, with W11.
-- **The connection's own options**:
-  - `-F /dev/null` (only its own options apply);
-  - its own `known_hosts`;
-  - `IdentitiesOnly=yes -i <key>`;
-  - `BatchMode=yes`, so it never prompts;
-  - `ForwardAgent=no`;
-  - `ControlMaster`, so there is one connection per machine and commands
-    and attaches share it.
+Luiz: "use the default one … but allow the user to provide a custom one as
+well."
 
-  The Mac's own agent, hardware key and deploy keys are never offered to a
-  machine.
+- **Default: the server user's default key.** The key a plain `ssh` would
+  offer for the user the server runs as: `~/.ssh/id_ed25519`, then
+  `id_ecdsa`, then `id_rsa`, the first that exists. If the SSH config names
+  an `IdentityFile` for a suggested host, that file is used instead. Its
+  public half (`.pub`) is what step 3 shows.
+- **Custom key per machine**: a path to a private key on the server, given
+  in the CLI (`--key ~/.ssh/lab_ed25519`) or picked in the app from the key
+  files the server lists in `~/.ssh` (names only, never contents). It's
+  stored as a path, not copied.
+- **Keys the server can't use unattended**: a key with a passphrase and no
+  running agent, or a hardware key that needs a touch (`*_sk`), fails the
+  connection test with that reason and a hint to choose a custom key. On
+  Luiz's Mac this matters: its SSH config offers a hardware key by default.
+- **Server in a container**: the container's user has no `~/.ssh` of its
+  own, so there the user gives a custom key (mounted or copied into the
+  server's state by the deployer). The add flow says so.
+- **Connection options the server always sets**, whatever the config says:
+  - `BatchMode=yes`, so it never prompts;
+  - `ForwardAgent=no`, so the server's agent never reaches a machine;
+  - `IdentitiesOnly=yes -i <key>`;
+  - its own `known_hosts` for pinned machines (§2.2 step 4);
+  - `ControlMaster`, one connection per machine shared by every command.
+
+  The rest of the SSH config is not read at connect time: the suggestion
+  step (§2.1) turns a host's settings into the machine's own saved fields.
 
 ## 4. Harnesses: found, missing, and the docs links
 
@@ -320,9 +341,16 @@ sessions themselves do in their folders.
 - A **channel** belongs to one machine, and its clone is made there.
   sb-node runs merge and delete with the same git safety flags as the
   server (c6d28fb).
-- **The main session** may pass `machine` when it asks to start a worker,
-  naming a machine Luiz already added. The approval card shows it: "Start
-  opencode on **lab** in `~/work/api`?" (open question 1).
+- **The main session knows the machines.** Its setup (the standing
+  instructions and a read-only machines list in its tools) carries each
+  machine's name, state, agents and roots, kept current as they change.
+  It uses that to decide where work goes.
+- **The machine selector.** When the main session asks to start a worker,
+  it may pre-select a machine. The start card shows a **Machine** selector
+  with that pick ("opencode on **lab** in `~/work/api`"). Luiz's words: the
+  pick "doesn't need my input", so the machine choice adds no confirmation
+  of its own; he can switch it to another machine on the card. Whether the
+  worker start itself still needs his OK stays as it is today.
 - Cards and lists show the machine next to the folder ("lab · api") when it
   isn't this server.
 
@@ -332,7 +360,7 @@ sessions themselves do in their folders.
 |---|---|---|
 | online | attached, heartbeat under 15 s old | nothing extra |
 | reconnecting | lost; retrying every 5 s, backing off to 60 s | "lab: connection lost" on the machine and on each of its sessions' cards, which dim |
-| key refused | the server's key isn't accepted | the reason, and the public key to paste again |
+| key refused | the machine doesn't accept the chosen key | the reason, and the public key to paste again |
 | host key changed | W8 | a stop, both fingerprints, **Trust the new key** |
 
 - **Sessions are never killed or failed** because a machine was lost. They
@@ -367,12 +395,12 @@ except W8 until the new key is trusted.
 | W3 | user is in the `docker` group | "This user can run Docker, which is as good as root on this machine." |
 | W4 | a root is `~`, `/`, a drive root, or holds the home folder | "Sessions could reach every file in this user's home." |
 | W5 | the address is public (not private, Tailscale or `.local`) | "This machine is on the public internet. Prefer a LAN or Tailscale address." |
-| W6 | the address is the server's own machine | "This is the machine the server runs on: sessions here go around the server's container." |
+| W6 | the address is the server's own host and the server runs in a container | "This is the host the server's container runs on: sessions here work outside the container, on your real files." (Informs only; the deployer chose this.) |
 | W7 | first connection | "Check that this fingerprint is the machine's before you trust it." |
 | W8 | the pinned host key changed | "The machine's identity changed: a reinstall, or someone in the middle. Connection stopped." |
 | W9 | a found harness is set to allow every tool | "Agents here won't ask before running commands or editing files." |
 | W10 | the user has git credentials or an SSH key (`~/.ssh/id_*`, a credential helper) | "Agents here can push with this user's git access." |
-| W11 | a key the user brought | "This key now lives on the server too. Use one made for Switchboard, not your everyday key." |
+| W11 | the key is the server user's everyday key | "This is the key you use yourself: any machine you add can be reached with it by the server. A key made for Switchboard is easier to revoke." |
 | W12 | the SSH server also takes passwords | "This machine also accepts passwords over SSH. Keys only is safer." |
 | W13 | Linux: processes are killed at logout (`KillUserProcesses=yes`, no linger) | "Sessions here would stop when the SSH connection drops. Turn on lingering for `<user>` (see the guide)." |
 
@@ -395,7 +423,7 @@ A check that can't tell says "can't tell", never "safe".
   away from the job. If the job forbids that, it uses a per-user scheduled
   task that it creates and names `Switchboard sb-node`. The scheduled task
   is the one change outside its folder, so the add flow says so (open
-  question 8).
+  question 3).
 - **ConPTY** needs Windows 10 1809 or newer, or Server 2019. Older
   versions get "too old for Switchboard sessions".
 - **Paths**: drive letters, `\` separators and case-insensitive names. Root
@@ -437,45 +465,38 @@ Built only after Luiz reviews this doc. No real machine is touched.
   - the journal cap;
   - a channel cloned, merged and deleted on a;
   - remove without purge, and the sessions keep running.
+- The containers stand in for machines only in tests: real sessions never
+  run in a container on a machine.
 - Windows and macOS remotes can't be containers. They get a manual check
   (docs/manual-checklist.md) on a real machine Luiz chooses.
 
 ## 11. How it fits the isolation plan
 
-- After the move, SSH goes out from the `sb-server` container to LAN or
-  Tailscale addresses. The six sb-node binaries ship in its image.
-- The server's machine key sits with its state, out of the workers' reach.
+- Where the server runs is up to whoever deploys it: in the `sb-server`
+  container (docs/isolation.md) or directly on the host. Machines work the
+  same either way.
+- In the container, SSH goes out to LAN or Tailscale addresses, the six
+  sb-node binaries ship in its image, and the key is a custom one given by
+  the deployer (§3).
 - Each machine is its own wall. An agent there can touch whatever its SSH
   user can, which is what §8 is for.
 
 ## 12. Open questions for Luiz
 
-1. **Main session and machines**: may it pick a machine by itself (say, the
-   least busy one), or only one you name? Either way the start still needs
-   your OK.
-2. **One key or one per machine**: one server key for every machine, so
-   there's one line to paste, or a key per machine, so revoking one never
-   affects the others?
-3. **Who sees machines**: the owner token only, or also the main session's
-   role, with names, states and agents only?
-4. **Docker on a machine**: should a session on a machine with Docker be
-   able to run in a container there? Or always directly as the user, since
-   you chose power over per-session containers?
-5. **The Mac as a machine**: once the server is in its container, should
-   the Mac be addable over SSH (with W6)? That would bring back direct
-   access to your real files.
-6. **SSH config after the container move**: should the Mac CLI send host
-   suggestions (the default here), or should the container get
+1. **SSH config when the server runs in a container**: should the Mac CLI
+   send host suggestions (the default here), or should the container get
    `~/.ssh/config` read-only?
-7. **Removing a machine**: is keeping sb-node and its journal on the
+2. **Removing a machine**: is keeping sb-node and its journal on the
    machine, unless you ask to purge, the right default?
-8. **Windows**: is a per-user scheduled task acceptable when Windows won't
-    let the daemon outlive the SSH connection? It is the one thing sb-node
-    would create outside its folder.
-9. **Linux lingering**: on distros that kill processes at logout, sessions
-    need lingering on for the user, which takes the user's own command with
-    sudo. Is a warning with a docs link (W13) enough?
+3. **Windows**: is a per-user scheduled task acceptable when Windows won't
+   let the daemon outlive the SSH connection? It is the one thing sb-node
+   would create outside its folder.
+4. **Linux lingering**: on distros that kill processes at logout, sessions
+   need lingering on for the user, which takes the user's own command with
+   sudo. Is a warning with a docs link (W13) enough?
 
 Answered and folded in: purpose, transport, credentials, adding (CLI and
 API, SSH config suggestions), harness guidance, offline behaviour, the thin
-layer and how it's copied, and which OSes (Linux, macOS, Windows).
+layer and how it's copied, which OSes (Linux, macOS, Windows), the machine
+selector, keys, the main session seeing machines, no containers on
+machines, and where the server runs.
