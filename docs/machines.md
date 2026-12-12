@@ -414,10 +414,33 @@ except W8 until the new key is trusted.
 | W10 | the user has git credentials or an SSH key (`~/.ssh/id_*`, a credential helper) | "Agents here can push with this user's git access." |
 | W11 | the key is the server user's everyday key | "This is the key you use yourself: any machine you add can be reached with it by the server. A key made for Switchboard is easier to revoke." |
 | W12 | the SSH server also takes passwords | "This machine also accepts passwords over SSH. Keys only is safer." |
-| W13 | Linux: processes are killed at logout (`KillUserProcesses=yes`, no linger) | "Sessions here would stop when the SSH connection drops. Turn on lingering for `<user>` (see the guide)." |
+| W13 | Linux: processes are killed at logout (`KillUserProcesses=yes`, no linger) | "If you don't run this command, sessions on lab will stop whenever the connection drops." Fix: `sudo loginctl enable-linger <user>` (§8.1) |
 | W14 | Windows: neither the scheduled task nor the detached start worked | "Sessions here will stop if the SSH connection drops." |
 
 A check that can't tell says "can't tell", never "safe".
+
+### 8.1 Fixes that need the user
+
+Some problems Switchboard finds it can't fix itself, because the fix needs
+sudo or changes the machine beyond its own folder. Lingering off on Linux
+(W13) is the first. For every such case, the same pattern (Luiz's
+decision):
+
+- **Explain it plainly, with the consequence**: what happens if the user
+  doesn't act. For example: "If you don't run this command, sessions on lab
+  will stop whenever the connection drops."
+- **Show the exact command, ready to copy**, filled in for that machine and
+  user: `sudo loginctl enable-linger luiz`. In the app it's a code block
+  with a Copy button. In the CLI it is printed on its own line, with no
+  prompt characters, so it pastes cleanly.
+- **Never run it.** Switchboard doesn't run the command, doesn't ask for a
+  sudo password, and doesn't try a workaround in its place.
+- **Check again**: after the user runs it, **Check again** (`switchboard
+  machines check lab`) probes once more and clears the item when it's
+  fixed. Until then the item stays on the machine's row, like a warning.
+
+Installing a harness is not a fix in this sense: missing harnesses keep
+their docs link and no commands (§4).
 
 ## 9. Windows notes
 
@@ -513,18 +536,20 @@ Built only after Luiz reviews this doc. No real machine is touched.
 
 ## 12. Open questions for Luiz
 
-1. **Linux lingering**: on some Linux systems (systemd with
-   `KillUserProcesses=yes`, Debian and Ubuntu default to no), every program a
-   user started is stopped when that user's last login ends, including when
-   the SSH connection drops. sb-node and its sessions would be stopped too.
-   The fix is "lingering" for that user (`loginctl enable-linger <user>`),
-   which on most systems needs sudo, so the user runs it. Is a warning with
-   a docs link (W13) enough, or should sb-node also try turning it on for
-   its own user (which works without sudo on some systems)?
-
-Answered and folded in: purpose, transport, credentials, adding (CLI and
-API, SSH config suggestions where SSH looks, nothing special for
-containers), harness guidance, offline behaviour, the thin layer and how
-it's copied, which OSes (Linux, macOS, Windows), the machine selector,
-keys, the main session seeing machines, no containers on machines, where
-the server runs, removing a machine, and keeping sb-node alive on Windows.
+None: every question is answered. Answered and folded in:
+- purpose and transport;
+- credentials;
+- adding a machine (CLI and API, SSH config suggestions where SSH looks,
+  nothing special for containers);
+- harness guidance;
+- offline behaviour;
+- the thin layer and how it's copied;
+- which OSes (Linux, macOS, Windows);
+- the machine selector;
+- keys;
+- the main session seeing machines;
+- no containers on machines;
+- where the server runs;
+- removing a machine;
+- keeping sb-node alive on Windows;
+- fixes that need the user (§8.1).
