@@ -92,7 +92,8 @@ ios-install: ios-project ## build signed, install and launch on IOS_DEVICE (USB 
 	@[ -n "$(IOS_DEVICE)" ] || { echo "set IOS_DEVICE:"; xcrun devicectl list devices; exit 1; }
 	IOS_TEAM_ID='$(IOS_TEAM_ID)' xcodebuild -quiet -project ios/Switchboard.xcodeproj -scheme Switchboard \
 		-configuration Debug -destination 'generic/platform=iOS' -derivedDataPath ios/build/DeviceDerivedData \
-		-allowProvisioningUpdates -allowProvisioningDeviceRegistration build
+		-allowProvisioningUpdates -allowProvisioningDeviceRegistration CURRENT_PROJECT_VERSION=$(IOS_BUILD) build
+	@echo "build $(IOS_BUILD) (shown at the bottom of the access page)"
 	xcrun devicectl device install app --device '$(IOS_DEVICE)' ios/build/DeviceDerivedData/Build/Products/Debug-iphoneos/Switchboard.app
 	xcrun devicectl device process launch --device '$(IOS_DEVICE)' org.thenets.switchboard
 

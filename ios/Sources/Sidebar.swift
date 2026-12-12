@@ -886,6 +886,13 @@ struct AccessSheet: View {
                     .padding(.top, 12)
                 }
                 ProfileAccessRow(api: api) // name and "call me" (ProfileScreen.swift)
+                // Which build this is (make ios-install stamps the time, UTC).
+                Text("Build \(Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "?")")
+                    .typeStyle(Typography.footnote)
+                    .foregroundStyle(Theme.textSecondary)
+                    .frame(maxWidth: .infinity)
+                    .padding(.top, 20)
+                    .accessibilityIdentifier("buildNumber")
                 Color.clear.frame(height: 30)
             }
         }
