@@ -55,7 +55,18 @@ func (s *Server) Handler() http.Handler {
 		reply(w, s.agentList(), nil)
 	})
 	handle("GET /sessions", read, func(w http.ResponseWriter, r *http.Request) {
-		reply(w, s.Sessions(), nil)
+		all := s.Sessions()
+		if callerOf(r).Role == auth.Owner {
+			reply(w, all, nil)
+			return
+		}
+		out := []Session{}
+		for _, sess := range all {
+			if sess.Channel == "" {
+				out = append(out, sess)
+			}
+		}
+		reply(w, out, nil)
 	})
 	handle("POST /sessions", drive, func(w http.ResponseWriter, r *http.Request) {
 		var in struct{ Agent, Dir, Name string }
@@ -66,6 +77,9 @@ func (s *Server) Handler() http.Handler {
 		reply(w, sess, err)
 	})
 	handle("GET /sessions/{id}", read, func(w http.ResponseWriter, r *http.Request) {
+		if !s.visible(w, r) {
+			return
+		}
 		sess, err := s.Session(r.PathValue("id"))
 		reply(w, sess, err)
 	})
@@ -73,6 +87,9 @@ func (s *Server) Handler() http.Handler {
 		reply(w, ok(), s.Stop(r.PathValue("id")))
 	})
 	handle("GET /sessions/{id}/screen", read, func(w http.ResponseWriter, r *http.Request) {
+		if !s.visible(w, r) {
+			return
+		}
 		// ?history=N also returns up to N lines above the screen, and
 		// whether a full-screen app holds it (it scrolls itself then).
 		if h, _ := strconv.Atoi(r.URL.Query().Get("history")); h > 0 {
@@ -123,6 +140,9 @@ func (s *Server) Handler() http.Handler {
 		reply(w, map[string][]string{"command": argv}, err)
 	})
 	handle("POST /sessions/{id}/messages", drive, func(w http.ResponseWriter, r *http.Request) {
+		if !s.visible(w, r) {
+			return
+		}
 		var in struct{ Text string }
 		if !decode(w, r, &in) {
 			return
@@ -139,15 +159,135 @@ func (s *Server) Handler() http.Handler {
 	handle("POST /sessions/{id}/approve", owner, answer(true))
 	handle("POST /sessions/{id}/deny", owner, answer(false))
 	handle("POST /sessions/{id}/interrupt", drive, func(w http.ResponseWriter, r *http.Request) {
+		if !s.visible(w, r) {
+			return
+		}
 		reply(w, ok(), s.Interrupt(r.PathValue("id")))
 	})
 	handle("GET /tasks", read, func(w http.ResponseWriter, r *http.Request) {
-		ts, err := s.Tasks(r.URL.Query().Get("session"))
+		q := r.URL.Query()
+		main := callerOf(r).Role != auth.Owner
+		if q.Has("channel") {
+			// Every channel's conversation: Luiz's alone.
+			if main {
+				fail(w, http.StatusForbidden, errForbidden)
+				return
+			}
+			ch := q.Get("channel")
+			if ch == "" {
+				ch = "all"
+			}
+			ts, err := s.ChannelTasks(ch)
+			reply(w, ts, err)
+			return
+		}
+		if main && q.Get("session") != "" && s.channelSession(q.Get("session")) {
+			reply(w, nil, fmt.Errorf("no session %q", q.Get("session")))
+			return
+		}
+		ts, err := s.Tasks(q.Get("session"))
+		if main {
+			out := []Task{}
+			for _, t := range ts {
+				if t.Channel == "" {
+					out = append(out, t)
+				}
+			}
+			ts = out
+		}
 		reply(w, ts, err)
 	})
 	handle("GET /tasks/{id}", read, func(w http.ResponseWriter, r *http.Request) {
 		t, err := s.Task(r.PathValue("id"))
+		if err == nil && t.Channel != "" && callerOf(r).Role != auth.Owner {
+			t, err = Task{}, fmt.Errorf("no task %q", r.PathValue("id"))
+		}
 		reply(w, t, err)
+	})
+
+	// Channels (channels.go) and schedules (schedules.go).
+	handle("GET /channels", read, func(w http.ResponseWriter, r *http.Request) {
+		reply(w, s.Channels(callerOf(r)), nil)
+	})
+	handle("GET /channels/{id}", read, func(w http.ResponseWriter, r *http.Request) {
+		v, err := s.ChannelInfo(r.PathValue("id"), callerOf(r))
+		reply(w, v, err)
+	})
+	handle("POST /channels", drive, func(w http.ResponseWriter, r *http.Request) {
+		var in struct{ Name, Folder, Topic, Agent string }
+		if !decode(w, r, &in) {
+			return
+		}
+		ch, err := s.CreateChannel(in.Name, in.Folder, in.Topic, in.Agent, callerOf(r))
+		reply(w, ch, err)
+	})
+	handle("POST /channels/{id}/tasks", drive, func(w http.ResponseWriter, r *http.Request) {
+		var in struct{ Text, Mode, Why string }
+		if !decode(w, r, &in) {
+			return
+		}
+		if callerOf(r).Role != auth.Owner {
+			if _, err := s.ChannelInfo(r.PathValue("id"), callerOf(r)); err != nil {
+				reply(w, nil, err)
+				return
+			}
+		}
+		t, err := s.SendChannel(r.PathValue("id"), in.Text, in.Mode, in.Why, callerOf(r))
+		if callerOf(r).Role != auth.Owner {
+			t = Task{ID: t.ID, Channel: t.Channel, Status: t.Status, Origin: t.Origin, Created: t.Created}
+		}
+		reply(w, t, err)
+	})
+	channelOp := func(op func(string) error) http.HandlerFunc {
+		return func(w http.ResponseWriter, r *http.Request) { reply(w, ok(), op(r.PathValue("id"))) }
+	}
+	handle("POST /channels/{id}/stop", owner, channelOp(s.StopChannel))
+	handle("POST /channels/{id}/archive", owner, channelOp(s.ArchiveChannel))
+	handle("POST /channels/{id}/unarchive", owner, channelOp(s.UnarchiveChannel))
+	handle("DELETE /channels/{id}", owner, channelOp(s.DeleteChannel))
+	answerChannel := func(allow bool) http.HandlerFunc {
+		return func(w http.ResponseWriter, r *http.Request) {
+			ch, err := s.AnswerChannel(r.PathValue("id"), allow)
+			reply(w, ch, err)
+		}
+	}
+	handle("POST /channels/{id}/approve", owner, answerChannel(true))
+	handle("POST /channels/{id}/deny", owner, answerChannel(false))
+	handle("POST /channels/{id}/merge", owner, func(w http.ResponseWriter, r *http.Request) {
+		out, err := s.MergeChannel(r.PathValue("id"))
+		reply(w, map[string]string{"result": out}, err)
+	})
+	handle("GET /schedules", read, func(w http.ResponseWriter, r *http.Request) {
+		reply(w, s.Schedules(callerOf(r)), nil)
+	})
+	handle("POST /schedules", drive, func(w http.ResponseWriter, r *http.Request) {
+		var in ScheduleSpec
+		if !decode(w, r, &in) {
+			return
+		}
+		if callerOf(r).Role != auth.Owner {
+			if _, err := s.ChannelInfo(in.Channel, callerOf(r)); err != nil {
+				reply(w, nil, err)
+				return
+			}
+		}
+		sch, err := s.AddSchedule(in, callerOf(r))
+		reply(w, sch, err)
+	})
+	handle("POST /schedules/{id}/pause", drive, func(w http.ResponseWriter, r *http.Request) {
+		why := "paused by Luiz"
+		if callerOf(r).Role == auth.Main {
+			why = "paused by the main session"
+		}
+		sch, err := s.PauseSchedule(r.PathValue("id"), why)
+		reply(w, sch, err)
+	})
+	handle("POST /schedules/{id}/resume", owner, func(w http.ResponseWriter, r *http.Request) {
+		sch, err := s.ResumeSchedule(r.PathValue("id"))
+		reply(w, sch, err)
+	})
+	handle("DELETE /schedules/{id}", owner, func(w http.ResponseWriter, r *http.Request) {
+		reply(w, ok(), s.DeleteSchedule(r.PathValue("id")))
 	})
 	handle("POST /speak", speak, func(w http.ResponseWriter, r *http.Request) {
 		var in struct{ Session, Text string }
@@ -233,6 +373,32 @@ func callerOf(r *http.Request) auth.Caller {
 	return c
 }
 
+// visible refuses the main role a channel's session (as if it did not
+// exist): a sub-channel's conversation is Luiz's, never the main session's.
+func (s *Server) visible(w http.ResponseWriter, r *http.Request) bool {
+	if callerOf(r).Role == auth.Owner || !s.channelSession(r.PathValue("id")) {
+		return true
+	}
+	reply(w, nil, fmt.Errorf("no session %q", r.PathValue("id")))
+	return false
+}
+
+// channelSession says whether ref is a channel's session.
+func (s *Server) channelSession(ref string) bool {
+	sess, err := s.Session(ref)
+	return err == nil && sess.Channel != ""
+}
+
+// forMain says whether the main role may see e: nothing about a channel's
+// sessions or tasks, only channel and schedule summaries.
+func forMain(e Event) bool {
+	if e.Channel == "" {
+		return true
+	}
+	return e.Session == "" && e.Task == "" &&
+		(strings.HasPrefix(e.Type, "channel.") || strings.HasPrefix(e.Type, "schedule."))
+}
+
 func allowed(role auth.Role, need right) bool {
 	switch role {
 	case auth.Owner:
@@ -253,6 +419,7 @@ func (s *Server) serveEvents(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	session := r.URL.Query().Get("session")
+	main := callerOf(r).Role != auth.Owner
 	ch, cancel := s.Subscribe()
 	defer cancel()
 	w.Header().Set("Content-Type", "text/event-stream")
@@ -271,6 +438,9 @@ func (s *Server) serveEvents(w http.ResponseWriter, r *http.Request) {
 			fl.Flush()
 		case e := <-ch:
 			if session != "" && e.Session != session {
+				continue
+			}
+			if main && !forMain(e) {
 				continue
 			}
 			data, _ := json.Marshal(e)
@@ -300,7 +470,8 @@ func reply(w http.ResponseWriter, v any, err error) {
 	w.Header().Set("Content-Type", "application/json")
 	if err != nil {
 		code := http.StatusBadRequest
-		if strings.HasPrefix(err.Error(), "no session") || strings.HasPrefix(err.Error(), "no task") {
+		if m := err.Error(); strings.HasPrefix(m, "no session") || strings.HasPrefix(m, "no task") ||
+			strings.HasPrefix(m, "no channel") || strings.HasPrefix(m, "no schedule") {
 			code = http.StatusNotFound
 		}
 		w.WriteHeader(code)
