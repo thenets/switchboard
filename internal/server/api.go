@@ -146,6 +146,30 @@ func (s *Server) Handler() http.Handler {
 		sess, err := s.Rename(r.PathValue("id"), in.Title)
 		reply(w, sess, err)
 	})
+	// A structured session's transcript (structured.go, internal/native):
+	// the folded items (?tail=N: the last N, for the floating card), and
+	// the stream of ops after ?after=<seq>.
+	handle("GET /sessions/{id}/items", read, func(w http.ResponseWriter, r *http.Request) {
+		if !s.visible(w, r) {
+			return
+		}
+		j, err := s.Journal(r.PathValue("id"))
+		if err != nil {
+			reply(w, nil, err)
+			return
+		}
+		tail, _ := strconv.Atoi(r.URL.Query().Get("tail"))
+		reply(w, j.Snapshot(tail), nil)
+	})
+	handle("GET /sessions/{id}/stream", read, func(w http.ResponseWriter, r *http.Request) {
+		if !s.visible(w, r) {
+			return
+		}
+		s.serveStream(w, r)
+	})
+	handle("POST /sessions/{id}/background/{item}/stop", owner, func(w http.ResponseWriter, r *http.Request) {
+		reply(w, ok(), s.StopBackground(r.PathValue("id"), r.PathValue("item")))
+	})
 	handle("GET /sessions/{id}/attach", owner, func(w http.ResponseWriter, r *http.Request) {
 		argv, err := s.Attach(r.PathValue("id"))
 		reply(w, map[string][]string{"command": argv}, err)
@@ -164,6 +188,9 @@ func (s *Server) Handler() http.Handler {
 		send := s.Send
 		if in.Voice && callerOf(r).Role == auth.Owner {
 			send = s.SendSpoken
+		}
+		if callerOf(r).Role == auth.Main {
+			send = func(ref, text string) (Task, error) { return s.SendFrom(ref, text, OriginMain) }
 		}
 		t, err := send(r.PathValue("id"), in.Text)
 		reply(w, t, err)
@@ -593,6 +620,67 @@ func (s *Server) serveEvents(w http.ResponseWriter, r *http.Request) {
 			}
 			data, _ := json.Marshal(e)
 			fmt.Fprintf(w, "data: %s\n\n", data)
+			fl.Flush()
+		}
+	}
+}
+
+// serveStream sends a structured session's ops after ?after=<seq>, then
+// live ones, as server-sent events. A seq the server doesn't know (ahead
+// of its journal) gets one {"op":"reset"}: the client re-reads /items.
+func (s *Server) serveStream(w http.ResponseWriter, r *http.Request) {
+	fl, okf := w.(http.Flusher)
+	if !okf {
+		http.Error(w, "streaming unsupported", http.StatusInternalServerError)
+		return
+	}
+	j, err := s.Journal(r.PathValue("id"))
+	if err != nil {
+		reply(w, nil, err)
+		return
+	}
+	after, _ := strconv.ParseInt(r.URL.Query().Get("after"), 10, 64)
+	past, live, cancel, known := j.Since(after)
+	defer cancel()
+	w.Header().Set("Content-Type", "text/event-stream")
+	w.Header().Set("Cache-Control", "no-cache")
+	fmt.Fprint(w, ": connected\n\n")
+	send := func(v any) {
+		data, _ := json.Marshal(v)
+		fmt.Fprintf(w, "data: %s\n\n", data)
+	}
+	if !known {
+		send(map[string]any{"seq": 0, "op": "reset"})
+		fl.Flush()
+		return
+	}
+	for _, op := range past {
+		send(op)
+	}
+	fl.Flush()
+	ping := time.NewTicker(15 * time.Second)
+	defer ping.Stop()
+	for {
+		select {
+		case <-r.Context().Done():
+			return
+		case <-ping.C:
+			fmt.Fprint(w, ": ping\n\n")
+			fl.Flush()
+		case op, open := <-live:
+			if !open {
+				return
+			}
+			send(op)
+			// Whatever else is ready goes in the same flush.
+			for more := true; more; {
+				select {
+				case op := <-live:
+					send(op)
+				default:
+					more = false
+				}
+			}
 			fl.Flush()
 		}
 	}

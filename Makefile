@@ -37,10 +37,18 @@ machines-test:
 
 # Images for sandboxed agents (their key files name the tag).
 OPENCODE_VERSION ?= 2.5.1
-agent-images:
-	docker build -t switchboard-opencode:$(OPENCODE_VERSION) --build-arg OPENCODE_VERSION=$(OPENCODE_VERSION) containers/opencode
+# The image's own revision (the relay inside it); the key file names the tag.
+OPENCODE_IMAGE ?= switchboard-opencode:$(OPENCODE_VERSION)-relay1
+agent-images: sb-relay
+	docker build -t $(OPENCODE_IMAGE) --build-arg OPENCODE_VERSION=$(OPENCODE_VERSION) containers/opencode
 	GOOS=linux GOARCH=$(DOCKER_ARCH) CGO_ENABLED=0 go build -o containers/main/switchboard ./cmd/switchboard
 	docker build -t switchboard-main:1 containers/main
+
+# sb-relay: the structured-mode relay, a static Linux binary copied into
+# the agent images (docs/native-sessions.md §3.1).
+.PHONY: sb-relay
+sb-relay:
+	GOOS=linux GOARCH=$(DOCKER_ARCH) CGO_ENABLED=0 go build -trimpath -o containers/opencode/sb-relay ./cmd/sb-relay
 
 DOCKER_ARCH ?= $(shell docker info --format '{{.Architecture}}' 2>/dev/null | sed 's/aarch64/arm64/; s/x86_64/amd64/')
 

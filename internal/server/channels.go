@@ -830,6 +830,7 @@ func (s *Server) launchChannel(sess *Session) {
 		return
 	}
 	sess.Container, sess.Outbox, sess.MainDevice = work.Container, work.Outbox, work.MainDevice
+	sess.Mode, sess.ModeNote, sess.Harness = work.Mode, work.ModeNote, work.Harness
 	s.started(sess)
 }
 

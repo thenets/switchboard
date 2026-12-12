@@ -89,6 +89,19 @@ type Session struct {
 	// ActiveAt is its last activity: started, set to work, waiting on
 	// Luiz, a task ended, stopped. The app shows "Stopped 12 min ago".
 	ActiveAt time.Time `json:"active_at"`
+
+	// Mode is "structured" (the harness's events, through sb-relay, fold
+	// into items: structured.go) or "terminal" (its TUI, screen-scraped).
+	// ModeNote says why a session that could be structured is not.
+	Mode           string `json:"mode,omitempty"`
+	ModeNote       string `json:"mode_note,omitempty"`
+	Harness        string `json:"harness,omitempty"`
+	HarnessSession string `json:"harness_session,omitempty"`
+	HarnessVersion string `json:"harness_version,omitempty"`
+	// PromptReq and PromptSess: the harness's permission request the
+	// session waits on, and the harness session that asked.
+	PromptReq  string `json:"prompt_request,omitempty"`
+	PromptSess string `json:"prompt_session,omitempty"`
 }
 
 func (s *Session) live() bool { return s.Status != SessExited && s.Status != SessLost }
@@ -124,6 +137,9 @@ type Task struct {
 	// heard, kept only when the voice cleanup changed it into Text.
 	Voice bool   `json:"voice,omitempty"`
 	Raw   string `json:"raw,omitempty"`
+	// Final is a structured session's exact last answer for the task (its
+	// turn's last assistant text), whatever was spoken.
+	Final string `json:"final,omitempty"`
 
 	sawBusy    bool      // the session was seen working on it
 	resubmits  int       // times its submit key was pressed again
@@ -152,6 +168,8 @@ type Event struct {
 	// tasks; the main role only gets the summary ones (api.go).
 	Channel  string `json:"channel,omitempty"`
 	Schedule string `json:"schedule,omitempty"`
+	// Data is structured detail some events carry (a permission's tool).
+	Data map[string]any `json:"data,omitempty"`
 }
 
 // registry is what survives a restart.
