@@ -5,3 +5,5 @@ ios/Sources/Info.plist
 # AirDropped files (make airdrop-inbox-on): private, never committed.
 inbox/
 .build-ios/
+# sb-node builds (make sb-node)
+share/
