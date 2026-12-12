@@ -74,7 +74,7 @@ final class CallController {
     }
 
     private(set) var phase: Phase = .connecting {
-        didSet { if phase != oldValue { print("switchboard: call: \(phase)") } }
+        didSet { if phase != oldValue { print("switchboard: call: \(phase)"); Diag.shared.phase("\(phase)", from: "\(oldValue)") } }
     }
     /// Live words while Luiz speaks.
     private(set) var partial = ""
@@ -83,7 +83,7 @@ final class CallController {
     private(set) var problem: String?
     private(set) var online = false
     var muted = false {
-        didSet { if muted { ear.stop() } else { wake() } }
+        didSet { Diag.log("call.muted", ["on": muted, "phase": "\(phase)"]); if muted { ear.stop() } else { wake() } }
     }
     var approveByVoice = true
     /// Called once when the conversation ends, however it ended (VoiceMode
@@ -156,6 +156,7 @@ final class CallController {
     /// A tap on the call screen: cut the reply being read, or (while the
     /// main session works) open the microphone to add something.
     func interrupt() {
+        Diag.log("call.interrupt", ["phase": "\(phase)", "queued": toSay.count])
         switch phase {
         case .speaking:
             toSay.removeAll()
@@ -174,6 +175,7 @@ final class CallController {
     /// ones are dropped, and ones still to come are never read (they stay
     /// in the chat). Only replies to his new turn, and later, are spoken.
     func bargeIn() {
+        Diag.log("call.barge_in", ["phase": "\(phase)", "dropped": toSay.count, "open": openTasks.count])
         guard phase == .speaking else { return }
         toSay.removeAll()
         spokenTasks.formUnion(sentTasks)
@@ -189,6 +191,7 @@ final class CallController {
     func handle(_ e: LineEvent) {
         switch e {
         case let .reply(task, text):
+            Diag.log("call.reply", ["task": task, "skipped": spokenTasks.contains(task) || text.isEmpty, "queued": toSay.count, "phase": "\(phase)"], text: text)
             guard !spokenTasks.contains(task), !text.isEmpty else { return }
             spokenTasks.insert(task)
             toSay.append(text)
@@ -240,11 +243,13 @@ final class CallController {
                 phase = .speaking
                 lastReply = text
                 print("switchboard: call: saying \"\(text)\"")
+                Diag.log("call.say", ["left": toSay.count], text: text)
                 await mouth.say(text)
                 continue
             }
             if closing {
                 // The goodbye line has been heard: end as the × does.
+                Diag.log("call.end", ["reason": "goodbye"])
                 end()
                 break
             }
@@ -276,6 +281,7 @@ final class CallController {
         phase = .listening
         partial = ""
         let heard = await ear.listen { [weak self] words in self?.partial = words }
+        Diag.shared.heard(Diag.kind(heard), ["working": working, "queued": toSay.count, "idle_s": Int(now().timeIntervalSince(lastActivity))])
         partial = ""
         bargedIn = false
         guard phase != .ended else { return }
@@ -283,6 +289,7 @@ final class CallController {
         case let .said(text):
             lastActivity = now()
             if Self.isEndPhrase(text) {
+                Diag.log("call.end", ["reason": "end_phrase"])
                 await mouth.say("Ending the call.")
                 end()
                 return
@@ -290,6 +297,7 @@ final class CallController {
             await send(text)
         case .silence:
             if !working && toSay.isEmpty && now().timeIntervalSince(lastActivity) >= idleLimit {
+                Diag.log("call.end", ["reason": "idle_limit"])
                 await mouth.say("Ending the call.")
                 end()
             }
@@ -311,6 +319,7 @@ final class CallController {
             problem = nil
         } catch {
             problem = error.localizedDescription
+            Diag.log("call.send_failed", Diag.error(error))
             await mouth.cue(.problem)
             await mouth.say("I couldn't send that. \(error.localizedDescription)")
         }
@@ -334,6 +343,7 @@ final class CallController {
             }
             lastActivity = now()
             if Self.isEndPhrase(text) {
+                Diag.log("call.end", ["reason": "end_phrase"])
                 await mouth.say("Ending the call.")
                 end()
                 return

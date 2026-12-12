@@ -58,25 +58,30 @@ final class Voice {
     /// prompts the first time only).
     func authorize() async -> Bool {
         guard await Self.speechAuthorized() else {
+            Diag.log("auth", ["speech": false])
             problem = "Speech recognition is off for Switchboard (Settings → Privacy → Speech Recognition)."
             return false
         }
         guard await AVAudioApplication.requestRecordPermission() else {
+            Diag.log("auth", ["speech": true, "mic": false])
             problem = "The microphone is off for Switchboard (Settings → Privacy → Microphone)."
             return false
         }
+        Diag.log("auth", ["speech": true, "mic": true])
         return true
     }
 
     // MARK: listening (hold to talk)
 
     func startListening() async {
-        guard state == .idle else { return }
+        Diag.log("dict.tap", ["state": "\(state)"])
+        guard state == .idle else { Diag.log("dict.ignored", ["reason": "not_idle", "state": "\(state)"]); return }
         problem = nil
         transcript = ""
         stopSpeaking()
         guard await authorize(), let rec = recognizer(), rec.isAvailable else {
             if problem == nil { problem = "Speech recognition is not available right now." }
+            Diag.log("dict.refused", ["problem": problem])
             return
         }
         do {
@@ -96,6 +101,7 @@ final class Voice {
             engine.prepare()
             try engine.start()
             state = .listening
+            Diag.log("dict.start", ["on_device": onDevice, "language": language, "session": Diag.session()])
             lastHeard = Date()
             watchForPause()
             task = Self.recognize(rec, req) { [weak self] text, done, failure in
@@ -103,14 +109,16 @@ final class Voice {
             }
         } catch {
             problem = "Could not start the microphone: \(error.localizedDescription)"
+            Diag.log("dict.start_failed", Diag.error(error))
             teardown()
         }
     }
 
     /// Stops listening and returns the final transcript ("" if nothing).
     func stopListening() async -> String {
-        guard state == .listening else { return "" }
+        guard state == .listening else { Diag.log("dict.stop_ignored", ["state": "\(state)"]); return "" }
         state = .finishing
+        Diag.log("dict.stop")
         engine.stop()
         engine.inputNode.removeTap(onBus: 0)
         request?.endAudio()
@@ -123,6 +131,7 @@ final class Voice {
             }
         }
         teardown()
+        Diag.log("dict.result", [:], text: text)
         return text
     }
 
@@ -138,6 +147,7 @@ final class Voice {
                 let quiet = Date().timeIntervalSince(self.lastHeard)
                 if !self.transcript.isEmpty && quiet >= Self.pauseToSend
                     || self.transcript.isEmpty && Date().timeIntervalSince(started) >= Self.giveUpAfter {
+                    Diag.log("dict.pause", ["heard": !self.transcript.isEmpty])
                     self.onPause?()
                     return
                 }
@@ -150,6 +160,7 @@ final class Voice {
             transcript = text
             lastHeard = Date()
         }
+        if let failure { Diag.log("dict.error", ["error": failure, "heard": !transcript.isEmpty, "state": "\(state)"]) }
         if let failure, transcript.isEmpty, state == .finishing {
             problem = "Didn't catch that (\(failure))."
         }
@@ -218,7 +229,7 @@ final class Voice {
     nonisolated private static func recognize(_ rec: SFSpeechRecognizer, _ req: SFSpeechRecognitionRequest,
                                               update: @escaping @Sendable (String?, Bool, String?) -> Void) -> SFSpeechRecognitionTask {
         rec.recognitionTask(with: req) { result, error in
-            if let error { print("switchboard: recognition error: \(error.localizedDescription)") }
+            if let error { print("switchboard: recognition error: \(error.localizedDescription)"); Diag.log("dict.asr_error", Diag.error(error)) }
             update(result?.bestTranscription.formattedString, (result?.isFinal ?? false) || error != nil,
                    error?.localizedDescription)
         }

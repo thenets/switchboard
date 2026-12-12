@@ -189,6 +189,7 @@ final class BargeIn {
         guard let probe else {
             // Loud enough for long enough: ask the recognizer, the reply plays on.
             if detector.feed(level, at: now) {
+                Diag.log("barge.trigger", ["level": level])
                 let p = makeProbe()
                 self.probe = p
                 probeStarted = now
@@ -201,6 +202,7 @@ final class BargeIn {
         let heard = probe.heard
         if BargeInWords.cut(heard, reply: call.lastReply) {
             print("switchboard: call: barge-in (\"\(heard.map(\.text).joined(separator: " "))\")")
+            Diag.log("barge.cut", ["words": heard.count, "heard": heard.map(\.text).joined(separator: " "), "ms": Int(now.timeIntervalSince(probeStarted) * 1000)])
             endProbe(handOver: true)
             onBargeIn()
             call.bargeIn()
@@ -209,6 +211,8 @@ final class BargeIn {
         if now.timeIntervalSince(probeStarted) >= Self.probeWindow - 1e-3
             || now.timeIntervalSince(lastLoud) >= Self.probeQuiet - 1e-3 {
             if !heard.isEmpty { print("switchboard: call: not a barge-in (\"\(heard.map(\.text).joined(separator: " "))\")") }
+            Diag.log("barge.no_cut", ["reason": now.timeIntervalSince(probeStarted) >= Self.probeWindow - 1e-3 ? "window" : "quiet",
+                                      "words": heard.count, "heard": heard.map(\.text).joined(separator: " ")])
             endProbe(handOver: false)
             detector.arm(at: now, settled: true)
         }
@@ -269,7 +273,8 @@ final class MicProbe: BargeInProbe {
     }
 
     func start() {
-        guard let (rec, req) = MicEar.recognizer(language) else { return }
+        guard let (rec, req) = MicEar.recognizer(language) else { Diag.log("barge.probe_unavailable"); return }
+        Diag.log("barge.probe_start")
         let box = box
         task = rec.recognitionTask(with: req) { result, _ in
             guard let t = result?.bestTranscription else { return }

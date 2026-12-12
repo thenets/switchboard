@@ -117,6 +117,7 @@ struct SessionView: View {
         Menu {
             Toggle("Read replies aloud", isOn: $voice.readReplies)
             BargeInToggle(isOn: $bargeIn)
+            DiagToggle()
             Picker("I speak", selection: $voice.language) {
                 Text("Phone's language").tag("")
                 Text("English").tag("en-US")

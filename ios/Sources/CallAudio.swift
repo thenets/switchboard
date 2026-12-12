@@ -92,6 +92,7 @@ final class Gate: @unchecked Sendable {
     func open(_ r: SFSpeechAudioBufferRecognitionRequest?) {
         lock.lock(); defer { lock.unlock() }
         request = r
+        Diag.shared.gate(r == nil ? nil : "turn")
         guard let r else { return }
         // Under the lock: no newer buffer can get in ahead of these.
         if prerollNext { preroll.forEach(r.append) }
@@ -113,6 +114,7 @@ final class Gate: @unchecked Sendable {
     func openProbe(_ r: SFSpeechAudioBufferRecognitionRequest) {
         lock.lock(); defer { lock.unlock() }
         probe = r
+        Diag.shared.gate("probe")
         preroll.forEach(r.append)
     }
 
@@ -121,11 +123,13 @@ final class Gate: @unchecked Sendable {
     func closeProbe(handOver: Bool) {
         lock.lock(); defer { lock.unlock() }
         probe = nil
+        if request == nil { Diag.shared.gate(nil) }
         if handOver { prerollNext = keepsPreroll }
     }
 
     func append(_ buffer: AVAudioPCMBuffer) {
         level.measure(buffer)
+        Diag.shared.micBuffer(level.latest)
         lock.lock()
         let r = request
         let p = r == nil ? probe : nil
@@ -216,6 +220,7 @@ final class CallAudio {
         try session.setCategory(.playAndRecord, mode: .default,
                                 options: [.defaultToSpeaker, .allowBluetoothA2DP])
         try session.setActive(true)
+        Diag.log("audio.session", Diag.session())
         echoCancelled = false
         if usesMicrophone && echoCancel {
             // Before the engine starts and before the input format is read.
@@ -224,8 +229,10 @@ final class CallAudio {
                 engine.inputNode.voiceProcessingOtherAudioDuckingConfiguration =
                     .init(enableAdvancedDucking: false, duckingLevel: .min)
                 echoCancelled = true
+                Diag.log("audio.voice_processing", ["on": true])
             } catch {
                 print("switchboard: no echo cancellation, so no barge-in: \(error.localizedDescription)")
+                Diag.log("audio.voice_processing", Diag.error(error, ["on": false]))
             }
         }
         gate.keepPreroll(echoCancelled)
@@ -236,18 +243,22 @@ final class CallAudio {
         if usesMicrophone {
             let format = engine.inputNode.outputFormat(forBus: 0)
             guard format.sampleRate > 0, format.channelCount > 0 else {
+                Diag.log("mic.unavailable", ["rate": format.sampleRate, "channels": Int(format.channelCount)])
                 throw APIError(message: "No microphone is available.")
             }
             Self.tap(engine.inputNode, format: format, into: gate)
+            Diag.log("mic.tap", ["rate": format.sampleRate, "channels": Int(format.channelCount)])
         }
         engine.prepare()
         try engine.start()
+        Diag.log("audio.engine.start", ["echo_cancelled": echoCancelled, "mic": usesMicrophone])
         Self.meter(engine.mainMixerNode, into: outLevel)
         running = true
         watch()
     }
 
     func stop() {
+        Diag.log("audio.stop", ["running": running])
         observers.forEach(NotificationCenter.default.removeObserver)
         observers = []
         gate.open(nil)
@@ -282,7 +293,7 @@ final class CallAudio {
             MainActor.assumeIsolated {
                 guard let self else { return }
                 self.stop()
-                try? self.start()
+                do { try self.start(); Diag.log("audio.restarted_after_reset") } catch { Diag.log("audio.restart_failed", Diag.error(error)) }
             }
         })
     }
@@ -297,6 +308,8 @@ final class CallAudio {
         engine.mainMixerNode.removeTap(onBus: 0)
         Self.meter(engine.mainMixerNode, into: outLevel)
         if !engine.isRunning { try? engine.start() }
+        Diag.log("audio.engine.restart", ["running": engine.isRunning, "speech": speechDone != nil,
+                                          "rate": usesMicrophone ? engine.inputNode.outputFormat(forBus: 0).sampleRate : 0])
         // Stopping the engine stops its players, and a stopped player never
         // finishes what it holds: start them again, or a tone or reply
         // waits forever (the call stuck on "Connecting"). Voice processing
@@ -376,6 +389,7 @@ final class CallAudio {
             Task { [weak self] in
                 try? await Task.sleep(for: .seconds(4))
                 guard let self, self.speechGen == gen, !self.speechHeard else { return }
+                Diag.log("tts.render_timeout")
                 self.finishSpeech(false, gen: gen)
             }
         }
@@ -455,7 +469,8 @@ final class CallAudio {
     // MARK: tones
 
     func cue(_ cue: Cue) async {
-        guard running else { return }
+        guard running else { Diag.log("cue.skipped", ["cue": "\(cue)", "reason": "audio_not_running"]); return }
+        Diag.shared.mark("cue")
         let notes: [(Double, Double)] = switch cue {
         case .yourTurn: [(660, 0.07), (990, 0.09)]
         case .sent: [(990, 0.06), (740, 0.08)]
@@ -470,9 +485,10 @@ final class CallAudio {
             let once = ResumeOnce(c)
             player.scheduleBuffer(buffer, completionCallbackType: .dataPlayedBack) { _ in once.resume() }
             DispatchQueue.main.asyncAfter(deadline: .now() + limit) {
-                if once.resume() { print("switchboard: call: a tone was never played back, going on") }
+                if once.resume() { print("switchboard: call: a tone was never played back, going on"); Diag.log("cue.timeout", ["cue": "\(cue)"]) }
             }
         }
+        Diag.log("cue.done", ["cue": "\(cue)", "ms": Diag.shared.elapsed("cue"), "engine": engine.isRunning, "player": player.isPlaying])
     }
 
     private func tone(_ notes: [(Double, Double)]) -> AVAudioPCMBuffer? {
@@ -525,10 +541,12 @@ final class MicEar: Ear {
         defer { listening = false; stopped = false }
 
         guard let (rec, req) = Self.recognizer(language) else {
+            Diag.log("asr.unavailable", ["language": language])
             try? await Task.sleep(for: .seconds(1))
             return .silence
         }
         onDevice = req.requiresOnDeviceRecognition
+        Diag.shared.asrStart(["on_device": onDevice, "language": language, "pause": pause, "window": window])
 
         let box = Heard.Box()
         let task = Self.recognize(rec, req, into: box)
@@ -554,6 +572,7 @@ final class MicEar: Ear {
             if !text.isEmpty, text != transcript {
                 transcript = text
                 lastChange = Date()
+                Diag.shared.asrPartial()
                 onPartial(text)
             }
             let quiet = Date().timeIntervalSince(lastChange)
@@ -586,7 +605,8 @@ final class MicEar: Ear {
     nonisolated private static func recognize(_ rec: SFSpeechRecognizer, _ req: SFSpeechAudioBufferRecognitionRequest,
                                               into box: Heard.Box) -> SFSpeechRecognitionTask {
         rec.recognitionTask(with: req) { result, error in
-            if let error { print("switchboard: call recognition: \(error.localizedDescription)") }
+            if let error { print("switchboard: call recognition: \(error.localizedDescription)"); Diag.log("asr.error", Diag.error(error)) }
+            if let result, result.isFinal { Diag.log("asr.final", ["len": result.bestTranscription.formattedString.count]) }
             // No speech (1110), cancelled (301, 216): a quiet turn, not a problem.
             box.write(result?.bestTranscription.formattedString, done: (result?.isFinal ?? false) || error != nil)
         }
@@ -648,10 +668,13 @@ final class SpeechMouth: Mouth {
 
     func say(_ text: String) async {
         cut = false
+        Diag.shared.mark("tts")
+        Diag.log("tts.start", text: text)
         // Through the call's engine, so the orb can follow the voice; if the
         // synthesizer renders nothing, it speaks it itself as before.
         if await !audio.speak(utterance(text), with: synth) {
             print("switchboard: speech not rendered; the synthesizer speaks it")
+            Diag.log("tts.fallback", ["ms": Diag.shared.elapsed("tts")])
             let u = utterance(text)
             let id = ObjectIdentifier(u)
             await withCheckedContinuation { c in
@@ -661,6 +684,7 @@ final class SpeechMouth: Mouth {
         }
         // The room's echo of the last word, before the microphone opens
         // (not when cut: he is already talking).
+        Diag.log("tts.end", ["cut": cut, "ms": Diag.shared.elapsed("tts")])
         if !cut { try? await Task.sleep(for: .milliseconds(250)) }
     }
 
@@ -672,6 +696,7 @@ final class SpeechMouth: Mouth {
     }
 
     func stop() {
+        Diag.log("tts.stop", ["waiting": waiting.count, "playing": audio.playingThroughEngine])
         cut = true
         audio.stopSpeech()
         synth.stopSpeaking(at: .immediate)

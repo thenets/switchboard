@@ -27,8 +27,10 @@ final class VoiceMode {
     var active: Bool { call != nil && call?.phase != .ended }
 
     func start(api: API, mainID: String, language: String) async {
+        if let call { Diag.log("voice.start_ignored", ["reason": "already_running", "phase": "\(call.phase)"]) }
         guard call == nil else { return }
         problem = nil
+        Diag.shared.beginConversation(["language": language, "barge_in": BargeIn.isOn()])
         let env = ProcessInfo.processInfo.environment
         // Relative paths are in the app's own folder (copied there with
         // `devicectl device copy to --domain-type appDataContainer`).
@@ -43,15 +45,18 @@ final class VoiceMode {
                 let voice = Voice()
                 guard await voice.authorize() else {
                     problem = voice.problem
+                    Diag.shared.endConversation("start_failed", ["problem": problem])
                     return
                 }
             } else if script == nil, await !Voice.speechAuthorized() {
                 problem = "Speech recognition is off for Switchboard (Settings → Privacy → Speech Recognition)."
+                Diag.shared.endConversation("start_failed", ["problem": problem])
                 return
             }
             try audio.start()
         } catch {
             problem = "Couldn't start the audio: \(error.localizedDescription)"
+            Diag.shared.endConversation("start_failed", Diag.error(error, ["problem": problem]))
             return
         }
         let mouth = SpeechMouth(audio: audio)
@@ -73,6 +78,7 @@ final class VoiceMode {
         startedAt = Date()
         UIApplication.shared.isIdleTimerDisabled = true
         call.start()
+        Diag.log("voice.started", ["mic": audio.usesMicrophone, "echo_cancelled": audio.echoCancelled, "barge_in_watch": bargeIn != nil])
         print("switchboard: voice mode started (microphone: \(audio.usesMicrophone), files: \(files.count))")
     }
 
@@ -91,6 +97,7 @@ final class VoiceMode {
     @discardableResult
     func stop() -> TimeInterval? {
         let lasted = startedAt.map { Date().timeIntervalSince($0) }
+        Diag.shared.endConversation("stop", ["lasted_s": lasted, "phase": call.map { "\($0.phase)" }])
         bargeIn?.stop()
         bargeIn = nil
         call?.end()
@@ -465,7 +472,10 @@ struct VoiceModeBar: View {
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel(muted ? "Unmute" : "Mute")
-                .contextMenu { BargeInToggle(isOn: $bargeIn) }
+                .contextMenu {
+                    BargeInToggle(isOn: $bargeIn)
+                    DiagToggle()
+                }
             }
 
             if budded >= 1 {

@@ -189,9 +189,9 @@ struct Composer: View {
             if conversation {
                 VoiceModeBar(placeholder: placeholder, words: heardWords, muted: muted,
                              onPlus: { showAdd = true },
-                             onTapField: { voiceMode.call?.interrupt() },
-                             onMute: { voiceMode.call?.muted.toggle() },
-                             onEnd: { endConversation() })
+                             onTapField: { Diag.log("tap.field", tapState); voiceMode.call?.interrupt() },
+                             onMute: { Diag.log("tap.mute", tapState); voiceMode.call?.muted.toggle() },
+                             onEnd: { Diag.log("tap.end", tapState); endConversation() })
             } else {
                 panel
             }
@@ -363,7 +363,7 @@ struct Composer: View {
         HStack(spacing: 0) {
             ZStack {
                 if dictating {
-                    darkCircle(label: "Cancel dictation") { cancelDictation() } glyph: {
+                    darkCircle(label: "Cancel dictation") { Diag.log("tap.dict_cancel", tapState); cancelDictation() } glyph: {
                         Image(systemName: voice.state == .finishing ? "asterisk" : "xmark")
                             .font(.system(size: ComposerStyle.closeFont, weight: .medium))
                             .contentTransition(.symbolEffect(.replace))
@@ -398,13 +398,13 @@ struct Composer: View {
 
             ZStack {
                 if dictating && voice.state != .finishing {
-                    darkCircle(label: "Stop dictation") { Task { await stopDictation() } } glyph: {
+                    darkCircle(label: "Stop dictation") { Diag.log("tap.dict_stop", tapState); Task { await stopDictation() } } glyph: {
                         RoundedRectangle(cornerRadius: 3, style: .continuous)
                             .frame(width: 12, height: 12)
                     }
                     .transition(.opacity)
                 } else {
-                    Button { Task { await startDictation() } } label: {
+                    Button { Diag.log("tap.mic", tapState); Task { await startDictation() } } label: {
                         MicGlyph()
                             .foregroundStyle(Theme.iconPrimary)
                             .frame(width: Theme.sizeSmallButton, height: Theme.sizeSmallButton)
@@ -431,6 +431,7 @@ struct Composer: View {
     @ViewBuilder private var roundButton: some View {
         if empty && !dictating && canTalk {
             Button {
+                Diag.log("tap.voice", tapState)
                 voicePressed = true
                 Task {
                     try? await Task.sleep(for: ComposerStyle.voicePress)
@@ -445,7 +446,7 @@ struct Composer: View {
             .accessibilityLabel("Start voice conversation")
             .transition(.opacity)
         } else {
-            Button { Task { dictating ? await sendDictation() : await send() } } label: {
+            Button { Diag.log("tap.send", tapState); Task { dictating ? await sendDictation() : await send() } } label: {
                 Image(systemName: "arrow.up")
                     .font(.system(size: 17, weight: .medium))
                     .foregroundStyle(Theme.iconOnLight)
@@ -615,6 +616,7 @@ struct Composer: View {
         if mainID == nil { await resolve() }
         guard let mainID else {
             error = "No main session to talk to."
+            Diag.log("voice.refused", ["reason": "no_main_session"])
             return
         }
         voice.stopSpeaking()
@@ -624,6 +626,12 @@ struct Composer: View {
 
     private func endConversation() {
         voiceMode.stop()
+    }
+
+    /// The composer's state at a tap, for diagnostics.
+    private var tapState: [String: any Sendable] {
+        ["phase": voiceMode.call.map { "\($0.phase)" }, "active": voiceMode.active, "muted": muted,
+         "dictation": "\(voice.state)", "pressed": voicePressed, "main": mainID != nil, "here": voiceHere]
     }
 }
 

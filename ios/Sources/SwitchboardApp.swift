@@ -2,6 +2,8 @@ import SwiftUI
 
 @main
 struct SwitchboardApp: App {
+    init() { Diag.log("app.launch") } // mono counts from here
+
     var body: some Scene {
         WindowGroup {
             RootView()
@@ -46,6 +48,8 @@ struct RootView: View {
                 }
             }
         }
+        // Diagnostics go to the paired server (Diag.swift).
+        .task(id: api?.conn.base) { Diag.configure(api: api) }
         .onOpenURL { url in
             if let link = PairLink(url.absoluteString) {
                 if api != nil {

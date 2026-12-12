@@ -17,8 +17,17 @@ final class ServerLine: Line {
     }
 
     func send(_ text: String, interrupted: Bool) async throws -> String {
-        try await api.sendTask(session: mainID, text: text, voice: true, conversation: true,
-                               interrupted: interrupted).id
+        Diag.shared.mark("send")
+        do {
+            let id = try await api.sendTask(session: mainID, text: text, voice: true, conversation: true,
+                                            interrupted: interrupted).id
+            Diag.shared.sent(task: id)
+            Diag.log("turn.sent", ["task": id, "interrupted": interrupted, "ms": Diag.shared.elapsed("send")], text: text)
+            return id
+        } catch {
+            Diag.log("turn.send_failed", Diag.error(error, ["interrupted": interrupted, "ms": Diag.shared.elapsed("send")]), text: text)
+            throw error
+        }
     }
 
     func answerStart(_ session: String, allow: Bool) async throws {
@@ -31,6 +40,7 @@ final class ServerLine: Line {
                 var delay = 1.0
                 while !Task.isCancelled {
                     let stream = api.events()
+                    Diag.log("line.connect", ["retry_in": delay])
                     // Read the state just after subscribing: whatever the
                     // stream missed shows up here, and repeats are harmless.
                     let resync = Task { @MainActor in
@@ -44,7 +54,9 @@ final class ServerLine: Line {
                         }
                     } catch {
                         print("switchboard: event stream: \(error.localizedDescription)")
+                        Diag.log("line.error", Diag.error(error))
                     }
+                    Diag.log("line.disconnected")
                     resync.cancel()
                     cont.yield(.connected(false))
                     try? await Task.sleep(for: .seconds(delay))
@@ -76,13 +88,20 @@ final class ServerLine: Line {
                 cont.yield(.startPending(Self.request(s)))
             }
             cont.yield(.connected(true))
+            Diag.log("line.resync", ["tasks": tasks.count, "open": tasks.filter { $0.status == "queued" || $0.status == "running" }.count,
+                                     "main_status": sessions.first(where: { $0.id == mainID })?.status])
         } catch {
             print("switchboard: resync: \(error.localizedDescription)")
+            Diag.log("line.resync_failed", Diag.error(error))
         }
     }
 
     private func map(_ e: ServerEvent) async -> [LineEvent] {
-        if e.session == mainID { return Self.mainEvents(e) }
+        if e.session == mainID {
+            Diag.log("line.event", ["type": e.type, "task": e.task, "status": e.status, "seq": Int(e.seq),
+                                    "since_send_ms": Diag.shared.sinceSent(e.task), "len": e.text?.count])
+            return Self.mainEvents(e)
+        }
         guard let session = e.session else { return [] }
         if e.type == "session.prompt", e.status == "start" {
             // The event has no name or folder: read them.

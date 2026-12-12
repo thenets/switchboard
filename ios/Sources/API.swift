@@ -211,6 +211,11 @@ struct API: Sendable {
                             timeout: TimeInterval? = nil) async throws -> T {
         try await conn.call(method, path, token: token, body: body, timeout: timeout)
     }
+
+    /// A batch of diagnostics, already JSON (`{"events": [...]}`, Diag.swift).
+    func postDiag(_ body: Data) async throws {
+        try await conn.post(raw: body, "/diag", token: token)
+    }
 }
 
 /// One pinned HTTPS connection to the server.
@@ -259,6 +264,22 @@ final class Connection: Sendable {
                 }
             }
             cont.onTermination = { _ in task.cancel() }
+        }
+    }
+
+    /// POSTs a body that is JSON already; only the status matters.
+    func post(raw body: Data, _ path: String, token: String?) async throws {
+        guard base.hasPrefix("https://"), let url = URL(string: base + path) else {
+            throw APIError(message: "Bad server address: \(base)")
+        }
+        var req = URLRequest(url: url)
+        req.httpMethod = "POST"
+        if let token { req.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization") }
+        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        req.httpBody = body
+        let (_, resp) = try await session.data(for: req)
+        if let http = resp as? HTTPURLResponse, http.statusCode >= 300 {
+            throw APIError(message: "Server answered \(http.statusCode)", unauthorized: http.statusCode == 401, status: http.statusCode)
         }
     }
 
