@@ -13,6 +13,11 @@
 // per session, which he taps or says "allow" to), but never approve, deny or
 // stop anything itself; the server enforces that, not this file.
 //
+// It reads Luiz's profile (what to call him, the language to speak) at the
+// start of each conversation. His spoken goodbye is answered by the server,
+// which ends the voice conversation; it reaches this session only as a note
+// in front of its next message, so nothing replies to it.
+//
 // Channels (docs/channels.md) are Luiz's topic threads, each with its own
 // worker and queue. This session may create them (Luiz approves under
 // "ask"), route tasks to them, list their statuses and add or pause
@@ -66,6 +71,9 @@ const tools = [
   tool("list_agents", "List the agents a worker can run.", {}, async () => result(await sb("agents"))),
   tool("get_settings", "Whether starting a worker needs Luiz's approval (ask) or not (free).", {},
     async () => result(await sb("settings"))),
+  tool("get_profile",
+    "Luiz's profile: his name, what to call him, how his name sounds, and the language for spoken lines. Only he changes it.",
+    {}, async () => result(await sb("profile"))),
   tool("start_worker",
     "Start a worker agent in a project folder on Luiz's Mac. If the setting is 'ask', the start waits for Luiz to approve it on his phone; the reply says so.",
     {
@@ -158,7 +166,7 @@ const tools = [
     }),
 ];
 
-const SYSTEM = `You are the main session of Switchboard: Luiz's voice assistant for running coding agents ("workers") on his Mac.
+const SYSTEM_BASE = `You are the main session of Switchboard: Luiz's voice assistant for running coding agents ("workers") on his Mac.
 
 Luiz talks to you by voice from his iPhone; his messages start with [voice]. He is listening, not reading. For each [voice] message, finish by calling the speak tool once: one or two short spoken sentences with the outcome, or the one question you need answered. No code, paths, tables or lists in speech. A line [as heard: ...] under a message is the raw speech-to-text before automatic correction: go by the corrected message, and check the raw line only if something seems off.
 
@@ -166,11 +174,35 @@ Workers are opencode agents in sandboxed containers, each working in one project
 
 A message you send a worker is delivered when it is idle, and its result reaches you later as a [switchboard event] message. Events come from the server, not from Luiz. When an event carries a result Luiz is waiting for, tell him briefly with speak; ignore events that need nothing from you, and never speak twice about the same thing.
 
+When Luiz says goodbye in a voice conversation ("ok bye", "that's all for now", "tchau"), the server answers it, not you: it says a closing line and ends the conversation. You hear of it as a note at the start of a later message; never answer it or speak about it.
+
 You cannot approve or deny prompts, and you never stop a session yourself: only Luiz can. Starting a worker may need his approval (get_settings); if a start is waiting for him, say so.
 
 To close (stop) workers, call stop_worker once per session: it only asks. Each call puts its own confirmation on Luiz's phone ("Close vita?"), so closing five sessions means five calls and five confirmations, and asking twice for the same session changes nothing. Tell him briefly how many you asked to close and that he can tap Allow on each or just say "allow" to approve them all. A session is closed only when the [switchboard event] saying Luiz approved closing it arrives: never say it is closed before that. If he declined, leave it running. His spoken "allow" is handled by the server, not by you: you may get an event saying what he approved by voice.
 
 Channels are Luiz's topic threads (list_channels): each has its own worker, folder and task queue, and Luiz talks to them directly too. Route work that belongs to a channel with send_to_channel instead of starting a worker on its folder: pass continue when it builds on the channel's current work and fresh when it is unrelated, and a one-line why. You never see a channel's conversation, only its status and a one-line summary, and you hear when a channel you sent work to is done or failed: tell Luiz briefly. For work across several projects, send one task per channel and track only their statuses. A new channel may wait for Luiz's approval.`;
+
+// Luiz's profile (GET /profile), read at the start of each conversation and
+// again when he changes it: the system prompt tells the model what to call
+// him and which language to speak.
+let profile = null;
+async function loadProfile() {
+  const out = await sb("profile", "--json");
+  try {
+    profile = JSON.parse(out);
+  } catch {
+    log("· profile: " + out);
+  }
+}
+function systemPrompt() {
+  if (!profile) return SYSTEM_BASE;
+  const p = profile;
+  const lines = [];
+  if (p.call_me) lines.push(`Address him as ${p.call_me}${p.name && p.name !== p.call_me ? ` (his name is ${p.name})` : ""}, now and then, not in every line.`);
+  if (p.pronunciation) lines.push(`His name sounds like "${p.pronunciation}"; write it the usual way.`);
+  if (p.language && !/^english$/i.test(p.language)) lines.push(`Speak to him (the speak tool) in ${p.language}.`);
+  return lines.length ? SYSTEM_BASE + "\n\nLuiz's profile: " + lines.join(" ") : SYSTEM_BASE;
+}
 
 // ---- the conversation ----
 
@@ -204,7 +236,10 @@ async function* input(my) {
     while (queue.length === 0) await new Promise((r) => (wake = r));
     if (my !== gen) return;
     wake = null;
-    const text = queue.shift();
+    let text = queue.shift();
+    // Notes (Luiz said goodbye) ride along with the next message: they
+    // never cost a turn of their own, so nothing answers them.
+    if (notes.length) text = notes.splice(0).map((n) => "[switchboard note] " + n).join("\n") + "\n" + text;
     setBusy(true);
     yield { type: "user", message: { role: "user", content: text }, parent_tool_use_id: null };
     // One turn at a time: the next message waits for this turn's result.
@@ -213,17 +248,21 @@ async function* input(my) {
   }
 }
 
+// Notes for the model that need no answer, sent ahead of the next message.
+const notes = [];
+
 let current = null;
 async function run() {
   const apiKey = readFileSync("/run/anthropic/api-key", "utf8").trim();
   for (;;) {
+    await loadProfile();
     const my = ++gen;
     current = query({
       prompt: input(my),
       options: {
         model: MODEL,
         effort: "medium",
-        systemPrompt: SYSTEM,
+        systemPrompt: systemPrompt(),
         tools: [],
         mcpServers: { switchboard: createSdkMcpServer({ name: "switchboard", version: "1.0.0", tools }) },
         allowedTools: tools.map((t) => `mcp__switchboard__${t.name}`),
@@ -292,6 +331,19 @@ function describe(e) {
   // Luiz's spoken "allow", answered by the server: it never reaches us as a
   // message, so this is how we hear of it.
   if (e.type === "voice.approved") return e.text;
+  // His goodbye, answered by the server (it said the closing line and ended
+  // the voice conversation): a note, never a turn, so nothing replies.
+  if (e.type === "voice.end") {
+    notes.push(e.text + " Do not reply to it.");
+    return null;
+  }
+  // He changed his profile: the next conversation's prompt has it, and a
+  // note tells this one.
+  if (e.type === "profile") {
+    loadProfile();
+    notes.push("Luiz updated his profile. " + e.text);
+    return null;
+  }
   if (!e.session || e.session === SESSION) return null;
   const who = `worker ${e.session}`;
   switch (e.type) {

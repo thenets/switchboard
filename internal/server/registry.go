@@ -160,6 +160,7 @@ type registry struct {
 	Tasks     []*Task     `json:"tasks"`
 	Seq       int64       `json:"seq"`
 	Settings  Settings    `json:"settings"`
+	Profile   Profile     `json:"profile,omitempty"`
 	Channels  []*Channel  `json:"channels,omitempty"`
 	Schedules []*Schedule `json:"schedules,omitempty"`
 }

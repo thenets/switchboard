@@ -69,8 +69,42 @@ Deny (before, they only showed on the new worker's own screen).
 ## Ending the call
 
 The red button, the words "end call" / "hang up" / "encerrar" /
-"desligar" (the whole utterance; never sent), leaving the screen, or five
-minutes with nothing said and nothing in flight.
+"desligar" (the whole utterance; never sent), a spoken goodbye ("ok bye":
+the server's closing line is heard first, see "Ending with goodbye"),
+leaving the screen, or five minutes with nothing said and nothing in
+flight.
+
+## Ending with goodbye
+
+Decision: **Luiz ends the conversation the way he would end a call with a
+person: he says bye, and Switchboard says a short goodbye back that tells
+him what is still going on, then hangs up.** The server decides it, not a
+model: a short goodbye in a voice conversation is recognised from his own
+words as heard (the same way as a spoken "allow"), so "say bye to the vita
+worker" is still a request, and the goodbye never reaches the main session
+as a message. The line is built from live state only (busy workers with
+their task, what waits for him, work due soon, machines out of reach) and
+worded by Haiku within 1.5 s, or by a template; it uses the name from his
+profile. Ending the conversation never stops work. The rule, the line's
+rules and the events are in docs/contract.md, "Voice goodbye".
+
+What the app does:
+
+1. Voice mode sends each turn with `voice` and `conversation` set
+   (`ServerLine.send`). Dictation and typed messages never set
+   `conversation`, so a typed "bye" is an ordinary message.
+2. The server answers a goodbye with `speak` (the line), `task.done`, then
+   `voice.end`. `ServerLine` maps `voice.end` to `LineEvent.goodbye`.
+3. `CallController` marks the call as closing; if the microphone is open
+   with nothing said yet, it closes it at once (if Luiz is mid-sentence, he
+   finishes first). Everything queued to say is said, the goodbye line
+   last; then, instead of the "your turn" tone, the call ends: no "Ending
+   the call.", no new turn.
+4. The end is exactly the ×: `CallController.onEnd` calls
+   `VoiceMode.stop()`, on whatever screen is showing, so the audio stops and
+   the main chat shows "Conversation ended · Ns".
+5. The main session gets `voice.end` as a note added in front of its next
+   message, never as a turn of its own, so it doesn't answer it.
 
 ## Audio
 
@@ -98,7 +132,8 @@ minutes with nothing said and nothing in flight.
   `ScriptEar` (tests).
 - `CallLine.swift`: `ServerLine`, the event stream turned into call events.
 - `CallView.swift`: the call screen (phone button on the main session).
-- `ios/Tests/CallTests.swift`: the controller with fakes (`make ios-test`).
+- `ios/Tests/CallTests.swift`: the controller with fakes (`make ios-test`),
+  goodbye included (`GoodbyeCallTests`).
 
 ## Testing
 

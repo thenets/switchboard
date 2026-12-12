@@ -180,8 +180,9 @@ struct API: Sendable {
         _ = try await sendTask(session: session, text: text, voice: voice)
     }
 
-    func sendTask(session: String, text: String, voice: Bool = false) async throws -> AgentTask {
-        try await call("POST", "/sessions/\(session)/messages", body: MessageBody(text: text, voice: voice ? true : nil))
+    func sendTask(session: String, text: String, voice: Bool = false, conversation: Bool = false) async throws -> AgentTask {
+        try await call("POST", "/sessions/\(session)/messages",
+                       body: MessageBody(text: text, voice: voice ? true : nil, conversation: conversation ? true : nil))
     }
 
     /// `prompt` set: answers only if the session still waits on that prompt.
@@ -398,15 +399,18 @@ enum Keychain {
     }
 }
 
-/// A message's body: `voice` only when it was dictated.
+/// A message's body: `voice` only when it was dictated; `conversation`
+/// only for a turn of a voice conversation (a spoken goodbye ends it).
 struct MessageBody: Encodable, Sendable {
     let text: String
     var mode: String? = nil
     let voice: Bool?
+    var conversation: Bool? = nil
 
-    init(text: String, mode: String? = nil, voice: Bool?) {
+    init(text: String, mode: String? = nil, voice: Bool?, conversation: Bool? = nil) {
         self.text = text
         self.mode = mode
         self.voice = voice
+        self.conversation = conversation
     }
 }

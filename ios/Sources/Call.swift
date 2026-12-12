@@ -46,6 +46,9 @@ enum LineEvent: Equatable, Sendable {
     case startPending(StartRequest)
     case startResolved(session: String)
     case connected(Bool)
+    /// Luiz said goodbye (`voice.end`): the server's closing line is the
+    /// last reply; once it has been heard, the conversation ends.
+    case goodbye(task: String)
 }
 
 struct StartRequest: Equatable, Sendable {
@@ -81,6 +84,11 @@ final class CallController {
         didSet { if muted { ear.stop() } else { wake() } }
     }
     var approveByVoice = true
+    /// Called once when the conversation ends, however it ended (VoiceMode
+    /// stops the audio and shows "Conversation ended" from it).
+    var onEnd: (@MainActor () -> Void)?
+    /// A goodbye arrived: end once everything queued has been said.
+    private(set) var closing = false
 
     /// Nothing heard, said or in flight for this long: hang up.
     var idleLimit: TimeInterval = 300
@@ -131,6 +139,7 @@ final class CallController {
         ear.stop()
         mouth.stop()
         wake()
+        onEnd?()
     }
 
     /// A tap on the call screen: cut the reply being read, or (while the
@@ -174,9 +183,13 @@ final class CallController {
         case let .connected(up):
             online = up
             problem = up ? nil : "Reconnecting to the server…"
+        case let .goodbye(task):
+            // Its line came first (`speak`), so it is queued already.
+            closing = true
+            openTasks.remove(task)
         }
         // Something to say while the microphone waits for words: take the turn.
-        if phase == .listening, partial.isEmpty, !toSay.isEmpty || pendingStart != nil {
+        if phase == .listening, partial.isEmpty, !toSay.isEmpty || pendingStart != nil || closing {
             ear.stop()
         }
         wake()
@@ -197,6 +210,11 @@ final class CallController {
                 print("switchboard: call: saying \"\(text)\"")
                 await mouth.say(text)
                 continue
+            }
+            if closing {
+                // The goodbye line has been heard: end as the × does.
+                end()
+                break
             }
             if let req = pendingStart {
                 await ask(req)

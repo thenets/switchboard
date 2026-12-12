@@ -62,6 +62,13 @@ final class VoiceMode {
         let ear: Ear = script.map { ScriptEar($0) } ?? MicEar(audio: audio, language: language)
         let call = CallController(ear: ear, mouth: mouth, line: ServerLine(api: api, mainID: mainID))
         audio.onInterruption = { began in call.muted = began }
+        // However it ends (a spoken goodbye, "end call", the idle limit),
+        // stop as the × does, on whatever screen is showing.
+        call.onEnd = { [weak self, weak call] in
+            Task { @MainActor in
+                if let self, let call, self.call === call { self.stop() }
+            }
+        }
         self.audio = audio
         self.call = call
         measuresInput = audio.usesMicrophone || !files.isEmpty

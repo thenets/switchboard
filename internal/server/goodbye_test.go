@@ -1,0 +1,361 @@
+package server
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"net/http/httptest"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"switchboard/internal/auth"
+	"switchboard/internal/machines"
+)
+
+var goodbyes = []string{
+	"bye", "Bye.", "BYE!", "bye bye", "Bye-bye.", "goodbye", "Good bye!", "ok bye", "Okay, bye.", "OK bye Luiz",
+	"bye Switchboard", "bye, Luiz", "that's all", "That's all for now.", "that’s it for now", "that's it for today",
+	"see you", "See you later!", "see you tomorrow", "talk later", "talk to you later", "talk soon",
+	"good night", "Goodnight!", "take care", "okay thanks, bye", "thank you, bye bye", "alright, see you",
+	"um, okay, bye for now", "bye for now", "bye now", "ok that's all, bye", "great, thanks, goodbye Switchboard",
+	"tchau", "Tchau!", "tchau tchau", "até mais", "Até logo!", "ate amanha", "valeu, tchau", "valeu tchau Luiz",
+	"boa noite", "obrigado, até mais", "beleza, falou", "por hoje é só", "é isso por hoje", "ok bye Lu",
+}
+
+var notGoodbyes = []string{
+	"", "   ", "...", "ok", "okay", "thanks", "thank you", "valeu", "allow", "yes", "Luiz",
+	"say bye to the vita worker", "close the session and say goodbye to it", "tell vita bye",
+	"bye the way", "goodbye world program", "see you in the logs", "good night mode", "that's it",
+	"that's all the tests", "that's all for vita", "write a goodbye message", "bye vita", "tchau vita",
+	"boa noite pro vita", "see you later alligator", "is that all", "ok bye, and close the session",
+	"bye bye bye bye bye bye bye bye bye bye bye", // eleven words: too long
+	"before you go, bye", "goodbye to the old api", "send bye", "byebyebye",
+}
+
+func TestIsVoiceGoodbye(t *testing.T) {
+	for _, yes := range goodbyes {
+		if !IsVoiceGoodbye(yes, "Luiz", "Lu") {
+			t.Errorf("%q should be a goodbye", yes)
+		}
+	}
+	for _, no := range notGoodbyes {
+		if IsVoiceGoodbye(no, "Luiz", "Lu") {
+			t.Errorf("%q should not be a goodbye", no)
+		}
+	}
+	// Only his own names ride along.
+	if IsVoiceGoodbye("bye Luiz") {
+		t.Error("a name nobody set was taken")
+	}
+}
+
+// The two rules never claim the same words, so the order never matters
+// for these; voice approval is still checked first.
+func TestGoodbyeAndApprovalAreDisjoint(t *testing.T) {
+	for _, g := range goodbyes {
+		if IsVoiceApproval(g) {
+			t.Errorf("%q is both a goodbye and an approval", g)
+		}
+	}
+	for _, a := range []string{"allow", "yes", "approve all", "yes close them", "go ahead", "sim", "okay allow it"} {
+		if IsVoiceGoodbye(a, "Luiz") {
+			t.Errorf("%q is both an approval and a goodbye", a)
+		}
+	}
+}
+
+func TestTemplateGoodbye(t *testing.T) {
+	for _, c := range []struct {
+		g    GoodbyeState
+		want string
+	}{
+		{GoodbyeState{CallMe: "Luiz", Language: "English"}, "All quiet. Bye Luiz, talk soon."},
+		{GoodbyeState{Language: "English"}, "All quiet. Bye, talk soon."},
+		{GoodbyeState{CallMe: "Luiz", Language: "English", Working: []WorkItem{{Name: "vita", Task: "run the tests"}}, Closes: []string{"api"}},
+			"Okay, bye Luiz. Vita is still working and a close is waiting for you."},
+		{GoodbyeState{CallMe: "Luiz", Language: "English",
+			Working: []WorkItem{{Name: "vita"}, {Name: "api"}, {Name: "docs"}},
+			Closes:  []string{"a", "b"}, Starts: []string{"c"}, Questions: []string{"d"},
+			DueSoon: []DueItem{{Channel: "nightly", Minutes: 20}}, Lost: []string{"lab"}},
+			"Okay, bye Luiz. 3 sessions are still working, 2 closes, a start and a question are waiting for you, a scheduled task in nightly starts in 20 minutes and the lab machine is out of reach."},
+		{GoodbyeState{CallMe: "Luiz", Language: "English", Queued: 2}, "Okay, bye Luiz. 2 tasks are queued."},
+		{GoodbyeState{CallMe: "Luiz", Language: "English", Channels: []string{"docs"}}, "Okay, bye Luiz. A new channel is waiting for you."},
+		{GoodbyeState{CallMe: "Luiz", Language: "Portuguese"}, "Tudo tranquilo. Tchau, Luiz, até logo."},
+		{GoodbyeState{CallMe: "Luiz", Language: "pt-BR", Working: []WorkItem{{Name: "vita"}}, Closes: []string{"api"}},
+			"Certo, tchau, Luiz. Vita ainda está trabalhando e um pedido para fechar espera por você."},
+	} {
+		got := templateGoodbye(c.g)
+		if got != c.want {
+			t.Errorf("template:\n got  %q\n want %q", got, c.want)
+		}
+		if n := len([]rune(got)); n > maxGoodbyeLine {
+			t.Errorf("%q is %d characters", got, n)
+		}
+	}
+	// Too much to say: the later parts go, the line stays under the cap.
+	long := strings.Repeat("x", 60)
+	g := GoodbyeState{CallMe: "Luiz", Working: []WorkItem{{Name: long}, {Name: long + "y"}},
+		Closes: []string{"a"}, Lost: []string{long + "z"}, Queued: 3}
+	if got := templateGoodbye(g); len([]rune(got)) > maxGoodbyeLine || strings.Contains(got, "reach") {
+		t.Errorf("not cut: %q (%d)", got, len([]rune(got)))
+	}
+}
+
+// lostHub is fakeHub with one machine set up and one out of reach.
+type lostHub struct{ *fakeHub }
+
+func (l lostHub) ListMain() []machines.MainView {
+	return []machines.MainView{{Name: "lab", State: machines.StateOnline}, {Name: "pi5", State: machines.StateReconnecting},
+		{Name: "new", State: machines.StateUntrusted}}
+}
+
+func TestGoodbyeStateFromLiveState(t *testing.T) {
+	s, h, m, _ := withMain(t)
+	s.SetProfile(ProfileUpdate{Name: ptr("Luiz")})
+	s.cfg.Machines = lostHub{&fakeHub{h: newFakeHost(), online: true}}
+	vita, _ := s.StartSession("fake", t.TempDir(), "vita", luiz)
+	api, _ := s.StartSession("fake", t.TempDir(), "api", luiz)
+	quiet, _ := s.StartSession("fake", t.TempDir(), "quiet", luiz)
+	asks, _ := s.StartSession("fake", t.TempDir(), "asks", luiz)
+	s.StartSession("boxed", t.TempDir(), "docs", mainCaller) // a pending start
+	h.set(vita.Terminal, "> ")
+	h.set(api.Terminal, "> ")
+	h.set(quiet.Terminal, "> ")
+	s.Tick()
+	s.Send(vita.ID, "run the whole test suite and fix the flaky login test please")
+	s.Tick() // delivered: running
+	h.set(vita.Terminal, "WORKING")
+	s.Tick()
+	s.RequestStop(api.ID, "merged", mainCaller)
+	h.set(asks.Terminal, "Allow? (y/n)")
+	s.Tick()
+	s.mu.Lock()
+	soon, later := time.Now().Add(20*time.Minute), time.Now().Add(3*time.Hour)
+	s.reg.Channels = append(s.reg.Channels, &Channel{ID: "c1", Name: "nightly"}, &Channel{ID: "c2", Name: "ideas", Pending: true})
+	s.reg.Schedules = append(s.reg.Schedules,
+		&Schedule{ID: "sc1", Channel: "c1", Text: "check the backups", Every: "1h", NextRun: &soon},
+		&Schedule{ID: "sc2", Channel: "c1", Text: "much later", Every: "6h", NextRun: &later},
+		&Schedule{ID: "sc3", Channel: "c1", Text: "paused", Every: "1h", NextRun: &soon, Paused: true})
+	s.reg.Tasks = append(s.reg.Tasks, &Task{ID: "tq", Channel: "c1", Text: "queued work", Status: TaskQueued})
+	g := s.goodbyeStateLocked(m.ID, time.Now())
+	s.mu.Unlock()
+
+	if g.CallMe != "Luiz" || g.Language != "English" {
+		t.Fatalf("profile: %+v", g)
+	}
+	if len(g.Working) != 1 || g.Working[0].Name != "vita" || g.Working[0].Task != "run the whole test suite and fix the …" {
+		t.Fatalf("working: %+v", g.Working)
+	}
+	if strings.Join(g.Closes, ",") != "api" || strings.Join(g.Starts, ",") != "docs" ||
+		strings.Join(g.Channels, ",") != "ideas" || strings.Join(g.Questions, ",") != "asks" {
+		t.Fatalf("waiting: %+v", g)
+	}
+	if g.Queued != 1 || len(g.DueSoon) != 1 || g.DueSoon[0].Channel != "nightly" || g.DueSoon[0].Minutes != 20 {
+		t.Fatalf("queued and due: %d %+v", g.Queued, g.DueSoon)
+	}
+	if strings.Join(g.Lost, ",") != "pi5" {
+		t.Fatalf("lost machines: %+v", g.Lost)
+	}
+	for _, n := range g.names() {
+		if n == "quiet" || n == "main" {
+			t.Fatalf("%q is mentioned, but nothing goes on there", n)
+		}
+	}
+}
+
+
+// fakeFarewell answers line after delay, or err.
+type fakeFarewell struct {
+	mu    sync.Mutex
+	line  string
+	err   error
+	delay time.Duration
+	got   []GoodbyeState
+}
+
+func (f *fakeFarewell) Farewell(ctx context.Context, g GoodbyeState) (string, error) {
+	f.mu.Lock()
+	f.got = append(f.got, g)
+	f.mu.Unlock()
+	if f.delay > 0 {
+		select {
+		case <-time.After(f.delay):
+		case <-ctx.Done():
+			return "", ctx.Err()
+		}
+	}
+	return f.line, f.err
+}
+
+func TestGoodbyeLineModelAndFallback(t *testing.T) {
+	s := newTestServer(t, t.TempDir(), newFakeHost())
+	s.StartSession("fake", t.TempDir(), "vita", luiz)
+	s.StartSession("fake", t.TempDir(), "secret-project", luiz)
+	s.cfg.GoodbyeTimeout = 50 * time.Millisecond
+	busy := GoodbyeState{CallMe: "Luiz", Language: "English", Working: []WorkItem{{Name: "vita", Task: "run the tests"}}}
+	quiet := GoodbyeState{CallMe: "Luiz", Language: "English"}
+	tmplBusy, tmplQuiet := templateGoodbye(busy), templateGoodbye(quiet)
+
+	for _, c := range []struct {
+		why  string
+		f    *fakeFarewell
+		g    GoodbyeState
+		want string
+	}{
+		{"the model's line", &fakeFarewell{line: "Okay, bye Luiz. Vita is still on the tests."}, busy, "Okay, bye Luiz. Vita is still on the tests."},
+		{"quotes and spaces trimmed", &fakeFarewell{line: "  \"All quiet. Bye Luiz,\n talk soon.\"  "}, quiet, "All quiet. Bye Luiz, talk soon."},
+		{"an error", &fakeFarewell{err: errors.New("boom")}, busy, tmplBusy},
+		{"too slow", &fakeFarewell{line: "Bye Luiz.", delay: time.Second}, busy, tmplBusy},
+		{"empty", &fakeFarewell{line: "  "}, quiet, tmplQuiet},
+		{"too long", &fakeFarewell{line: "Bye Luiz. " + strings.Repeat("Vita is working. ", 0) + strings.Repeat("word ", 50)}, busy, tmplBusy},
+		{"three sentences", &fakeFarewell{line: "Bye Luiz. Vita works. Sleep well."}, busy, tmplBusy},
+		{"invents a session", &fakeFarewell{line: "Bye Luiz. Vita and secret-project are still working."}, busy, tmplBusy},
+		{"invents work when quiet", &fakeFarewell{line: "Bye Luiz, vita is still running."}, quiet, tmplQuiet},
+		{"busy words when quiet", &fakeFarewell{line: "Bye Luiz, something is still running."}, quiet, tmplQuiet},
+		{"markup", &fakeFarewell{line: "**Bye Luiz.**"}, quiet, tmplQuiet},
+	} {
+		s.cfg.Farewell = c.f
+		start := time.Now()
+		got := s.goodbyeLine(c.g)
+		if got != c.want {
+			t.Errorf("%s: got %q, want %q", c.why, got, c.want)
+		}
+		if took := time.Since(start); took > 500*time.Millisecond {
+			t.Errorf("%s: took %v", c.why, took)
+		}
+	}
+	// No model at all: the template.
+	s.cfg.Farewell = nil
+	if got := s.goodbyeLine(busy); got != tmplBusy {
+		t.Fatalf("no model: %q", got)
+	}
+}
+
+func TestVoiceGoodbyeEndsTheConversation(t *testing.T) {
+	s, h, m, _ := withMain(t)
+	s.SetProfile(ProfileUpdate{Name: ptr("Luiz")})
+	vita, _ := s.StartSession("fake", t.TempDir(), "vita", luiz)
+	other, _ := s.StartSession("fake", t.TempDir(), "other", luiz)
+	f := &fakeFarewell{line: "Okay, bye Luiz. Vita is still working on the tests."}
+	s.cfg.Farewell = f
+	h.set(vita.Terminal, "> ")
+	s.Tick()
+	s.Send(vita.ID, "run the tests")
+	s.Tick()
+
+	// Outside a conversation, "bye" is an ordinary message: typed,
+	// dictated, or said to a worker.
+	if tk, _ := s.Send(m.ID, "bye"); tk.Status != TaskQueued {
+		t.Fatalf("typed bye consumed: %+v", tk)
+	}
+	if tk, _ := s.SendSpoken(m.ID, "bye"); tk.Status != TaskQueued {
+		t.Fatalf("dictated bye consumed: %+v", tk)
+	}
+	if tk, _ := s.SendConversation(other.ID, "bye"); tk.Status != TaskQueued {
+		t.Fatalf("a worker's bye consumed: %+v", tk)
+	}
+	// A longer sentence with bye in it goes to the main session.
+	if tk, _ := s.SendConversation(m.ID, "say bye to the vita worker"); tk.Status != TaskQueued {
+		t.Fatalf("a request was consumed: %+v", tk)
+	}
+	if len(eventsOf(t, s, "voice.end")) != 0 || len(f.got) != 0 {
+		t.Fatal("something ended the conversation early")
+	}
+
+	tk, err := s.SendConversation(m.ID, "Okay, bye Luiz.")
+	if err != nil {
+		t.Fatal(err)
+	}
+	line := "Okay, bye Luiz. Vita is still working on the tests."
+	if tk.Status != TaskDone || !tk.Voice || tk.Text != "Okay, bye Luiz." || tk.Reply != line || tk.Session != m.ID {
+		t.Fatalf("goodbye task: %+v", tk)
+	}
+	if len(f.got) != 1 || len(f.got[0].Working) != 1 || f.got[0].Working[0].Name != "vita" || f.got[0].CallMe != "Luiz" {
+		t.Fatalf("the model got: %+v", f.got)
+	}
+	// speak, task.done, then voice.end, in that order.
+	var order []string
+	for _, e := range recordedEvents(t, s) {
+		if e.Task == tk.ID {
+			order = append(order, e.Type)
+		}
+	}
+	if strings.Join(order, " ") != "speak task.done voice.end" {
+		t.Fatalf("events: %v", order)
+	}
+	end := eventsOf(t, s, "voice.end")
+	if len(end) != 1 || end[0].Session != m.ID || end[0].Status != "goodbye" || !strings.Contains(end[0].Text, line) {
+		t.Fatalf("voice.end: %+v", end)
+	}
+	if !forMain(end[0]) {
+		t.Fatal("the main session can't see voice.end")
+	}
+	// Never pasted to the main session.
+	h.set(m.Terminal, "> ")
+	for range 3 {
+		s.Tick()
+	}
+	for _, p := range h.pasted {
+		if strings.Contains(p, "Okay, bye Luiz.") {
+			t.Fatalf("the goodbye was pasted to main: %q", p)
+		}
+	}
+	// The worker keeps running: goodbye ends the talk, not the work.
+	if x, _ := s.Session(vita.ID); !x.live() {
+		t.Fatal("goodbye stopped a worker")
+	}
+}
+
+func TestVoiceApprovalComesBeforeGoodbye(t *testing.T) {
+	s, _, m, _ := withMain(t)
+	s.cfg.Farewell = &fakeFarewell{err: errors.New("no model")}
+	w, _ := s.StartSession("fake", t.TempDir(), "vita", luiz)
+	s.RequestStop(w.ID, "", mainCaller)
+
+	tk, _ := s.SendConversation(m.ID, "allow")
+	if tk.Status != TaskDone || !strings.HasPrefix(tk.Reply, "Approved") {
+		t.Fatalf("approval in a conversation: %+v", tk)
+	}
+	if len(eventsOf(t, s, "voice.approved")) != 1 || len(eventsOf(t, s, "voice.end")) != 0 {
+		t.Fatal("an approval ended the conversation")
+	}
+	// With the close answered, nothing is left: a quiet goodbye.
+	tk, _ = s.SendConversation(m.ID, "ok bye")
+	if tk.Status != TaskDone || tk.Reply != "All quiet. Bye, talk soon." {
+		t.Fatalf("goodbye after approval: %+v", tk)
+	}
+}
+
+func TestVoiceGoodbyeAPI(t *testing.T) {
+	s, _, m, store := withMain(t)
+	s.SetProfile(ProfileUpdate{Name: ptr("Luiz")})
+	ownerTok, _, _ := store.Issue("iPhone", auth.Owner)
+	mainTok, _, _ := store.Issue("main", auth.Main)
+	api := s.Handler()
+	send := func(tok string, body map[string]any) Task {
+		var b bytes.Buffer
+		_ = json.NewEncoder(&b).Encode(body)
+		r := httptest.NewRequest("POST", "/sessions/"+m.ID+"/messages", &b)
+		r.Header.Set("Authorization", "Bearer "+tok)
+		rec := httptest.NewRecorder()
+		api.ServeHTTP(rec, r)
+		var out Task
+		_ = json.NewDecoder(rec.Body).Decode(&out)
+		return out
+	}
+	if tk := send(mainTok, map[string]any{"text": "bye", "voice": true, "conversation": true}); tk.Status != TaskQueued {
+		t.Fatalf("main's flags ended a conversation: %+v", tk)
+	}
+	if tk := send(ownerTok, map[string]any{"text": "bye", "conversation": true}); tk.Status != TaskQueued {
+		t.Fatalf("typed text ended a conversation: %+v", tk)
+	}
+	if tk := send(ownerTok, map[string]any{"text": "bye", "voice": true}); tk.Status != TaskQueued {
+		t.Fatalf("dictation ended a conversation: %+v", tk)
+	}
+	if tk := send(ownerTok, map[string]any{"text": "bye", "voice": true, "conversation": true}); tk.Status != TaskDone || tk.Reply != "All quiet. Bye Luiz, talk soon." {
+		t.Fatalf("his goodbye: %+v", tk)
+	}
+}

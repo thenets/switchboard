@@ -17,7 +17,7 @@ final class ServerLine: Line {
     }
 
     func send(_ text: String) async throws -> String {
-        try await api.sendTask(session: mainID, text: text, voice: true).id
+        try await api.sendTask(session: mainID, text: text, voice: true, conversation: true).id
     }
 
     func answerStart(_ session: String, allow: Bool) async throws {
@@ -81,26 +81,7 @@ final class ServerLine: Line {
     }
 
     private func map(_ e: ServerEvent) async -> [LineEvent] {
-        let text = e.text ?? ""
-        if e.session == mainID {
-            switch e.type {
-            case "speak":
-                if let task = e.task { return [.reply(task: task, text: text)] }
-            case "task.queued", "task.status":
-                if let task = e.task { return [.taskOpened(task: task)] }
-            case "task.done", "task.failed", "task.lost":
-                // A spoken reply comes as "speak" first; task.done then
-                // carries the same text. The controller tells them apart.
-                if let task = e.task {
-                    return [.taskClosed(task: task, status: e.status ?? "", note: text, spoken: false)]
-                }
-            case "session.status":
-                return [.mainBusy(e.status == "busy")]
-            default:
-                break
-            }
-            return []
-        }
+        if e.session == mainID { return Self.mainEvents(e) }
         guard let session = e.session else { return [] }
         if e.type == "session.prompt", e.status == "start" {
             // The event has no name or folder: read them.
@@ -110,6 +91,32 @@ final class ServerLine: Line {
         }
         if e.type == "session.status", e.status != "waiting" {
             return [.startResolved(session: session)]
+        }
+        return []
+    }
+
+    /// An event of the main session itself, as the call sees it.
+    static func mainEvents(_ e: ServerEvent) -> [LineEvent] {
+        let text = e.text ?? ""
+        switch e.type {
+        case "speak":
+            if let task = e.task { return [.reply(task: task, text: text)] }
+        case "task.queued", "task.status":
+            if let task = e.task { return [.taskOpened(task: task)] }
+        case "task.done", "task.failed", "task.lost":
+            // A spoken reply comes as "speak" first; task.done then
+            // carries the same text. The controller tells them apart.
+            if let task = e.task {
+                return [.taskClosed(task: task, status: e.status ?? "", note: text, spoken: false)]
+            }
+        case "session.status":
+            return [.mainBusy(e.status == "busy")]
+        case "voice.end":
+            // Luiz said goodbye: the server's closing line came just
+            // before (speak); the call ends once it has been heard.
+            return [.goodbye(task: e.task ?? "")]
+        default:
+            break
         }
         return []
     }

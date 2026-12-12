@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"flag"
 	"fmt"
 	"os"
 	"os/signal"
@@ -52,6 +53,48 @@ func cmdSettings(args []string) error {
 		}
 		fmt.Printf("voice-cleanup %s\n", cleanup)
 	}
+	return nil
+}
+
+// cmdProfile shows the owner's profile, or changes the fields given.
+func cmdProfile(args []string) error {
+	fs := flag.NewFlagSet("profile", flag.ExitOnError)
+	var in server.ProfileUpdate
+	set := func(to **string) func(string) error {
+		return func(v string) error { *to = &v; return nil }
+	}
+	fs.Func("name", "your name", set(&in.Name))
+	fs.Func("call-me", "what spoken lines call you (default: your name)", set(&in.CallMe))
+	fs.Func("pronunciation", "how your name sounds, as a hint (optional)", set(&in.Pronunciation))
+	fs.Func("language", "the language of spoken lines (default English)", set(&in.Language))
+	asJSON := fs.Bool("json", false, "print the profile as JSON")
+	if pos := parse(fs, args); len(pos) > 0 {
+		return errors.New("usage: switchboard profile [--name N] [--call-me N] [--pronunciation P] [--language L] [--json]")
+	}
+	c := api()
+	var p server.Profile
+	var err error
+	if in.Name == nil && in.CallMe == nil && in.Pronunciation == nil && in.Language == nil {
+		err = c.Do("GET", "/profile", nil, &p)
+	} else {
+		err = c.Do("POST", "/profile", in, &p)
+	}
+	if err != nil {
+		return err
+	}
+	if *asJSON {
+		return json.NewEncoder(os.Stdout).Encode(p)
+	}
+	show := func(v string) string {
+		if v == "" {
+			return "(not set)"
+		}
+		return v
+	}
+	fmt.Printf("name           %s\n", show(p.Name))
+	fmt.Printf("call me        %s\n", show(p.CallMe))
+	fmt.Printf("pronunciation  %s\n", show(p.Pronunciation))
+	fmt.Printf("language       %s\n", p.Language)
 	return nil
 }
 
