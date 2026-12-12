@@ -9,6 +9,7 @@ docs (docs/design/); these files say how to check them by hand.
 - [Composer and voice mode](composer.md)
 - [Tasks and Make](tasks.md)
 - [Sessions, New session sheet, native session view](sessions.md)
+- [Remote machines: the Machines page, adding, warnings, removing](machines.md)
 
-Not yet here: remote machines on a real macOS or Windows machine
-(docs/machines.md §10), once the iPhone screens for machines exist.
+Not yet here: Windows machines (docs/machines.md §9), which phase 2 of the
+server still has to support.

@@ -939,8 +939,8 @@ and warnings; add one; fix what needs him; edit or remove one.
 ### Where it lives: a row on the access page
 - The access page (§4) gets one more row in its first card, after "Coding agents":
   **Machines**, glyph `desktopcomputer`, detail "This server only" when there are
-  none, else the names and what needs a look ("lab, w2 · w2: connection lost",
-  "lab · 2 warnings"), chevron `chevron.right` (`iconSecondary`) and the dashed "+"
+  none, else the names (or "4 machines" past three) and what needs a look ("lab, w2 ·
+  w2: connection lost", "4 machines · 3 need a look"), chevron `chevron.right` (`iconSecondary`) and the dashed "+"
   (Add a machine), the Folders row's pattern. Decided: the access page already lists
   what Switchboard reaches; machines are exactly that.
 - A server without the machines feature (404, or "this server has no remote machines
@@ -1020,9 +1020,10 @@ and warnings; add one; fix what needs him; edit or remove one.
   new key is trusted or the machine is removed.
 
 ### The add flow: a sheet, the CLI's steps
-A floating sheet (`motion.sheet`, large detent) in the New channel sheet's chrome
-(§6b): Cancel / title / Next. Each step is pushed in the sheet's own
-`NavigationStack` (system push), so ‹ goes back. Steps and titles:
+A floating sheet (`motion.sheet`, large detent, fill `sheet`): Cancel / title / Next.
+Unlike §6b's hand-drawn pills, the header is the system navigation bar (glass on iOS 26),
+because every step is pushed in the sheet's own `NavigationStack` (system push) and ‹
+must go back; its buttons are tinted `textPrimary`, never the accent. Steps and titles:
 
 1. **New machine.** "From your server's SSH config" (only when
    `GET /machines/suggestions` lists any): one row per host, "lab — luiz@192.168.50.20",

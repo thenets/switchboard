@@ -803,6 +803,11 @@ struct AccessSheet: View {
     @State private var online: Bool?
     @State private var showFolders = false
     @State private var creating = false
+    // Machines (sessions.md §6d): nil until the server answers.
+    @State private var machines: [Machine]?
+    @State private var machinesFailure: String?
+    @State private var machinesOpen: MachinesOpen?
+    @Namespace private var machinesZoom
 
     private var samples: Bool {
         #if DEBUG
@@ -850,6 +855,16 @@ struct AccessSheet: View {
                     }
                     separator
                     row("Coding agents", detail: agentsDetail, systemImage: "chevron.left.forwardslash.chevron.right")
+                    separator
+                    Button { machinesOpen = MachinesOpen(adding: false) } label: {
+                        row("Machines", detail: MachineText.accessDetail(machines, failure: machinesFailure),
+                            systemImage: "desktopcomputer", chevron: "chevron.right",
+                            add: machinesFailure == nil ? { machinesOpen = MachinesOpen(adding: true) } : nil,
+                            addLabel: "Add a machine")
+                    }
+                    .buttonStyle(.plain)
+                    .matchedTransitionSource(id: "machines", in: machinesZoom)
+                    .accessibilityIdentifier("access-machines")
                     ForEach(granted, id: \.self) { k in
                         separator
                         row(k.title, detail: k.grantedDetail, systemImage: k.systemImage)
@@ -879,6 +894,10 @@ struct AccessSheet: View {
         .task { await load() }
         // Back from Settings: what was allowed there shows.
         .onChange(of: scenePhase) { _, p in if p == .active { reach = AccessReach.load() } }
+        .fullScreenCover(item: $machinesOpen, onDismiss: { Task { await loadMachines() } }) { o in
+            MachinesPage(api: api, startAdding: o.adding)
+                .navigationTransition(.zoom(sourceID: "machines", in: machinesZoom))
+        }
         .sheet(isPresented: $creating) {
             NewChannelSheet(api: api, taken: channels.map(\.name), sample: samples) { _ in
                 Task { await load() }
@@ -922,7 +941,7 @@ struct AccessSheet: View {
     /// A 72.7 pt row: a neutral glyph, the label in `body`, what it reaches
     /// in `subhead`, the dashed "+" (when something can be added) and the chevron.
     private func row(_ title: String, detail: String, systemImage: String, chevron: String? = nil,
-                     add: (() -> Void)? = nil) -> some View {
+                     add: (() -> Void)? = nil, addLabel: String = "Add a folder") -> some View {
         HStack(spacing: 0) {
             Image(systemName: systemImage)
                 .font(.system(size: Theme.glyphRow + 2))
@@ -946,7 +965,7 @@ struct AccessSheet: View {
                         .overlay(Circle().stroke(Theme.dashedRing, style: StrokeStyle(lineWidth: 1, dash: Theme.dashedRingDash)))
                 }
                 .buttonStyle(Pressable())
-                .accessibilityLabel("Add a folder")
+                .accessibilityLabel(addLabel)
             }
             if let chevron {
                 Image(systemName: chevron)
@@ -1035,8 +1054,22 @@ struct AccessSheet: View {
     private var granted: [AccessReach.Kind] { AccessReach.Kind.allCases.filter { reach.granted($0) } }
     private var suggested: [AccessReach.Kind] { AccessReach.Kind.allCases.filter { !reach.granted($0) } }
 
+    private func loadMachines() async {
+        if MachineSamples.enabled {
+            machines = MachineSamples.machines()
+            return
+        }
+        do {
+            machines = try await api.machineList()
+            machinesFailure = nil
+        } catch {
+            if MachineRules.isUnavailable(error) { machinesFailure = "This server has no remote machines set up" }
+        }
+    }
+
     private func load() async {
         reach = AccessReach.load()
+        await loadMachines()
         if samples {
             channels = SidebarView.sampleChannels
             agents = ["opencode"]
@@ -1062,6 +1095,12 @@ struct AccessSheet: View {
         await AccessReach.request(k)
         withAnimation(Motion.list.animation) { reach = AccessReach.load() }
     }
+}
+
+/// The Machines page, opened from its row (or its + to add one at once).
+private struct MachinesOpen: Identifiable {
+    let adding: Bool
+    var id: Bool { adding }
 }
 
 /// The iPhone permissions voice needs, as the access page shows them.

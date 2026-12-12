@@ -47,8 +47,9 @@ extension API {
         return list ?? []
     }
 
-    func createChannel(name: String, folder: String, topic: String, agent: String) async throws -> CreatedChannel {
-        try await call("POST", "/channels", body: ["name": name, "folder": folder, "topic": topic, "agent": agent])
+    /// `machine`: sent only when one was chosen (docs/machines.md §7).
+    func createChannel(name: String, folder: String, topic: String, agent: String, machine: String? = nil) async throws -> CreatedChannel {
+        try await call("POST", "/channels", body: NewChannelRules.body(name: name, folder: folder, topic: topic, agent: agent, machine: machine))
     }
 }
 
@@ -77,6 +78,13 @@ enum NewChannelRules {
         if name == "main" || name == "all" { return "“\(name)” is reserved." }
         if taken.contains(name) { return "There's already a #\(name)." }
         return nil
+    }
+
+    /// POST /channels' body: `machine` only when chosen.
+    static func body(name: String, folder: String, topic: String, agent: String, machine: String?) -> [String: String] {
+        var b = ["name": name, "folder": folder, "topic": topic, "agent": agent]
+        if let machine { b["machine"] = machine }
+        return b
     }
 
     static func isValid(_ name: String, taken: [String]) -> Bool {
@@ -148,12 +156,16 @@ struct NewChannelSheet: View {
     @State private var detent: PresentationDetent = .medium
     @State private var path: [NewChannelPage] = []
     @FocusState private var focus: Focus?
+    /// Machines (sessions.md §6d): the row shows only when the server lists any.
+    @State private var machines: [MachineInfo] = []
+    /// nil: this server.
+    @State private var machine: String?
 
     private enum Focus { case name, topic }
 
     private var nameProblem: String? { NewChannelRules.problem(name, taken: taken) }
     private var canCreate: Bool {
-        NewChannelRules.isValid(name, taken: taken) && folder != nil && !creating && !pendingNote
+        NewChannelRules.isValid(name, taken: taken) && folder != nil && !creating && !pendingNote && !agentNames.isEmpty
     }
 
     var body: some View {
@@ -165,6 +177,8 @@ struct NewChannelSheet: View {
                     placeCard.padding(.top, 20)
                     if let e = serverError, e.field != .name {
                         caption(e.message, error: true, id: "newChannelError")
+                    } else if agentNames.isEmpty, let machine {
+                        caption("No agents on \(machine): see Machines on the access page.", error: false, id: "newChannelNoAgents")
                     } else if agentsFailed {
                         caption("Couldn't load the agents: opencode is the default.", error: false, id: nil)
                     }
@@ -184,10 +198,18 @@ struct NewChannelSheet: View {
             .background(NewChannelStyle.sheet)
             .toolbar(.hidden, for: .navigationBar)
             .navigationDestination(for: NewChannelPage.self) { _ in
-                NewChannelFolderPicker(api: api, selected: folder) { f in
-                    folder = f
-                    if serverError?.field == .folder { serverError = nil }
-                    path.removeAll()
+                if machine != nil {
+                    NewSessionFolderPicker(api: api, machine: machine, selected: folder) { f in
+                        folder = f
+                        if serverError?.field == .folder { serverError = nil }
+                        path.removeAll()
+                    }
+                } else {
+                    NewChannelFolderPicker(api: api, selected: folder) { f in
+                        folder = f
+                        if serverError?.field == .folder { serverError = nil }
+                        path.removeAll()
+                    }
                 }
             }
         }
@@ -294,6 +316,10 @@ struct NewChannelSheet: View {
 
     private var placeCard: some View {
         card {
+            if !machines.isEmpty {
+                machineRow
+                divider
+            }
             NavigationLink(value: NewChannelPage.folder) {
                 HStack(spacing: 0) {
                     icon(folder?.git == true ? "arrow.triangle.branch" : "folder")
@@ -329,7 +355,7 @@ struct NewChannelSheet: View {
                     }
                 } label: {
                     HStack(spacing: 6) {
-                        Text(agent).font(.system(size: 17)).foregroundStyle(NewChannelStyle.secondary)
+                        Text(agentNames.isEmpty ? "None" : agent).font(.system(size: 17)).foregroundStyle(NewChannelStyle.secondary)
                         Image(systemName: "chevron.up.chevron.down")
                             .font(.system(size: 12, weight: .semibold))
                             .foregroundStyle(NewChannelStyle.chevron)
@@ -362,9 +388,52 @@ struct NewChannelSheet: View {
         }
     }
 
+    /// The machine's harnesses when it lists them, else the server's worker agents.
     private var agentNames: [String] {
+        if let m = machine, let known = machines.first(where: { $0.name == m })?.knownAgents {
+            return known
+        }
         let names = agents.filter(\.isWorker).map(\.name)
         return names.isEmpty ? [agent] : names
+    }
+
+    /// Machine, above Folder (§6c's row): "This server", then each machine;
+    /// one that isn't online shows its state and can't be picked.
+    private var machineRow: some View {
+        HStack(spacing: 0) {
+            icon("desktopcomputer")
+            Text("Machine")
+                .font(.system(size: 17))
+                .foregroundStyle(NewChannelStyle.label)
+            Spacer(minLength: 12)
+            Menu {
+                Picker("Machine", selection: Binding(get: { machine ?? "" }, set: { new in
+                    let m = new.isEmpty ? nil : new
+                    guard m != machine else { return }
+                    machine = m
+                    folder = nil  // its roots differ
+                    if serverError?.field != .name { serverError = nil }
+                    if !agentNames.contains(agent), let first = agentNames.first { agent = first }
+                })) {
+                    Text("This server").tag("")
+                    ForEach(machines) { m in
+                        Text(m.menuTitle).tag(m.name).selectionDisabled(!m.isOnline)
+                    }
+                }
+            } label: {
+                HStack(spacing: 6) {
+                    Text(machine ?? "This server").font(.system(size: 17)).foregroundStyle(NewChannelStyle.secondary).lineLimit(1)
+                    Image(systemName: "chevron.up.chevron.down")
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(NewChannelStyle.chevron)
+                }
+                .padding(.trailing, 22)
+                .frame(height: NewChannelStyle.rowHeight)
+                .contentShape(Rectangle())
+            }
+            .accessibilityIdentifier("newChannelMachine")
+        }
+        .frame(height: NewChannelStyle.rowHeight)
     }
 
     private func card<C: View>(@ViewBuilder _ content: () -> C) -> some View {
@@ -403,6 +472,7 @@ struct NewChannelSheet: View {
     // MARK: Work
 
     private func loadAgents() async {
+        async let m = MachineInfo.load(api)
         do {
             let list = try await api.agents().filter(\.isWorker)
             agents = list
@@ -410,6 +480,7 @@ struct NewChannelSheet: View {
         } catch {
             agentsFailed = true
         }
+        machines = await m
     }
 
     private func create() async {
@@ -425,7 +496,8 @@ struct NewChannelSheet: View {
         } else {
             do {
                 out = try await api.createChannel(name: name, folder: folder.path,
-                                                  topic: topic.trimmingCharacters(in: .whitespacesAndNewlines), agent: agent)
+                                                  topic: topic.trimmingCharacters(in: .whitespacesAndNewlines), agent: agent,
+                                                  machine: machine)
             } catch {
                 let msg = error.localizedDescription
                 withAnimation(.snappy) { serverError = (NewChannelRules.field(of: msg), msg) }
