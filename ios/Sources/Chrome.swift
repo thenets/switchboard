@@ -415,7 +415,7 @@ struct VoiceRow: View {
                     .frame(height: Theme.sizeComposer)
                     .frame(maxWidth: .infinity)
                     .contentShape(Capsule())
-                    .rowGlass(Capsule(), id: "pill", in: glass)
+                    .composerGlass(Capsule(), interactive: true, id: .field)
                 }
                 .buttonStyle(GlassPress())
                 .accessibilityLabel("Voice mode is active")
@@ -424,23 +424,21 @@ struct VoiceRow: View {
 
                 if !ending {
                     Button(action: onMute) {
-                        Image(systemName: muted ? "mic.slash" : "mic")
-                            .font(.system(size: Theme.glyphComposer))
-                            .contentTransition(.symbolEffect(.replace))
+                        MicGlyph(slashed: muted)
                             .foregroundStyle(Theme.iconPrimary)
                             .frame(width: Theme.sizeComposer, height: Theme.sizeComposer)
-                            .rowGlass(Circle(), id: "mic", in: glass)
+                            .composerGlass(Circle(), interactive: true, id: .mic)
                     }
                     .buttonStyle(GlassPress())
                     .accessibilityLabel(muted ? "Unmute" : "Mute")
                     .accessibilityIdentifier("voiceRowMute")
 
                     Button(action: end) {
-                        XGlyph()
-                            .stroke(Theme.warningSalmon, style: StrokeStyle(lineWidth: 1.3, lineCap: .round))
-                            .frame(width: 16, height: 16)
+                        Image(systemName: "xmark")
+                            .font(.system(size: ComposerStyle.closeFont, weight: .light))
+                            .foregroundStyle(Theme.warningSalmon)
                             .frame(width: Theme.sizeComposer, height: Theme.sizeComposer)
-                            .rowGlass(Circle(), id: "end", in: glass)
+                            .composerGlass(Circle(), interactive: true, id: .end)
                     }
                     .buttonStyle(GlassPress())
                     .accessibilityLabel("End voice conversation")
@@ -465,32 +463,10 @@ struct VoiceRow: View {
     @ViewBuilder private func container<C: View>(@ViewBuilder _ content: () -> C) -> some View {
         if #available(iOS 26, *) {
             GlassEffectContainer(spacing: Theme.space8) { content() }
+                .environment(\.composerGlass, glass)
         } else {
             content()
         }
-    }
-}
-
-private extension View {
-    /// The voice row's glass: one id per shape so the discs merge into the
-    /// pill inside the row's `GlassEffectContainer`.
-    @ViewBuilder
-    func rowGlass<S: InsettableShape>(_ shape: S, id: String, in ns: Namespace.ID) -> some View {
-        if #available(iOS 26, *) {
-            glassEffect(.regular.interactive(), in: shape).glassEffectID(id, in: ns)
-        } else {
-            background(GlassFallback(shape: shape, fill: Theme.glassField))
-        }
-    }
-}
-
-/// A thin ×.
-private struct XGlyph: Shape {
-    func path(in r: CGRect) -> Path {
-        var p = Path()
-        p.move(to: CGPoint(x: r.minX, y: r.minY)); p.addLine(to: CGPoint(x: r.maxX, y: r.maxY))
-        p.move(to: CGPoint(x: r.maxX, y: r.minY)); p.addLine(to: CGPoint(x: r.minX, y: r.maxY))
-        return p
     }
 }
 
@@ -586,7 +562,6 @@ struct TabBar: View {
             .accessibilityLabel("Sessions")
         }
         .padding(.horizontal, Theme.marginScreen)
-        .padding(.top, Theme.gapComposerTab)
     }
 
     private func item<Icon: View>(_ t: DuetTab, _ label: String, @ViewBuilder icon: (Bool) -> Icon) -> some View {

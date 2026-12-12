@@ -255,6 +255,53 @@ the screenshot (Tasks tab).
 
 ---
 
+### 3.7 Decisions made while building (Phase B, nav agent)
+
+Where the video does not settle it, Luiz asked for the better way. Each is
+decided, with the reason.
+
+- **Access page shows what Switchboard really reaches.** The recording's
+  connectors (Mail, Calendar, Payments …) have no backend here. The card
+  "What Switchboard has access to" lists, in this order: **Your server**
+  (the paired host, "Connected" or "Can't reach it right now"), **Folders**
+  (the non-archived channels' repos, counted; the chevron expands the list
+  with `motion.list`; the dashed "+" opens the New channel sheet, since a
+  channel is how a folder is added), **Coding agents** (the agents of the
+  live worker sessions), then each iPhone permission already granted
+  (**Microphone**, **Speech recognition**). "Suggested" lists the
+  permissions not granted yet, each with an outline **Allow** pill
+  (**Settings** once refused); the section is hidden when there are none.
+  "Search plugins" is dropped: there are no plugins. Every row uses the
+  measured row specs (§ sessions.md 4): `body` label, `subhead` detail,
+  `cardGrouped` card at `radiusGroup`, neutral SF Symbols only.
+- **The chat tab never minimises the tab bar.** Its composer is not a tab
+  accessory and sits above the bar; shrinking the bar would leave a gap.
+  Tasks and Make minimise on scroll down (`tabBarMinimizeBehavior`).
+- **System tab bar on iOS 26.** The Sessions circle is the search-role
+  tab. On the iOS 26/27 simulator the system draws it as a fourth item
+  inside the pill, with labels under the glyphs, not as the separate
+  circle of §3.2; the system's look is kept rather than a hand-made bar,
+  so minimise and the glass come from the system. Before iOS 26 the
+  hand-drawn bar (§3.2 geometry) is used.
+- **Tab paging.** The system TabView swaps tabs in place, so the incoming
+  page slides in from the side of the old tab (half the width) on
+  `motion.panel`; Reduce Motion turns it off.
+- **Tasks badge.** A system badge is a red capsule, so the `accentDot` is
+  drawn into the unselected Tasks glyph and hidden while Tasks is selected.
+- **Voice row placement.** Drawn by the shell above the tabs' top bar, on
+  pages pushed by the shell (session page, terminal), and on the full-screen
+  covers (session page, Sessions, access page). The pill returns to the
+  main chat; the mic toggles mute (`mic.slash` when muted); × merges the
+  discs into the pill (`motion.morph`) and then ends the conversation, the
+  row leaving with `motion.panel`. The main chat's composer then shows the
+  "Conversation ended" row (`VoiceMode.endedSeconds`).
+- **The session page** zooms out of its floating card when the card opens
+  it (`openPageZoomed`, source `ShellZoom.page(id)`); otherwise it slides
+  up and is pulled down by its top 120 pt to close.
+- **The sidebar's scale** uses `motion.panel` with the slide; the measured
+  "scale runs ahead" (§6.1) is not reproduced (it needs a second spring
+  that is not a token).
+
 ## 4. States and variants
 
 | Component | State | Look |

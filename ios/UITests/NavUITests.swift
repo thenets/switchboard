@@ -1,0 +1,76 @@
+import XCTest
+
+/// The shell (docs/design/navigation.md): the voice row on every screen
+/// but the main chat, the sidebar's app card, the access page.
+/// SB_VOICE_ROW=1 shows the row without a conversation. The simulator
+/// must be paired.
+@MainActor
+final class NavUITests: XCTestCase {
+    func testVoiceRowEverywhereButTheMainChat() throws {
+        let app = XCUIApplication()
+        app.launchEnvironment = ["SB_VOICE_ROW": "1", "SB_TAB": "tasks", "SB_SAMPLE_TASKS": "1"]
+        app.launch()
+
+        // Tasks: the row above the top bar.
+        let row = app.buttons["voiceRow"]
+        XCTAssertTrue(row.waitForExistence(timeout: 15), "voice row on Tasks")
+        XCTAssertTrue(app.buttons["voiceRowMute"].exists)
+        XCTAssertTrue(app.buttons["voiceRowEnd"].exists)
+        // The top bar sits under it.
+        let menu = app.buttons["Channels"].firstMatch
+        XCTAssertGreaterThan(menu.frame.minY, row.frame.maxY, "top bar below the row")
+
+        // Make: still there.
+        app.buttons["Make"].firstMatch.tap()
+        XCTAssertTrue(row.waitForExistence(timeout: 3), "voice row on Make")
+
+        // The pill goes back to the main chat, where the row isn't drawn.
+        row.tap()
+        XCTAssertTrue(app.buttons["Switchboard"].firstMatch.waitForExistence(timeout: 5), "the logo: main chat")
+        XCTAssertTrue(wait(3) { !row.exists }, "no row in the main chat")
+
+        // A channel shows it again; × ends it.
+        app.buttons["Tasks"].firstMatch.tap()
+        XCTAssertTrue(row.waitForExistence(timeout: 3))
+        app.buttons["voiceRowEnd"].tap()
+        XCTAssertTrue(wait(3) { !row.exists }, "× ends it")
+    }
+
+    func testSidebarAndAccess() throws {
+        let app = XCUIApplication()
+        app.launchEnvironment = ["SB_SAMPLE_CHANNELS": "1"]
+        app.launch()
+        let menu = app.buttons["Channels"].firstMatch
+        XCTAssertTrue(menu.waitForExistence(timeout: 15))
+        menu.tap()
+        let dednets = app.buttons["sidebar-channel-dednets"]
+        XCTAssertTrue(dednets.waitForExistence(timeout: 5))
+        // The app card is pushed to x ≈ 334.
+        let dim = app.descendants(matching: .any)["sidebarDim"].firstMatch
+        XCTAssertTrue(dim.exists)
+        XCTAssertEqual(dim.frame.minX, 334, accuracy: 12, "app card at x 334")
+        dednets.tap()
+        XCTAssertTrue(app.otherElements["channelHeader"].firstMatch.waitForExistence(timeout: 5)
+                      || app.staticTexts["dednets"].firstMatch.exists, "channel pill")
+
+        // Back to Everything, then the access page from the apps glyph.
+        menu.tap()
+        app.buttons["sidebar-everything"].tap()
+        app.buttons["What Switchboard has access to"].firstMatch.tap()
+        XCTAssertTrue(app.staticTexts["What Switchboard has access to"].waitForExistence(timeout: 5))
+        let server = app.descendants(matching: .any).matching(NSPredicate(format: "label BEGINSWITH 'Your server'")).firstMatch
+        XCTAssertTrue(server.exists, "the paired server row")
+        XCTAssertTrue(app.descendants(matching: .any)["access-folders"].exists, "the folders row")
+        app.buttons["Back"].tap()
+        XCTAssertTrue(wait(3) { !server.exists })
+    }
+
+    private func wait(_ seconds: Double, _ ok: () -> Bool) -> Bool {
+        let end = Date().addingTimeInterval(seconds)
+        while Date() < end {
+            if ok() { return true }
+            RunLoop.current.run(until: Date().addingTimeInterval(0.1))
+        }
+        return ok()
+    }
+}

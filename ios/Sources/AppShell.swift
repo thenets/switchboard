@@ -309,7 +309,7 @@ struct AppShell: View {
                 }
             }
             Tab(value: ShellTab.make) {
-                tabPage(.make) { MakeTab() }
+                tabPage(.make) { MakeTab(api: api) }
             } label: {
                 Label("Make", systemImage: "square.and.pencil")
                     .environment(\.symbolVariants, .none)
@@ -339,7 +339,7 @@ struct AppShell: View {
                 switch tab {
                 case .chat: tabPage(.chat) { chatScreen }
                 case .tasks: tabPage(.tasks) { TasksTab(api: api) }
-                case .make: tabPage(.make) { MakeTab() }
+                case .make: tabPage(.make) { MakeTab(api: api) }
                 }
             }
             .frame(maxHeight: .infinity)
