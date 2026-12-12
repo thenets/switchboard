@@ -25,6 +25,8 @@ struct AppShell: View {
     @State private var showSidebar: Bool
     /// The finger on the open sidebar's app card (≤ 0: toward closing).
     @State private var sidebarDrag: CGFloat = 0
+    /// The finger pulling the closed sidebar open from the left edge (≥ 0).
+    @State private var edgeDrag: CGFloat = 0
     @State private var showSessions = false
     /// The access page, and the top-bar button it zooms out of.
     @State private var access: AccessZoom?
@@ -155,8 +157,35 @@ struct AppShell: View {
 
     /// How open the sidebar is, 0…1, following the finger while dragged.
     private var sidebarProgress: CGFloat {
-        guard showSidebar else { return 0 }
+        guard showSidebar else { return max(0, min(1, edgeDrag / Self.cardLeft)) }
         return max(0, min(1, 1 + sidebarDrag / Self.cardLeft))
+    }
+
+    /// How far in from the screen's left edge a drag must start to open the
+    /// sidebar (navigation.md §6.1).
+    static let edgeWidth: CGFloat = 24
+
+    /// Swiping from the left edge toward the centre opens the sidebar,
+    /// following the finger, on the main screen: not over a pushed page,
+    /// where the same swipe goes back.
+    private var edgeOpen: some Gesture {
+        DragGesture(minimumDistance: 10, coordinateSpace: .global)
+            .onChanged { v in
+                guard !showSidebar, path.isEmpty, v.startLocation.x <= Self.edgeWidth else { return }
+                edgeDrag = max(0, v.translation.width)
+            }
+            .onEnded { v in
+                guard !showSidebar, edgeDrag > 0 else { edgeDrag = 0; return }
+                if v.translation.width > 80 || v.predictedEndTranslation.width > 160 {
+                    withAnimation(Motion.panel.animation) {
+                        showSidebar = true
+                        sidebarDrag = 0
+                        edgeDrag = 0
+                    }
+                } else {
+                    withAnimation(Motion.panel.animation) { edgeDrag = 0 }
+                }
+            }
     }
 
     /// The open app card's left edge, its scale, and the panel's parallax.
@@ -210,12 +239,13 @@ struct AppShell: View {
                 }
                 .scaleEffect(scale, anchor: anchor)
                 .offset(x: shift)
+                .simultaneousGesture(edgeOpen)
         }
     }
 
     private func openSidebar() {
         sidebarDrag = 0
-        withAnimation(Motion.panel.animation) { showSidebar = true }
+        withAnimation(Motion.panel.animation) { showSidebar = true; edgeDrag = 0 }
     }
 
     private func closeSidebar() {

@@ -5,6 +5,30 @@ import XCTest
 /// SB_SHOT_DIR (TEST_RUNNER_SB_SHOT_DIR) saves screenshots there.
 @MainActor
 final class SidebarUITests: XCTestCase {
+    /// Swiping from the left edge toward the centre opens the sidebar; a
+    /// short swipe springs back closed.
+    func testEdgeSwipeOpensSidebar() throws {
+        let app = XCUIApplication()
+        app.launchEnvironment = ["SB_SAMPLE_CHANNELS": "1"]
+        app.launch()
+        XCTAssertTrue(app.buttons["Channels"].firstMatch.waitForExistence(timeout: 15))
+        let dednets = app.buttons["sidebar-channel-dednets"]
+        XCTAssertFalse(dednets.isHittable, "starts closed")
+
+        let edge = app.coordinate(withNormalizedOffset: CGVector(dx: 0, dy: 0.5)).withOffset(CGVector(dx: 4, dy: 0))
+        // A short, slow swipe (a flick would open it): stays closed.
+        edge.press(forDuration: 0.05, thenDragTo: edge.withOffset(CGVector(dx: 40, dy: 0)),
+                   withVelocity: XCUIGestureVelocity(60), thenHoldForDuration: 0.4)
+        sleep(1)
+        XCTAssertFalse(dednets.isHittable, "a short swipe springs back")
+
+        edge.press(forDuration: 0.05, thenDragTo: edge.withOffset(CGVector(dx: 240, dy: 0)))
+        XCTAssertTrue(dednets.waitForExistence(timeout: 5))
+        sleep(1)
+        XCTAssertTrue(dednets.isHittable, "the edge swipe opened the sidebar")
+        shot("0-edge-swipe")
+    }
+
     func testSidebarMenuAndSheets() throws {
         let app = XCUIApplication()
         app.launchEnvironment = ["SB_SAMPLE_CHANNELS": "1"]
