@@ -106,6 +106,8 @@ final class CallController {
     private var askedStarts: Set<String> = []
     private var lastActivity: Date
     private var listenNow = false
+    /// He talked over a reply: the next turn is his, at once and whole.
+    private var bargedIn = false
     private var waker: CheckedContinuation<Void, Never>?
     private var run: Task<Void, Never>?
     private var feed: Task<Void, Never>?
@@ -157,6 +159,16 @@ final class CallController {
         }
     }
 
+    /// He started talking over the reply (BargeIn.swift): cut it and
+    /// everything queued, and listen at once, with no "your turn" tone.
+    func bargeIn() {
+        guard phase == .speaking else { return }
+        toSay.removeAll()
+        bargedIn = true
+        phase = .listening
+        mouth.stop() // the loop is in its say(): it returns now
+    }
+
     // MARK: events
 
     func handle(_ e: LineEvent) {
@@ -188,8 +200,9 @@ final class CallController {
             closing = true
             openTasks.remove(task)
         }
-        // Something to say while the microphone waits for words: take the turn.
-        if phase == .listening, partial.isEmpty, !toSay.isEmpty || pendingStart != nil || closing {
+        // Something to say while the microphone waits for words: take the
+        // turn (not from a barge-in: his first words may not be in yet).
+        if phase == .listening, partial.isEmpty, !bargedIn, !toSay.isEmpty || pendingStart != nil || closing {
             ear.stop()
         }
         wake()
@@ -203,6 +216,10 @@ final class CallController {
 
     private func loop() async {
         while phase != .ended {
+            if bargedIn {
+                await listenOnce()
+                continue
+            }
             if !toSay.isEmpty {
                 let text = toSay.removeFirst()
                 phase = .speaking
@@ -245,6 +262,7 @@ final class CallController {
         partial = ""
         let heard = await ear.listen { [weak self] words in self?.partial = words }
         partial = ""
+        bargedIn = false
         guard phase != .ended else { return }
         switch heard {
         case let .said(text):

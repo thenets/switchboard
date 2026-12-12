@@ -26,6 +26,12 @@ final class AudioLevel: @unchecked Sendable {
         lock.lock(); target = 0; value = 0; last = nil; lock.unlock()
     }
 
+    /// The latest buffer's level, unsmoothed (barge-in's detector).
+    var latest: Double {
+        lock.lock(); defer { lock.unlock() }
+        return target
+    }
+
     /// The level now, eased toward the latest buffer's.
     func smoothed(at now: Date = Date()) -> Double {
         lock.lock(); defer { lock.unlock() }
@@ -60,19 +66,78 @@ final class AudioLevel: @unchecked Sendable {
 /// nowhere (between turns and while the phone talks). Touched from the
 /// audio thread, so it is a lock, not an actor. Every buffer is also
 /// measured, so the orb follows the voice.
+///
+/// With barge-in, while no request is open it also keeps the last
+/// `prerollSeconds` of audio: when he talks over a reply, the request that
+/// opens next gets those first, so the words said before the detector
+/// fired are recognised too.
 final class Gate: @unchecked Sendable {
     private let lock = NSLock()
     private var request: SFSpeechAudioBufferRecognitionRequest?
     let level = AudioLevel()
+    static let prerollSeconds = 0.7
+    private var keepsPreroll = false
+    private var preroll: [AVAudioPCMBuffer] = []
+    private var prerollNext = false
 
     func open(_ r: SFSpeechAudioBufferRecognitionRequest?) {
-        lock.lock(); request = r; lock.unlock()
+        lock.lock(); defer { lock.unlock() }
+        request = r
+        guard let r else { return }
+        // Under the lock: no newer buffer can get in ahead of these.
+        if prerollNext { preroll.forEach(r.append) }
+        prerollNext = false
+        preroll = []
+    }
+
+    /// Keep the pre-roll (barge-in is possible on this call).
+    func keepPreroll(_ on: Bool) {
+        lock.lock(); keepsPreroll = on; preroll = []; prerollNext = false; lock.unlock()
+    }
+
+    /// The next request starts with the pre-roll (he barged in).
+    func usePrerollNext() {
+        lock.lock(); prerollNext = keepsPreroll; lock.unlock()
     }
 
     func append(_ buffer: AVAudioPCMBuffer) {
         level.measure(buffer)
-        lock.lock(); let r = request; lock.unlock()
+        lock.lock()
+        let r = request
+        if r == nil, keepsPreroll, let copy = Self.copy(buffer) {
+            preroll.append(copy)
+            var kept = preroll.reduce(0.0) { $0 + Self.seconds($1) }
+            while preroll.count > 1, kept - Self.seconds(preroll[0]) >= Self.prerollSeconds {
+                kept -= Self.seconds(preroll.removeFirst())
+            }
+        }
+        lock.unlock()
         r?.append(buffer)
+    }
+
+    /// How much audio the pre-roll holds (tests).
+    var prerollHeld: TimeInterval {
+        lock.lock(); defer { lock.unlock() }
+        return preroll.reduce(0.0) { $0 + Self.seconds($1) }
+    }
+
+    private static func seconds(_ b: AVAudioPCMBuffer) -> Double {
+        Double(b.frameLength) / b.format.sampleRate
+    }
+
+    /// The tap reuses its buffers: the pre-roll keeps copies.
+    static func copy(_ b: AVAudioPCMBuffer) -> AVAudioPCMBuffer? {
+        guard b.frameLength > 0, let out = AVAudioPCMBuffer(pcmFormat: b.format, frameCapacity: b.frameLength) else { return nil }
+        out.frameLength = b.frameLength
+        let from = UnsafeMutableAudioBufferListPointer(UnsafeMutablePointer(mutating: b.audioBufferList))
+        let to = UnsafeMutableAudioBufferListPointer(out.mutableAudioBufferList)
+        for (src, var dst) in zip(from, to) {
+            guard let s = src.mData, let d = dst.mData else { return nil }
+            let n = min(src.mDataByteSize, dst.mDataByteSize)
+            memcpy(d, s, Int(n))
+            dst.mDataByteSize = n
+        }
+        return out
     }
 }
 
@@ -102,11 +167,20 @@ final class CallAudio {
 
     /// False: neither the microphone nor recorded files (SB_CALL_SAY).
     let usesMicrophone: Bool
+    /// Ask for echo cancellation (barge-in is on).
+    private let echoCancel: Bool
+    /// The engine's voice processing is on: what it plays is cancelled from
+    /// the microphone, so he can talk over a reply (BargeIn.swift).
+    private(set) var echoCancelled = false
 
-    init(files: [URL] = [], microphone: Bool = true) {
+    init(files: [URL] = [], microphone: Bool = true, echoCancel: Bool = false) {
         self.files = files
         usesMicrophone = microphone && files.isEmpty
+        self.echoCancel = echoCancel
     }
+
+    /// A reply is playing through the engine (so it is echo-cancelled).
+    var playingThroughEngine: Bool { speechDone != nil && speechHeard }
 
     func start() throws {
         let session = AVAudioSession.sharedInstance()
@@ -115,6 +189,19 @@ final class CallAudio {
         try session.setCategory(.playAndRecord, mode: .default,
                                 options: [.defaultToSpeaker, .allowBluetoothA2DP])
         try session.setActive(true)
+        echoCancelled = false
+        if usesMicrophone && echoCancel {
+            // Before the engine starts and before the input format is read.
+            do {
+                try engine.inputNode.setVoiceProcessingEnabled(true)
+                engine.inputNode.voiceProcessingOtherAudioDuckingConfiguration =
+                    .init(enableAdvancedDucking: false, duckingLevel: .min)
+                echoCancelled = true
+            } catch {
+                print("switchboard: no echo cancellation, so no barge-in: \(error.localizedDescription)")
+            }
+        }
+        gate.keepPreroll(echoCancelled)
         engine.attach(player)
         engine.connect(player, to: engine.mainMixerNode, format: toneFormat)
         engine.attach(speechPlayer)
@@ -142,6 +229,8 @@ final class CallAudio {
         stopSpeech()
         player.stop()
         engine.stop()
+        if echoCancelled { try? engine.inputNode.setVoiceProcessingEnabled(false) }
+        gate.keepPreroll(false)
         running = false
         gate.level.reset()
         outLevel.reset()
@@ -487,6 +576,8 @@ final class SpeechMouth: Mouth {
     private let synth = AVSpeechSynthesizer()
     private let delegate = SynthDelegate()
     private var waiting: [ObjectIdentifier: CheckedContinuation<Void, Never>] = [:]
+    /// Cut by stop(): he is talking, so no echo wait.
+    private var cut = false
 
     init(audio: CallAudio) {
         self.audio = audio
@@ -505,6 +596,7 @@ final class SpeechMouth: Mouth {
     }
 
     func say(_ text: String) async {
+        cut = false
         // Through the call's engine, so the orb can follow the voice; if the
         // synthesizer renders nothing, it speaks it itself as before.
         if await !audio.speak(utterance(text), with: synth) {
@@ -516,8 +608,9 @@ final class SpeechMouth: Mouth {
                 synth.speak(u)
             }
         }
-        // The room's echo of the last word, before the microphone opens.
-        try? await Task.sleep(for: .milliseconds(250))
+        // The room's echo of the last word, before the microphone opens
+        // (not when cut: he is already talking).
+        if !cut { try? await Task.sleep(for: .milliseconds(250)) }
     }
 
     private func utterance(_ text: String) -> AVSpeechUtterance {
@@ -528,6 +621,7 @@ final class SpeechMouth: Mouth {
     }
 
     func stop() {
+        cut = true
         audio.stopSpeech()
         synth.stopSpeaking(at: .immediate)
         // Cut before it started, there may be no callback: resume all.
