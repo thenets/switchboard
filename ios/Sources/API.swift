@@ -26,6 +26,14 @@ struct AgentSession: Decodable, Identifiable, Hashable, Sendable {
     /// 3339), with its one-line reason (StopRequests.swift).
     var stop_asked: String? = nil
     var stop_why: String? = nil
+    /// "structured": the server folds the agent's own event stream into
+    /// items (`/sessions/{id}/items`, `/stream`); "terminal" or nil: only
+    /// the terminal (docs/native-sessions.md).
+    var mode: String? = nil
+    /// Why a session asked for structured mode runs in the terminal.
+    var mode_note: String? = nil
+
+    var isStructured: Bool { mode == "structured" }
 
     /// What to call it on screen: the written title, else its name.
     var label: String {
@@ -198,6 +206,12 @@ final class Connection: Sendable {
 
     /// Server-sent events: each `data: {json}` line, decoded.
     func stream(_ path: String, token: String?) -> AsyncThrowingStream<ServerEvent, Error> {
+        stream(path, token: token, as: ServerEvent.self)
+    }
+
+    /// Server-sent events of any shape: each `data: {json}` line decoded as
+    /// `T` (lines that don't decode are skipped).
+    func stream<T: Decodable & Sendable>(_ path: String, token: String?, as: T.Type) -> AsyncThrowingStream<T, Error> {
         AsyncThrowingStream { cont in
             let task = Task {
                 do {
@@ -212,7 +226,7 @@ final class Connection: Sendable {
                         throw APIError(message: "Server answered \(http.statusCode)", unauthorized: http.statusCode == 401)
                     }
                     for try await line in bytes.lines where line.hasPrefix("data: ") {
-                        if let e = try? JSONDecoder().decode(ServerEvent.self, from: Data(line.dropFirst(6).utf8)) {
+                        if let e = try? JSONDecoder().decode(T.self, from: Data(line.dropFirst(6).utf8)) {
                             cont.yield(e)
                         }
                     }

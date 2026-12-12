@@ -811,7 +811,7 @@ func (f *fold) permissionAsked(d map[string]any) {
 	call := f.t.Get("c-" + str(obj(d, "source"), "id"))
 	title := permissionTitle(action, resources, call)
 	item := Item{"id": "p-" + req, "type": "permission", "status": "waiting", "started": f.at,
-		"request": req, "tool": action, "title": capStr(title, 300), "_session": sid}
+		"request": req, "action": action, "title": capStr(title, 300), "_session": sid}
 	preview := ""
 	if call != nil {
 		f.update(call.ID(), map[string]any{"status": "waiting"})

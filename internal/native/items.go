@@ -354,8 +354,10 @@ func stripPrivate(it Item) {
 	}
 }
 
-// publicOp is op as streamed: without the adapter's private fields.
+// publicOp is op as streamed: without the adapter's private fields or
+// the journal's raw offset.
 func publicOp(op Op) Op {
+	op.Raw = 0
 	if op.Item != nil {
 		op.Item = op.Item.clone()
 		stripPrivate(op.Item)

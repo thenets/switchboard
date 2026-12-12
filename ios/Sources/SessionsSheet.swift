@@ -342,6 +342,8 @@ struct SessionPage: View {
     @State private var native: NativeTranscript?
     /// nil until the first load says whether the session streams natively.
     @State private var structured: Bool?
+    /// The `/stream` subscription is up: it alone moves the transcript.
+    @State private var streaming = false
     @State private var panel: PanelMode = .closed
     @State private var toolItem: NativeItem?
     @State private var commandList: CommandList?
@@ -381,6 +383,7 @@ struct SessionPage: View {
         .toolbar(.hidden, for: .navigationBar)
         .preferredColorScheme(.dark)
         .task { await poll(every: 2) { await load() } }
+        .task(id: structured) { await follow() }
         .onAppear { voice.onPause = { if voice.transcript.isEmpty { cancelDictation() } } }
         .onDisappear { Task { _ = await voice.stopListening() } }
         .onChange(of: voice.transcript) { _, said in
@@ -786,15 +789,52 @@ struct SessionPage: View {
         } catch {
             if !sampleSessions { self.error = error.localizedDescription }
         }
-        if !NativeSample.enabled, structured != false {
-            if let t = await api.nativeTranscript(session: sessionID) {
-                if t != native { native = t }
-                structured = true
+        if !NativeSample.enabled, let session {
+            // The session list says whether it streams (docs/native-sessions.md).
+            if session.isStructured {
+                if !streaming, let t = await api.nativeTranscript(session: sessionID, known: true), t != native {
+                    native = t
+                }
+                if structured != true { structured = true }
             } else if structured == nil {
                 structured = false
             }
+        } else if !NativeSample.enabled, structured == nil, !sampleSessions {
+            structured = false
         }
         loaded = true
+    }
+
+    /// Follows `GET /sessions/{id}/stream` from the transcript's seq: each op
+    /// folds in as it comes. A `reset` (the server can't replay from there)
+    /// refetches the items; a dropped stream reconnects after 2 s, the
+    /// 2 s poll covering the gap (session-native.md §10).
+    private func follow() async {
+        guard structured == true, !NativeSample.enabled, !sessionID.hasPrefix("sample-") else { return }
+        var refetch = native == nil
+        while !Task.isCancelled {
+            if refetch, let t = await api.nativeTranscript(session: sessionID, known: true) {
+                native = t
+                refetch = false
+            }
+            if let from = native?.seq, !refetch {
+                do {
+                    for try await op in api.nativeStream(session: sessionID, after: from) {
+                        streaming = true
+                        if op.op == "reset" { refetch = true; break }
+                        if op.op == "add" {
+                            withAnimation(Motion.list.animation) { native?.apply(op) }
+                        } else {
+                            native?.apply(op)
+                        }
+                    }
+                } catch {}
+                streaming = false
+                if refetch { continue }
+            }
+            try? await Task.sleep(for: .seconds(2))
+        }
+        streaming = false
     }
 
     private func send() async {
@@ -849,6 +889,8 @@ struct SessionPage: View {
             case "details": panel = .details("a1")
             case "background": panel = .background
             case "tool": toolItem = items.first { $0.id == "t2" }
+            case "edit": toolItem = items.first { $0.toolKind == "edit" }
+            case "approval": toolItem = items.first { $0.type == "permission" }
             case "failed": toolItem = items.first { $0.id == "t5" }
             case "commands": commandList = CommandList(members: items.filter { $0.id == "t3" || $0.id == "t4" })
             case "host": showHost = true

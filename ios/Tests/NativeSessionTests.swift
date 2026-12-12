@@ -19,6 +19,7 @@ final class NativeSessionTests: XCTestCase {
             case .helpers(_, let b): "helpers\(b.count)"
             case .helperMessage: "helperMessage"
             case .background: "background"
+            case .permission: "permission"
             case .notice: "notice"
             case .error: "error"
             case .turn: "turn"

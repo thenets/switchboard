@@ -206,7 +206,9 @@ enum FloatLayout {
 
 /// One block of a card's preview (chat.md §7.5 item 7).
 struct PreviewItem: Equatable, Sendable {
-    enum Kind: Equatable, Sendable { case user, reply, summary }
+    /// `tool`: one line per tool call ("Ran wc -l notes.txt"); `status`: the
+    /// live activity line ("Running …"), shimmering (session-native.md §10).
+    enum Kind: Equatable, Sendable { case user, reply, summary, tool, status }
     let kind: Kind
     let text: String
 }
@@ -233,10 +235,55 @@ enum CardPreview: Equatable, Sendable {
         return out
     }
 
-    /// Reads a session's preview: its tasks, else its terminal.
+    /// A structured session's preview (session-native.md §10): Luiz's last
+    /// message, what followed it (prose, one line per tool call or helper,
+    /// approvals), then the live activity line while it works. Pure, for tests.
+    static func items(native t: NativeTranscript, limit: Int = 10) -> [PreviewItem] {
+        let rows = t.rows
+        let start = rows.lastIndex { if case .inbound = $0 { true } else { false } } ?? 0
+        var out: [PreviewItem] = []
+        for row in rows[start...] {
+            switch row {
+            case .inbound(let i): out.append(PreviewItem(kind: .user, text: i.text ?? ""))
+            case .text(let i): out.append(PreviewItem(kind: .reply, text: i.text ?? ""))
+            case .tool(let i):
+                let line = "\(i.rowVerb) \(i.rowObject)"
+                out.append(PreviewItem(kind: .tool, text: i.isFailed ? "Failed · " + line : line))
+            case .group(_, _, let summary): out.append(PreviewItem(kind: .tool, text: summary.text))
+            case .helpers(_, let batch):
+                for h in batch { out.append(PreviewItem(kind: .tool, text: "Helper: \(h.helperTitle)")) }
+            case .background(let i):
+                out.append(PreviewItem(kind: .tool, text: "\(i.isRunning ? "Running" : "Ran") in background \(i.title ?? i.commandText ?? "")"))
+            case .permission(let i): out.append(PreviewItem(kind: .tool, text: i.permissionText))
+            case .error(let i): out.append(PreviewItem(kind: .tool, text: i.text ?? "Error"))
+            case .thinking, .helperMessage, .notice, .turn: break
+            }
+        }
+        out = Array(out.suffix(limit))
+        let st = t.state
+        if st.busy == true || st.status == "waiting" {
+            let a = st.activity?.isEmpty == false ? st.activity! : "Working…"
+            out.append(PreviewItem(kind: .status, text: a))
+        }
+        return out
+    }
+
+    /// Reads a session's preview: the rendered session when it streams
+    /// natively, else its tasks, else its terminal.
     @MainActor
     static func load(api: API, worker: AgentSession, rows: Int = 40) async -> CardPreview {
+        // SB_SAMPLE_FLOAT=1 with SB_SAMPLE_NATIVE=recorded: the working card
+        // previews the recorded opencode session.
+        if ChatDemo.floating && NativeSample.recorded && worker.id == "demo-f2" {
+            return .prose(items(native: NativeSample.transcript()))
+        }
         if ChatDemo.floating && worker.id.hasPrefix("demo-") { return ChatDemo.floatPreview(worker.id) }
+        if worker.isStructured {
+            // Never the terminal: its TUI is no preview of the work (§10).
+            guard let t = try? await api.nativeTail(session: worker.id, tail: 24) else { return .empty }
+            let list = items(native: t)
+            return list.isEmpty ? .empty : .prose(list)
+        }
         if let tasks = try? await api.chatTasks(session: worker.id) {
             let items = items(tasks: tasks, worker: worker)
             if items.contains(where: { $0.kind != .user }) { return .prose(items) }
@@ -970,6 +1017,16 @@ struct PreviewProse: View {
                                                                                    style: .continuous))
                     }
                     .fixedSize(horizontal: false, vertical: true)
+                case .tool:
+                    Text(item.text)
+                        .lineLimit(1).truncationMode(.tail)
+                        .foregroundStyle(Theme.textSecondary)
+                case .status:
+                    Text(item.text)
+                        .lineLimit(1).truncationMode(.tail)
+                        .foregroundStyle(Theme.textSecondary)
+                        .modifier(Shimmer())
+                        .accessibilityIdentifier("floatActivity")
                 case .reply, .summary:
                     VStack(alignment: .leading, spacing: gap) {
                         ForEach(Array(ReplyCard.blocks(item.text).enumerated()), id: \.offset) { _, b in

@@ -145,7 +145,7 @@ struct NativeTranscriptView: View {
     private func gap(_ a: NativeRow, _ b: NativeRow) -> CGFloat {
         func compact(_ r: NativeRow) -> Bool {
             switch r {
-            case .tool, .group, .helperMessage, .background, .thinking: true
+            case .tool, .group, .helperMessage, .background, .thinking, .permission: true
             default: false
             }
         }
@@ -178,6 +178,8 @@ struct NativeTranscriptView: View {
             HelperMessageRow(item: item, helper: helper)
         case .background(let item):
             BackgroundRow(item: item)
+        case .permission(let item):
+            PermissionRow(item: item) { onTool(item) }
         case .notice(let item):
             Text(item.text ?? "")
                 .typeStyle(Typography.footnote)
@@ -213,7 +215,9 @@ struct InboundCard: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12.7) {
-            if item.origin != nil && item.origin != "luiz" {
+            // Sent by another agent or a channel; not Luiz's own words,
+            // nor what was typed in the session's terminal.
+            if let o = item.origin, !["luiz", "terminal"].contains(o) {
                 attribution
             }
             card(item.text ?? "")
@@ -283,6 +287,7 @@ struct ToolIcon: View {
             case "edit", "write": Image(systemName: "pencil").font(.system(size: 15))
             case "search": Image(systemName: "magnifyingglass").font(.system(size: 15))
             case "background": Image(systemName: "clock.arrow.circlepath").font(.system(size: 15))
+            case "permission": Image(systemName: "hand.raised").font(.system(size: 15))
             default: Image(systemName: "wrench").font(.system(size: 15))
             }
         }
@@ -326,7 +331,14 @@ struct ToolRow: View {
         verb.foregroundColor = Theme.textSecondary
         var obj = AttributedString(item.rowObject)
         obj.foregroundColor = Theme.textPrimary
-        return Text(verb + obj).font(Typography.toolLabel.font)
+        var out = verb + obj
+        // An edit's line counts: "Edited notes.txt +1 −1" (§10).
+        if ["edit", "write"].contains(item.toolKind), !item.isRunning {
+            let d = item.diffCounts
+            if d.added > 0 { var a = AttributedString(" +\(d.added)"); a.foregroundColor = Theme.diffAdd; out += a }
+            if d.removed > 0 { var r = AttributedString(" −\(d.removed)"); r.foregroundColor = Theme.danger; out += r }
+        }
+        return Text(out).font(Typography.toolLabel.font)
     }
 }
 
@@ -367,6 +379,71 @@ struct FailedRow: View {
         .buttonStyle(RowDim())
         .padding(.vertical, Theme.space4)
         .accessibilityIdentifier("tool-\(item.id)")
+    }
+}
+
+/// An approval the agent asked for: "Waiting for you · Edit notes.txt"
+/// (shimmering) until answered, then "Allowed · …" or "Denied · …" (§10).
+struct PermissionRow: View {
+    let item: NativeItem
+    let tap: () -> Void
+
+    var body: some View {
+        Button(action: tap) {
+            HStack(spacing: 0) {
+                ToolIcon(kind: "permission")
+                Text(item.permissionText)
+                    .font(Typography.toolLabel.font)
+                    .foregroundStyle(Theme.textSecondary)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+                    .padding(.leading, 9.3)
+                    .modifier(RunningShimmer(on: item.isRunning))
+                Image(systemName: "chevron.right")
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(Theme.iconTertiary)
+                    .padding(.leading, 8)
+                Spacer(minLength: 0)
+            }
+            .frame(height: Theme.sizeToolRow)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(RowDim())
+        .accessibilityIdentifier("permission-\(item.id)")
+    }
+}
+
+/// A file's unified diff in the §3.10 code block: added lines `diffAdd`,
+/// removed `danger`, hunk lines `textTertiary` (session-native.md §10).
+struct DiffBlock: View {
+    let patch: String
+    @Environment(\.displayScale) private var scale
+
+    var body: some View {
+        Text(attributed)
+            .typeStyle(Typography.monoCode)
+            .foregroundStyle(Color(hex: 0xE6E6EA))
+            .textSelection(.enabled)
+            .padding(.horizontal, Theme.space16)
+            .padding(.vertical, Theme.space12)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(Theme.codeBlock, in: RoundedRectangle(cornerRadius: Theme.radiusCard, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: Theme.radiusCard, style: .continuous)
+                .strokeBorder(Theme.codeBlockRim, lineWidth: 1 / scale))
+    }
+
+    private var attributed: AttributedString {
+        var out = AttributedString()
+        for (i, line) in NativeFormat.diffLines(patch).enumerated() {
+            if i > 0 { out += AttributedString("\n") }
+            switch line {
+            case .added(let s): var a = AttributedString(s); a.foregroundColor = Theme.diffAdd; out += a
+            case .removed(let s): var a = AttributedString(s); a.foregroundColor = Theme.danger; out += a
+            case .hunk(let s): var a = AttributedString(s); a.foregroundColor = Theme.textTertiary; out += a
+            case .context(let s): out += AttributedString(s)
+            }
+        }
+        return out
     }
 }
 
@@ -1073,11 +1150,18 @@ struct ToolSheet: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 0) {
-                if item.toolKind == "shell" || item.type == "background", let c = item.commandText {
+                if item.toolKind == "shell" || item.type == "background" || item.type == "permission", let c = item.commandText {
                     section("Command", text: c, highlight: true)
                 }
-                section("Output", text: outputText, highlight: false)
-                    .padding(.top, item.toolKind == "shell" ? 16 : 0)
+                ForEach(Array((item.files ?? []).enumerated()), id: \.offset) { _, f in
+                    if let patch = f.patch, !patch.isEmpty {
+                        changes(f, patch: patch)
+                    }
+                }
+                if item.type != "permission" {
+                    section("Output", text: outputText, highlight: false)
+                        .padding(.top, item.toolKind == "shell" ? 16 : 0)
+                }
             }
             .padding(.horizontal, Theme.marginInSheet)
             .padding(.bottom, Theme.space24)
@@ -1085,7 +1169,7 @@ struct ToolSheet: View {
         .scrollIndicators(.hidden)
         .safeAreaInset(edge: .top, spacing: 0) {
             ZStack {
-                Text(item.type == "background" ? "Background job" : item.sheetTitle)
+                Text(item.type == "background" ? "Background job" : item.type == "permission" ? "Approval" : item.sheetTitle)
                     .typeStyle(Typography.headline)
                     .foregroundStyle(Theme.textOnSheetTitle)
                 if showsClose {
@@ -1109,6 +1193,25 @@ struct ToolSheet: View {
         let t = item.output?.text ?? item.output_tail ?? ""
         if t.isEmpty { return item.isRunning ? "Running…" : "No output." }
         return item.output?.truncated == true ? t + "\n…" : t
+    }
+
+    /// "notes.txt  +1 −1", then its diff.
+    private func changes(_ f: NativeItem.FileChange, patch: String) -> some View {
+        VStack(alignment: .leading, spacing: 0) {
+            HStack(spacing: 6) {
+                Text(f.path ?? "Changes").typeStyle(Typography.callout).foregroundStyle(Theme.textSecondary)
+                    .lineLimit(1).truncationMode(.middle)
+                if let a = f.additions, a > 0 { Text("+\(a)").typeStyle(Typography.callout).foregroundStyle(Theme.diffAdd) }
+                if let d = f.deletions, d > 0 { Text("−\(d)").typeStyle(Typography.callout).foregroundStyle(Theme.danger) }
+                Spacer()
+                CopyButton(text: patch)
+            }
+            .padding(.horizontal, Theme.space16)
+            .padding(.top, Theme.space20)
+            .padding(.bottom, Theme.space8)
+            DiffBlock(patch: patch)
+        }
+        .accessibilityIdentifier("toolChanges")
     }
 
     private func section(_ title: String, text: String, highlight: Bool) -> some View {

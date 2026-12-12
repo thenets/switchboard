@@ -153,7 +153,7 @@ func (s *Server) restoreStructuredLocked(sess *Session) {
 		sess.Status = SessBusy
 		for _, it := range snap.Items {
 			if it.Type() == "permission" && it.Str("status") == "waiting" {
-				sess.Status, sess.Prompt, sess.PromptTxt = SessWaiting, it.Str("tool"), it.Str("title")
+				sess.Status, sess.Prompt, sess.PromptTxt = SessWaiting, it.Str("action"), it.Str("title")
 				sess.PromptReq = it.Str("request")
 			}
 		}
