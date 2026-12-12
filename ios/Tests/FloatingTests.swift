@@ -167,4 +167,45 @@ final class FloatingTests: XCTestCase {
         XCTAssertTrue(FloatLayout.stack(ids: [], selected: nil).isEmpty)
         XCTAssertTrue(FloatLayout.stack(ids: ["a"], selected: "zz").isEmpty)
     }
+
+    // MARK: The card is never blank (session-native.md §11)
+
+    private func transcript(_ items: [[String: JSONValue]], state: NativeState? = nil) -> NativeTranscript {
+        NativeTranscript(snapshot: NativeSnapshot(seq: 1, items: items.map { .object($0) }, state: state))
+    }
+
+    func testABusySessionAlwaysHasItsStatusLine() {
+        // Nothing in the tail, the session list says it works.
+        XCTAssertEqual(CardPreview.items(native: transcript([]), status: "busy"),
+                       [PreviewItem(kind: .status, text: "Working…")])
+        // Only rows the card skips (thinking, a turn line), state not yet busy.
+        let skipped = transcript([["id": .string("k"), "type": .string("thinking")],
+                                  ["id": .string("t"), "type": .string("turn"), "outcome": .string("done")]])
+        XCTAssertEqual(CardPreview.items(native: skipped, status: "busy"), [PreviewItem(kind: .status, text: "Working…")])
+        XCTAssertEqual(CardPreview.items(native: skipped, status: "waiting"), [PreviewItem(kind: .status, text: "Waiting for you")])
+        // Idle with nothing to show: still a line, never an empty card.
+        XCTAssertEqual(CardPreview.items(native: skipped, status: "idle"), [PreviewItem(kind: .status, text: "Idle")])
+        // The transcript's own state gives the activity.
+        let busy = transcript([], state: NativeState(status: "busy", busy: true, activity: "Running ls"))
+        XCTAssertEqual(CardPreview.items(native: busy, status: "idle").last, PreviewItem(kind: .status, text: "Running ls"))
+        let waiting = transcript([], state: NativeState(status: "waiting", busy: false))
+        XCTAssertEqual(CardPreview.items(native: waiting).last, PreviewItem(kind: .status, text: "Waiting for you"))
+    }
+
+    func testTheLatestLinesComeLastAndTheStatusLineAfterThem() {
+        let t = transcript([["id": .string("u"), "type": .string("user_message"), "text": .string("go")],
+                            ["id": .string("x"), "type": .string("assistant_text"), "text": .string("On it")]])
+        XCTAssertEqual(CardPreview.items(native: t, status: "busy"), [
+            PreviewItem(kind: .user, text: "go"), PreviewItem(kind: .reply, text: "On it"),
+            PreviewItem(kind: .status, text: "Working…"),
+        ])
+        // Idle with content: no status line under it.
+        XCTAssertEqual(CardPreview.items(native: t, status: "idle").map(\.kind), [.user, .reply])
+        // A long run keeps its newest lines, not the first ones.
+        var many: [[String: JSONValue]] = [["id": .string("u"), "type": .string("user_message"), "text": .string("go")]]
+        for k in 0..<30 { many.append(["id": .string("x\(k)"), "type": .string("assistant_text"), "text": .string("line \(k)")]) }
+        let tail = CardPreview.items(native: transcript(many), status: "busy")
+        XCTAssertEqual(tail.dropLast().last?.text, "line 29")
+        XCTAssertEqual(tail.last?.kind, .status)
+    }
 }

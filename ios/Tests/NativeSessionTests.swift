@@ -117,4 +117,97 @@ final class NativeSessionTests: XCTestCase {
                            .plain(" "), .string("'done'")])
         XCTAssertEqual(NativeFormat.shellTokens("echoes"), [.plain("echoes")], "a builtin only as a whole word")
     }
+
+    // MARK: Following the stream without flicker (session-native.md §11)
+
+    private func op(_ json: String) throws -> NativeOp { try JSONDecoder().decode(NativeOp.self, from: Data(json.utf8)) }
+    private func shell(_ id: String, _ seq: Int, running: Bool = false) throws -> NativeOp {
+        try op(#"{"seq":\#(seq),"op":"add","item":{"id":"\#(id)","type":"tool_call","status":"\#(running ? "running" : "done")","tool":{"name":"bash","kind":"shell"},"command":"echo \#(id)"}}"#)
+    }
+
+    func testDuplicateAndLateOpsChangeNothing() throws {
+        var t = NativeTranscript(snapshot: NativeSnapshot(seq: 0, items: [], state: nil))
+        let ops = [
+            try op(#"{"seq":1,"op":"add","item":{"id":"u1","type":"user_message","text":"go"}}"#),
+            try op(#"{"seq":2,"op":"add","item":{"id":"x1","type":"assistant_text","text":"Hel"}}"#),
+            try op(#"{"seq":3,"op":"delta","id":"x1","field":"text","append":"lo"}"#),
+            try shell("s1", 4),
+        ]
+        for o in ops { t.apply(o) }
+        let once = t
+        // The stream replayed after a reconnect, and an old op arriving late.
+        for o in ops { t.apply(o) }
+        t.apply(ops[2])
+        XCTAssertEqual(t, once)
+        XCTAssertEqual(t.items.map(\.id), ["u1", "x1", "s1"])
+        XCTAssertEqual(t.items[1].text, "Hello", "a delta folds in once")
+        // An `add` of an item it has (the `done` op) updates it in place.
+        t.apply(try op(#"{"seq":5,"op":"done","item":{"id":"x1","type":"assistant_text","text":"Hello!"}}"#))
+        XCTAssertEqual(t.items.map(\.id), ["u1", "x1", "s1"])
+        XCTAssertEqual(t.items[1].text, "Hello!")
+        XCTAssertEqual(t.seq, 5)
+    }
+
+    func testAnOlderPollNeverRollsTheStreamBack() throws {
+        func snap(_ seq: Int64, _ ids: [String]) -> NativeTranscript {
+            NativeTranscript(snapshot: NativeSnapshot(seq: seq, items: ids.map {
+                .object(["id": .string($0), "type": .string("assistant_text"), "text": .string($0)])
+            }, state: nil))
+        }
+        // The poll left at seq 2; the stream has folded up to seq 4 since.
+        var live = snap(2, ["a", "b"])
+        live.apply(try op(#"{"seq":3,"op":"add","item":{"id":"c","type":"assistant_text","text":"c"}}"#))
+        live.apply(try op(#"{"seq":4,"op":"add","item":{"id":"d","type":"assistant_text","text":"d"}}"#))
+        let late = snap(2, ["a", "b"])
+        XCTAssertEqual(NativeTranscript.newer(live, late), live, "the late poll is dropped")
+        XCTAssertEqual(NativeTranscript.newer(live, late).items.map(\.id), ["a", "b", "c", "d"])
+        // A snapshot as new or newer wins (it is the server's own fold).
+        let same = snap(4, ["a", "b", "c", "d"])
+        XCTAssertEqual(NativeTranscript.newer(live, same).seq, 4)
+        XCTAssertEqual(NativeTranscript.newer(live, snap(6, ["a", "b", "c", "d", "e"])).items.map(\.id), ["a", "b", "c", "d", "e"])
+        XCTAssertEqual(NativeTranscript.newer(nil, late), late)
+        // After a `reset` the server may have started over: its snapshot wins.
+        XCTAssertEqual(NativeTranscript.newer(live, snap(1, ["z"]), force: true).items.map(\.id), ["z"])
+        // Then the stream goes on from the snapshot in order, without doubles.
+        var next = NativeTranscript.newer(live, same)
+        next.apply(try op(#"{"seq":4,"op":"add","item":{"id":"d","type":"assistant_text","text":"dup"}}"#))
+        next.apply(try op(#"{"seq":5,"op":"add","item":{"id":"e","type":"assistant_text","text":"e"}}"#))
+        XCTAssertEqual(next.items.map(\.id), ["a", "b", "c", "d", "e"])
+        XCTAssertEqual(next.items[3].text, "d")
+    }
+
+    func testRowIDsStayPutAsARunOfCommandsGrows() throws {
+        var t = NativeTranscript(snapshot: NativeSnapshot(seq: 0, items: [], state: nil))
+        t.apply(try op(#"{"seq":1,"op":"add","item":{"id":"u1","type":"user_message","text":"go"}}"#))
+        t.apply(try shell("s1", 2))
+        XCTAssertEqual(t.rows.map(\.id), ["u1", "s1"])
+        t.apply(try shell("s2", 3, running: true))
+        XCTAssertEqual(t.rows.map(\.id), ["u1", "s1", "s2"], "a running command shows on its own")
+        t.apply(try shell("s2", 4))
+        XCTAssertEqual(t.rows.map(\.id), ["u1", "s1"], "the run keeps the first command's row id")
+        if case .group(_, let m, _) = t.rows[1] { XCTAssertEqual(m.map(\.id), ["s1", "s2"]) } else { XCTFail("not a group") }
+        t.apply(try shell("s3", 5))
+        t.apply(try op(#"{"seq":6,"op":"add","item":{"id":"x1","type":"assistant_text","text":"Done"}}"#))
+        XCTAssertEqual(t.rows.map(\.id), ["u1", "s1", "x1"])
+        XCTAssertEqual(Set(t.rows.map(\.id)).count, t.rows.count, "ids are unique")
+        // The same items from a snapshot give the same rows.
+        let snap = NativeTranscript(snapshot: NativeSnapshot(seq: t.seq, items: t.items.map { item in
+            .object(["id": .string(item.id), "type": .string(item.type), "status": .string(item.status ?? "done"),
+                     "text": .string(item.text ?? ""), "command": .string(item.command ?? ""),
+                     "tool": .object(["name": .string("bash"), "kind": .string(item.toolKind)])])
+        }, state: nil))
+        XCTAssertEqual(snap.rows.map(\.id), t.rows.map(\.id))
+    }
+
+    func testTheCacheKeepsAFullTranscriptOverTheCardsTail() {
+        func entry(_ seq: Int64, full: Bool) -> NativeCache.Entry {
+            NativeCache.Entry(transcript: NativeTranscript(snapshot: NativeSnapshot(seq: seq, items: [], state: nil)), full: full)
+        }
+        XCTAssertEqual(NativeCache.merged(nil, entry(3, full: false)), entry(3, full: false))
+        XCTAssertEqual(NativeCache.merged(entry(3, full: true), entry(9, full: false)), entry(3, full: true), "a tail never replaces every item")
+        XCTAssertEqual(NativeCache.merged(entry(3, full: false), entry(9, full: false)), entry(9, full: false))
+        XCTAssertEqual(NativeCache.merged(entry(9, full: false), entry(3, full: false)), entry(9, full: false))
+        XCTAssertEqual(NativeCache.merged(entry(9, full: false), entry(3, full: true)), entry(3, full: true))
+        XCTAssertEqual(NativeCache.merged(entry(3, full: true), entry(9, full: true)), entry(9, full: true))
+    }
 }

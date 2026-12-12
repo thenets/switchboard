@@ -925,3 +925,45 @@ video is silent. Code: `NativeSession.swift`, `NativeSessionView.swift`,
   "Waiting for you: Edit notes.txt") under `motion.shimmer` while the session works.
   It reads `GET /sessions/{id}/items?tail=24` on the card's existing refresh. A
   terminal session's card is unchanged (its tasks, else the terminal).
+
+## 11. Opening and following without flicker (the card and the page)
+
+Luiz saw a floating card that stayed black while its session worked, and a session
+page that, once opened, flickered, scrolled around and showed rows out of order. Both
+were reproduced on the simulator against a scratch server with a live opencode
+session. What they do now:
+
+- **The card is never blank.** Its preview is the latest lines of the session,
+  bottom-aligned at their full height (the top is cut off, nothing scrolls), and
+  under them the status line: the transcript state's `activity`, else "Working…" or
+  "Waiting for you" from the session list's status, which can run ahead of the
+  transcript's own state. When the tail of 24 items holds nothing the card draws
+  (thinking, turn lines), the status line alone shows, "Idle" included. Before the
+  first read it shows that status line, not "…".
+- **A failed read keeps what the card shows.** A `?tail=` request that fails (the
+  phone's network dropping, a slow machine) no longer swaps the preview for an empty
+  one; the next 1.5 s refresh tries again. The preview is replaced only when it
+  changed.
+- **The page opens on what the app already has.** The card's tail (and the full
+  transcript of an earlier visit) is kept in memory (`NativeCache`); the page opens
+  on it, so the zoom out of the card shows the same latest rows, already at the
+  bottom. It then reads the full `/items` and follows `/stream`. With nothing cached
+  it shows nothing until the first load (a spinner only after 0.8 s), never the
+  spinner and then the transcript's top.
+- **It is drawn only once at its bottom.** The first content is scrolled to its end,
+  given a frame for the lazy rows to measure, scrolled there again, and only then
+  shown. Before, it appeared at its top and jumped down.
+- **Pinned means pinned, without animation.** While at the bottom, any change of the
+  content's or the view's height (a row arriving, text streaming in, a lazy row
+  measuring) scrolls to the end in the same frame, with no animated `scrollTo` and
+  no `withAnimation` on stream ops: a new row appears at the bottom in one frame.
+  "At the bottom" is measured above the composer (the composer is a bottom inset;
+  measuring with `visibleRect`, which reaches behind it, let new rows land hidden
+  under it). Only his own scroll unpins it, and the ↓ button brings it back.
+- **Order and identity.** Ops at or below the transcript's seq are dropped, so a
+  stream replayed after a reconnect, or a late op, changes nothing; an `add` or `done`
+  for a known item updates it in place. A polled snapshot older than what the stream
+  has folded in is dropped (it used to roll the page back, so rows vanished and came
+  back); after a `reset` the server's snapshot wins whatever its seq. A run of
+  commands keeps the first command's id as the row's id as it grows from one row
+  into "Ran N commands", so rows don't re-insert.

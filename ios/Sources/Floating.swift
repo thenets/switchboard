@@ -238,7 +238,10 @@ enum CardPreview: Equatable, Sendable {
     /// A structured session's preview (session-native.md §10): Luiz's last
     /// message, what followed it (prose, one line per tool call or helper,
     /// approvals), then the live activity line while it works. Pure, for tests.
-    static func items(native t: NativeTranscript, limit: Int = 10) -> [PreviewItem] {
+    /// `status`: the session list's status, which may run ahead of the
+    /// transcript's own state: a busy or waiting session always gets its
+    /// status line, so the card is never blank while it works (§11).
+    static func items(native t: NativeTranscript, status: String? = nil, limit: Int = 10) -> [PreviewItem] {
         let rows = t.rows
         let start = rows.lastIndex { if case .inbound = $0 { true } else { false } } ?? 0
         var out: [PreviewItem] = []
@@ -262,16 +265,24 @@ enum CardPreview: Equatable, Sendable {
         out = Array(out.suffix(limit))
         let st = t.state
         if st.busy == true || st.status == "waiting" {
-            let a = st.activity?.isEmpty == false ? st.activity! : "Working…"
+            let a = st.activity?.isEmpty == false ? st.activity! : st.status == "waiting" ? "Waiting for you" : "Working…"
             out.append(PreviewItem(kind: .status, text: a))
+        } else if status == "busy" || status == "waiting" || out.isEmpty {
+            out.append(statusLine(status))
         }
         return out
     }
 
+    /// The plain status line: "Working…", "Waiting for you", "Idle".
+    static func statusLine(_ status: String?) -> PreviewItem {
+        PreviewItem(kind: .status, text: status == "waiting" ? "Waiting for you" : status == "busy" ? "Working…" : "Idle")
+    }
+
     /// Reads a session's preview: the rendered session when it streams
-    /// natively, else its tasks, else its terminal.
+    /// natively, else its tasks, else a status line. nil: it could not be
+    /// read this time (the card keeps what it shows, never goes blank).
     @MainActor
-    static func load(api: API, worker: AgentSession, rows: Int = 40) async -> CardPreview {
+    static func load(api: API, worker: AgentSession, rows: Int = 40) async -> CardPreview? {
         // SB_SAMPLE_FLOAT=1 with SB_SAMPLE_NATIVE=recorded: the working card
         // previews the recorded opencode session.
         if ChatDemo.floating && NativeSample.recorded && worker.id == "demo-f2" {
@@ -280,9 +291,9 @@ enum CardPreview: Equatable, Sendable {
         if ChatDemo.floating && worker.id.hasPrefix("demo-") { return ChatDemo.floatPreview(worker.id) }
         if worker.isStructured {
             // Never the terminal: its TUI is no preview of the work (§10).
-            guard let t = try? await api.nativeTail(session: worker.id, tail: 24) else { return .empty }
-            let list = items(native: t)
-            return list.isEmpty ? .empty : .prose(list)
+            guard let t = try? await api.nativeTail(session: worker.id, tail: 24) else { return nil }
+            NativeCache.put(worker.id, t, full: false)
+            return .prose(items(native: t, status: worker.status))
         }
         // Never the terminal either (Luiz: the card shows rendered content,
         // not a terminal emulator): its tasks, else what it is asking, else
@@ -758,7 +769,9 @@ struct FloatingSessions: View {
                 let order = FloatLayout.stack(ids: picker.ids, selected: picker.selectedID)
                 for item in order where item.depth == 0 || tick % 4 == 0 {
                     if let w = worker(item.id) {
-                        previews[item.id] = await CardPreview.load(api: api, worker: w)
+                        if let p = await CardPreview.load(api: api, worker: w), p != previews[item.id] {
+                            previews[item.id] = p
+                        }
                     }
                 }
             }
@@ -962,7 +975,10 @@ struct NeedsYouCard: View {
         Group {
             switch preview {
             case .prose(let items):
+                // Its full height, bottom-aligned in the card: the latest
+                // lines show, the top is cut off (§11).
                 PreviewProse(items: items, scale: scale)
+                    .fixedSize(horizontal: false, vertical: true)
             case .terminal(let rows):
                 VStack(alignment: .leading, spacing: 2 * scale) {
                     ForEach(Array(rows.enumerated()), id: \.offset) { _, row in
@@ -974,7 +990,8 @@ struct NeedsYouCard: View {
             case .unreadable:
                 Text("Can't read the screen.").font(Typography.micro.font).foregroundStyle(Theme.textSecondary)
             case .empty:
-                Text("…").font(Typography.micro.font).foregroundStyle(Theme.textSecondary)
+                // Not read yet: its status line, never a blank card.
+                PreviewProse(items: [CardPreview.statusLine(worker.status)], scale: scale)
             }
         }
         .padding(.horizontal, 4 * scale)
@@ -1141,7 +1158,7 @@ struct NeedsYouModal: View {
         .onAppear { withAnimation(Motion.panel.animation) { shown = true } }
         .task {
             while !Task.isCancelled {
-                preview = await CardPreview.load(api: api, worker: worker, rows: 46)
+                if let p = await CardPreview.load(api: api, worker: worker, rows: 46), p != preview { preview = p }
                 try? await Task.sleep(for: .seconds(1.5))
             }
         }

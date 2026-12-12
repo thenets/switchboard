@@ -379,6 +379,16 @@ struct NativeTranscript: Equatable, Sendable {
         }
     }
 
+    /// The transcript a fresh `/items` snapshot leaves: the snapshot when it
+    /// is at least as new as `current`, else `current` (a poll that left
+    /// before stream ops landed must not roll them back: rows would vanish
+    /// and come back, session-native.md §11). `force` after a `reset`,
+    /// when the server's seq may have started over. Pure, for tests.
+    static func newer(_ current: NativeTranscript?, _ snapshot: NativeTranscript, force: Bool = false) -> NativeTranscript {
+        guard let current, !force else { return snapshot }
+        return snapshot.seq >= current.seq ? snapshot : current
+    }
+
     /// Every item, decoded; ones the app can't read are skipped.
     var items: [NativeItem] {
         let dec = JSONDecoder()
@@ -439,7 +449,9 @@ enum NativeRow: Identifiable, Equatable, Sendable {
         func flushShells() {
             if shells.count == 1 { out.append(.tool(shells[0])) }
             else if shells.count > 1 {
-                out.append(.group(id: "g-" + shells[0].id, members: shells, summary: .of(shells)))
+                // The first command's own id: the row it was keeps its
+                // place and identity as the run grows (§11).
+                out.append(.group(id: shells[0].id, members: shells, summary: .of(shells)))
             }
             shells = []
         }
@@ -623,4 +635,33 @@ extension API {
         conn.stream("/sessions/\(session)/stream?after=\(seq)", token: token, as: NativeOp.self)
     }
     // interrupt(session:) lives in ChatScreen.swift.
+}
+
+// MARK: - What the app last saw
+
+/// Each structured session's last transcript, in memory: the floating card's
+/// tail and the page's full one. A page opens on it at once, already at the
+/// bottom, then the full snapshot and the stream take over (§11), so it
+/// never opens blank or on a spinner.
+@MainActor
+enum NativeCache {
+    struct Entry: Equatable {
+        var transcript: NativeTranscript
+        /// Every item (the page's), not only the card's tail.
+        var full: Bool
+    }
+
+    private(set) static var entries: [String: Entry] = [:]
+
+    static func put(_ session: String, _ t: NativeTranscript, full: Bool) {
+        entries[session] = merged(entries[session], Entry(transcript: t, full: full))
+    }
+
+    /// A full transcript is kept over a tail (the tail would drop the
+    /// earlier rows); otherwise the newer one wins. Pure, for tests.
+    nonisolated static func merged(_ old: Entry?, _ new: Entry) -> Entry {
+        guard let old else { return new }
+        if old.full && !new.full { return old }
+        return new.transcript.seq >= old.transcript.seq || new.full ? new : old
+    }
 }
