@@ -66,8 +66,13 @@ Every change is an event: appended to `<state>/events.jsonl` and streamed on
 `GET /events` (SSE). Types today: `session.started`, `session.status`,
 `session.prompt`, `session.answered`, `session.interrupted`,
 `session.reattached`, `session.stop_requested`, `session.stop_answered`,
-`voice.approved`, `voice.end`, `profile`, `task.queued`, `task.status`,
-`speak`, `task.done`, `task.failed`, `task.lost`.
+`session.withdrawn`, `session.title`, `request.filed`, `request.answered`,
+`request.withdrawn`, `request.dropped`, `voice.approved`, `voice.end`,
+`profile`, `task.queued`, `task.status`, `speak`, `task.done`,
+`task.failed`, `task.lost`, and the channel and schedule events of
+docs/channels.md (now with `channel.renamed` and `channel.withdrawn`).
+The `request.*` events carry the request's id in `request`, and no
+channel, so the main session gets them.
 
 - `voice.end` (session: the main session, task: the goodbye's task, status
   `goodbye`): Luiz said goodbye in a voice conversation and the server
@@ -143,21 +148,26 @@ what waits for him; the main session's model never decides it. The rule
      confirmed*, the Portuguese *sim, aprovar, aprova, aprovado, aprovo*,
      and the phrases *go ahead* and *do it*;
    - allowed with them: *all, them, it, both, everything, these, those, the,
-     sessions, close, stop, do, go, ahead*.
+     sessions, close, stop, do, go, ahead*, and for the other requests
+     *channel, channels, archive, delete, remove, task, tasks, schedule,
+     schedules*. ("cancel" is not on it: "cancel that" may mean no.)
 
    So "allow", "Yes, close them", "approve all", "okay allow it" match;
    "allow me to explain", "close them all" (no approving word), "don't
    allow it", "no", "sure" and anything longer do not.
-3. Something must be pending: the main session's stop requests and the
-   worker starts it asked for (`pending_start`). Channels waiting for
-   approval and terminal prompts are not answered by voice.
+3. Something must be pending: the main session's stop requests, its
+   other action requests ("What the main session can do") and the worker
+   starts it asked for (`pending_start`). Channels waiting for approval and
+   terminal prompts are not answered by voice.
 4. **A bare "allow" approves everything pending at that moment**, oldest
    first: he answers the batch he just heard about. Each is answered as
-   if tapped (`session.stop_answered` "… by voice", or the start's
-   `session.answered`).
+   if tapped (`session.stop_answered` "… by voice", `request.answered`
+   "… by voice. It is done.", or the start's `session.answered`).
 5. The message is consumed: it is kept as a finished task of the main
    session with `voice: true` and the reply "Approved: closing vita and
-   api, and starting docs.", said back like a reply (`speak`), and
+   api, and starting docs." (grouped as closing, deleting, stopping,
+   cancelling, removing, starting; "Could not finish deleting #old." when
+   one failed), said back like a reply (`speak`), and
    `voice.approved` tells the main session what was approved. It is never
    pasted to the main session.
 
@@ -165,6 +175,95 @@ When nothing is pending, or the words don't match, the message goes to the
 main session as usual. The trade-off: a bare "yes" meant for the main
 session's own question approves the pending confirmations instead, while
 any are pending; the main session's prompt tells it that.
+
+## What the main session can do
+
+An audit of every action Luiz has (API routes, the CLI, the app) against
+the main session's tools (`containers/main/main.mjs`), and the rule for
+each. Three answers:
+
+- **main can**: it does it at once, through its own token. These touch only
+  its own pending requests, or are harmless and reversible. Each emits an
+  event, so the app updates and the main session says so.
+- **main can, Luiz confirms**: it files a request (one per action and
+  target), the app shows one card for it (Allow / Not now), and the server
+  does it only when Luiz answers it: a tap, `switchboard approve REQUEST
+  --request`, or a spoken "allow" (see "Voice approval"). These close,
+  remove or stop something.
+- **owner only**: the main role gets 403. These are Luiz's own powers or
+  decisions.
+
+The server enforces every row (`internal/server/api.go`, the `drive` and
+`owner` rights, and the checks in `actions.go`); main.mjs only offers the
+tools. The main session never answers a request, and the owner never files
+one: he does these things himself.
+
+| Action | Luiz (route / CLI / app) | Main session | Why |
+|---|---|---|---|
+| List sessions, agents, tasks, channels, schedules, settings, profile, machines | `GET` routes / `ls`, `channels`… / app | main can (`list_*`, `get_*`) | Reading. Channel conversations stay hidden from it (docs/channels.md). |
+| Start a worker | `POST /sessions` / `start` / New session | main can; under `ask` Luiz approves the start | Unchanged. |
+| **Cancel its own pending start** | (deny it) | **main can** (`cancel_worker_start`, `POST /sessions/{id}/withdraw`, `switchboard withdraw S`) | Only its own request; there is no terminal yet. Emits `session.withdrawn`. |
+| Send to a worker, interrupt it, read its screen | `POST …/messages`, `/interrupt`, `GET …/screen` | main can | Unchanged. |
+| **Rename a session** | `POST /sessions/{id}/title` / `rename S T` / Rename… | **main can** (`rename_worker`) | A name is reversible. Never a channel's session (404). Emits `session.title`. |
+| Close (stop) a worker | `DELETE /sessions/{id}` / `stop` / Archive | main can, Luiz confirms (`stop_worker`, `POST /sessions/{id}/stop-request`) | Ends its work ("Closing sessions"). |
+| Answer a prompt, type into a terminal, scroll, size, attach | `approve|deny`, `/input`, `/scroll`, `/size`, `/attach` | owner only | Main never approves its own requests or a worker's prompt. |
+| Create a channel | `POST /channels` / `channel new` / New channel | main can; under `ask` Luiz approves it | Unchanged. |
+| **Cancel its own pending channel request** | (deny it) | **main can** (`cancel_channel_request`, `POST /channels/{id}/withdraw`, `channel withdraw C`) | Only its own request; nothing is on disk yet. Emits `channel.withdrawn`. |
+| **Rename a channel** | `POST /channels/{id}/rename` / `channel rename C N` | **main can** (`rename_channel`) | Reversible. A pending channel's clone and branch take the new name; an approved one keeps its clone folder and branch (`sb/<old>`), so no git or folder move happens. Emits `channel.renamed` (status: the old name). |
+| **Set a channel's topic** | `POST /channels/{id}/topic` / `channel topic C T` | **main can** (`set_channel_topic`) | Reversible. Emits `channel.updated` (status `topic`). |
+| Instructions, icon, colour | `POST /channels/{id}` / Instructions, Customize | owner only | His standing instructions for the worker and his look. |
+| Send a task to a channel | `POST /channels/{id}/tasks` / `channel send` | main can | Unchanged. |
+| **Close (archive) a channel** | `POST /channels/{id}/archive` / `channel archive` / Archive | **main can, Luiz confirms** (`close_channel`, kind `channel.archive`) | Stops its session, fails its queue, pauses its schedules. |
+| **Re-open an archived channel** | `POST /channels/{id}/unarchive` / `channel unarchive` | **main can** (`reopen_channel`; `channels --archived` lists them) | Reversible; undoes an archive. Emits `channel.unarchived`. |
+| **Delete a channel** | `DELETE /channels/{id}` (archived only) / Delete (archives first) | **main can, Luiz confirms** (`delete_channel`, kind `channel.delete`) | Removes it for good. Approved, it archives first, then deletes, as the app does. |
+| **Stop a channel's session** | `POST /channels/{id}/stop` / `channel stop` / Stop | **main can, Luiz confirms** (`stop_channel_session`, kind `channel.stop`) | Fails the running task. |
+| Merge a channel's branch | `POST /channels/{id}/merge` / `channel merge` | owner only | It is his approval of the channel's work, written into his repo. |
+| Approve or deny a pending channel | `/approve`, `/deny` | owner only | Main never approves its own requests. |
+| **Cancel a queued or running task** | `POST /tasks/{id}/cancel` / `cancel TASK` (new) | **main can, Luiz confirms** (`cancel_task`, kind `task.cancel`): its workers' tasks and channel tasks it queued; never its own conversation, never Luiz's channel tasks | Stops work. Queued: it never runs. Running on a channel: its session stops and the queue goes on. Running on a worker: the agent is interrupted. Note "cancelled by Luiz"; a scheduled run is not retried. |
+| Edit a queued task | none | none | Nobody has it; cancel and send again. |
+| Mark a task resolved | `POST /tasks/{id}/resolve` | owner only | His Tasks tab. |
+| Add a schedule, pause one | `POST /schedules`, `/pause` | main can | Unchanged. |
+| **Resume a schedule** | `POST /schedules/{id}/resume` | **main can, only one it paused itself**; otherwise owner only | Undoing its own pause is reversible; a schedule Luiz or the failure rule paused stays his call. |
+| **Remove a schedule** | `DELETE /schedules/{id}` / `schedule delete` | **main can, Luiz confirms** (`remove_schedule`, kind `schedule.delete`) | Removes it for good (pausing does not need him). |
+| **Withdraw one of its requests** | (deny it) | **main can** (`withdraw_request`, `POST /requests/{id}/withdraw`) | Only its own; a stop request can't be withdrawn. Emits `request.withdrawn`. |
+| Restart a worker | none | none | Nobody has it: stop and start again. |
+| Pairing, devices, revoke | `/pair`, `/devices` | owner only | Security. |
+| Settings (`main_starts_workers`, session policy, voice cleanup) | `PUT /settings` | owner only | Main must not widen its own rights. |
+| Profile | `POST /profile` | owner only (main reads it) | His. |
+| Machines: add, change, trust, remove, check, ack | `/machines…` | owner only (main reads names and states) | Security. |
+| Recent files (Make tab) | `GET /files/recent` | owner only | Paths of his files. |
+
+### Action requests
+
+`internal/server/actions.go`. Kinds: `channel.archive`, `channel.delete`,
+`channel.stop`, `task.cancel`, `schedule.delete` (the CLI also takes
+`archive-channel` and `channel-archive`).
+
+| Call | Role | What it does |
+|---|---|---|
+| `POST /requests` `{kind, target, why}` | main only (`drive`; the owner gets 400, a worker 403) | Checks the target as the main session sees it and files the request: `{request: {id, kind, target, label, title, detail, why, asked}, filed}`. `title` is the card's question ("Close #docs?", "Delete #old?", "Stop #docs's session?", "Cancel a task on vita?", "Remove a schedule on #ops?"), `detail` what approving does. **One per action and target**: asking again changes nothing (`filed: false`, no event). Emits `request.filed`. Refused for a channel still pending (its own: "withdraw it instead"), an archive of an archived channel, a stop with no session running, a task that is closed or not its to see. |
+| `GET /requests` | owner, main | Everything waiting for Luiz, oldest first: these requests and the stop requests (kind `session.stop`, id `stop-<session id>`). A request whose target is gone or already in that state is dropped first (`request.dropped`); the server also checks every second. |
+| `POST /requests/{id}/approve` | owner | Does it through Luiz's own code (`ArchiveChannel`, archive then `DeleteChannel`, `StopChannel`, `CancelTask`, `DeleteSchedule`) and emits `request.answered` (status `allow`, "Luiz approved closing #docs. It is done."). If it fails, the request is still gone, the answer is the error, and `request.answered` has status `failed` and says why. `stop-<id>` answers a stop request. |
+| `POST /requests/{id}/deny` | owner | Drops it; `request.answered` (status `deny`, "Luiz declined closing #docs."). |
+| `POST /requests/{id}/withdraw` | main only | Drops one of its own (not a stop request); `request.withdrawn`. |
+
+Requests are in `registry.json` (`requests`) and survive a restart. The
+app shows one card per request in the main chat (`ActionRequests` in
+`ios/Sources/StopRequests.swift`), the same needs row, card and Allow /
+Not now as a stop request. The CLI: `switchboard request KIND TARGET
+[--why W]`, `request withdraw ID`, `requests`, `approve|deny ID --request`
+(or `requests approve|deny ID`).
+
+**Deleting never touches the project folder.** What `DELETE
+/channels/{id}` does, checked for this: it removes the channel, its tasks
+and its schedules from the registry; a channel on a plain folder works in
+that folder itself and nothing on disk is removed; a channel on a git repo
+has its own clone under `~/projects/.switchboard-channels/`, which is
+removed only when it is clean and `sb/<name>` has no commit the repo lacks,
+otherwise the delete is refused and says why (the uncommitted files or the
+unmerged branch). The repo itself is never written. Through a request, a
+refused delete leaves the channel archived. `TestDeleteRequestKeepsFilesOnDisk`
+checks all three.
 
 ## Profile
 
@@ -248,7 +347,8 @@ conversation:
 
 - **still working**: live workers and channel sessions that are busy or
   have a running task, each with its task's first 8 words (or its title);
-- **waiting for Luiz**: the main session's close requests, the worker starts
+- **waiting for Luiz**: the main session's close requests and other
+  action requests (counted as closes), the worker starts
   and channels it asked for (`pending_start`, pending channels), and
   workers whose screen asks him something (`waiting`);
 - **due soon**: tasks queued anywhere but the main session, and schedules

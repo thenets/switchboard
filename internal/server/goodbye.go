@@ -278,6 +278,10 @@ func (s *Server) goodbyeStateLocked(mainID string, now time.Time) GoodbyeState {
 			g.Closes = append(g.Closes, name)
 		}
 	}
+	// The main session's other requests (actions.go) wait for him too.
+	for _, r := range s.reg.Requests {
+		g.Closes = append(g.Closes, strings.TrimPrefix(r.Label, "#"))
+	}
 	for _, sch := range s.reg.Schedules {
 		if sch.Paused || sch.NextRun == nil {
 			continue

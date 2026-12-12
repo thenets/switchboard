@@ -192,6 +192,23 @@ func (s *Server) PauseSchedule(id, why string) (Schedule, error) {
 	return *sch, nil
 }
 
+// whyMainPaused is the PausedWhy of a schedule the main session paused.
+const whyMainPaused = "paused by the main session"
+
+// pausedByMain: the main session may resume only what it paused itself.
+func (s *Server) pausedByMain(id string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	sch, err := s.findScheduleLocked(id)
+	if err != nil {
+		return err
+	}
+	if !sch.Paused || sch.PausedWhy != whyMainPaused {
+		return fmt.Errorf("schedule %s was not paused by the main session: only Luiz resumes it", sch.ID)
+	}
+	return nil
+}
+
 // ResumeSchedule runs a paused schedule again (owner only), with its
 // failure count reset. An overdue one runs once, at the next tick.
 func (s *Server) ResumeSchedule(id string) (Schedule, error) {
@@ -272,7 +289,7 @@ func (s *Server) scheduledEndLocked(t *Task) {
 		sch.Failures = 0
 		return
 	}
-	if t.Note == noteStopped || t.Note == noteArchived || t.Note == noteDenied {
+	if t.Note == noteStopped || t.Note == noteArchived || t.Note == noteDenied || t.Note == noteCancelled {
 		return // Luiz ended it: not a failure, nothing to retry
 	}
 	if t.Attempt < sch.MaxRetries && !sch.Paused {

@@ -51,3 +51,45 @@ final class StopRequestsTests: XCTestCase {
         XCTAssertEqual(StopRequests.pending([s]).count, 1)
     }
 }
+
+/// main's other requests (close, delete, stop a channel, cancel a task,
+/// remove a schedule): one card each, like a stop request.
+final class ActionRequestsTests: XCTestCase {
+    private func request(_ id: String, kind: String = "channel.archive", asked: String?, title: String = "Close #docs?",
+                         why: String? = nil, detail: String? = nil) -> ActionRequest {
+        ActionRequest(id: id, kind: kind, target: "c1", label: "#docs", title: title, detail: detail, why: why, asked: asked)
+    }
+
+    func testEachRequestIsItsOwnCardInTheOrderAsked() {
+        let all = [
+            request("c", asked: "2026-12-12T07:26:32.5-03:00"),
+            request("a", kind: "channel.delete", asked: "2026-12-12T07:26:30.123456789-03:00"),
+            request("b", kind: "task.cancel", asked: "2026-12-12T10:26:31Z"),
+            request("d", kind: "schedule.delete", asked: "2026-12-12T07:26:32.9-03:00"),
+        ]
+        XCTAssertEqual(ActionRequests.pending(all).map(\.id), ["a", "b", "c", "d"])
+    }
+
+    func testStopRequestsAreLeftToTheirOwnCards() {
+        let all = [request("stop-s1", kind: "session.stop", asked: "2026-12-12T10:00:00Z"),
+                   request("r1", kind: "channel.stop", asked: "2026-12-12T10:00:01Z")]
+        XCTAssertEqual(ActionRequests.pending(all).map(\.id), ["r1"])
+    }
+
+    func testCardText() {
+        let r = request("r1", asked: nil, why: " its work is merged ", detail: "Archives it. Its folder stays.")
+        XCTAssertEqual(ActionRequests.title(r), "Close #docs?")
+        XCTAssertEqual(ActionRequests.card(r), "its work is merged\n\nArchives it. Its folder stays.")
+        XCTAssertEqual(ActionRequests.card(request("r2", asked: nil)), "The main session asks for this.")
+        XCTAssertEqual(ActionRequests.title(request("r3", asked: nil, title: "")), "#docs?")
+    }
+
+    func testDecodesTheServerFields() throws {
+        let json = ##"[{"id":"r1a2b3c","kind":"channel.delete","target":"c9","label":"#old","title":"Delete #old?","detail":"Archives it, then removes it.","why":"done","asked":"2026-12-12T07:26:33.123456789-03:00"},{"id":"r2","kind":"schedule.delete","target":"sc1","label":"the schedule on #ops","title":"Remove a schedule on #ops?","asked":"2026-12-12T07:26:34-03:00"}]"##
+        let list = try JSONDecoder().decode([ActionRequest].self, from: Data(json.utf8))
+        XCTAssertEqual(list.map(\.title), ["Delete #old?", "Remove a schedule on #ops?"])
+        XCTAssertNil(list[1].why)
+        XCTAssertEqual(ActionRequests.card(list[0]), "done\n\nArchives it, then removes it.")
+        XCTAssertEqual(ActionRequests.pending(list).map(\.id), ["r1a2b3c", "r2"])
+    }
+}

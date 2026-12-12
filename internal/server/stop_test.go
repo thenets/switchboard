@@ -272,6 +272,7 @@ func TestIsVoiceApproval(t *testing.T) {
 		"allow all", "Allow them all.", "approve all", "approve both", "yes, close them", "yes close them",
 		"yes close it", "Yes, please.", "okay, allow", "OK allow it", "go ahead", "do it", "yes do it",
 		"allow everything", "um, yes", "close them, yes", "sim", "aprovar", "allow, allow",
+		"yes, delete them", "allow the channels", "yes remove the schedule", "approve the tasks",
 	} {
 		if !IsVoiceApproval(yes) {
 			t.Errorf("%q should approve", yes)
@@ -280,6 +281,7 @@ func TestIsVoiceApproval(t *testing.T) {
 	for _, no := range []string{
 		"", "   ", "...", "allow me to explain", "no", "deny", "not now", "don't allow it", "do not allow",
 		"close vita", "close them all", "close all", "stop", "okay", "please", "yes but wait", "yes, and also start api",
+		"delete the channel", "cancel it", "yes cancel them", "rename it",
 		"approve the pull request", "allow the api one but not vita", "allowing", "yesterday", "approve it later",
 		"what did you allow", "allow all of them please now go ahead", "sure", "no, allow none",
 		"yes yes yes close them all", // six words: too long for an answer

@@ -1150,6 +1150,7 @@ func (s *Server) Tick() {
 	s.mu.Lock()
 	before = s.reg.Seq
 	s.syncChannelStatusLocked()
+	s.pruneRequestsLocked()
 	if s.reg.Seq != before {
 		s.saveLocked()
 	}

@@ -166,7 +166,6 @@ func TestGoodbyeStateFromLiveState(t *testing.T) {
 	}
 }
 
-
 // fakeFarewell answers line after delay, or err.
 type fakeFarewell struct {
 	mu    sync.Mutex

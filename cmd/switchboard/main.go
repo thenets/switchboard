@@ -74,6 +74,21 @@ Sessions:
   stop SESSION                             kill the session
   request-stop SESSION [--why W]           (main session) ask Luiz to close it;
                                            nothing stops until he approves
+  rename SESSION TITLE...                  name a session (no title: the model
+                                           names it again)
+  withdraw SESSION                         (main session) drop a worker start
+                                           it asked for, before Luiz answers
+
+Requests (the main session asks, Luiz answers; docs/contract.md):
+  request KIND TARGET [--why W]            (main session) ask Luiz to: close a
+                                           channel (channel.archive), delete one
+                                           (channel.delete), stop its session
+                                           (channel.stop), cancel a task
+                                           (task.cancel), remove a schedule
+                                           (schedule.delete)
+  request withdraw REQUEST                 (main session) drop one of its requests
+  requests                                 what waits for Luiz, oldest first
+  approve|deny REQUEST --request           answer one (also: requests approve|deny ID)
 
 Main session:
   chat                                     talk to the main session (starts it if
@@ -95,10 +110,11 @@ Work:
                                            send a message, print the spoken reply
   tasks [SESSION]                          list tasks
   task TASK                                one task
+  cancel TASK                              end a queued or running task
   events [SESSION]                         follow events as JSON lines
 
 Channels (docs/channels.md):
-  channels                                 list channels: status and summary
+  channels [--archived]                    list channels: status and summary
   channel new NAME --folder DIR [--topic T] [--agent A]
                                            a channel on a folder (a git repo
                                            gets a clone on branch sb/NAME)
@@ -108,6 +124,11 @@ Channels (docs/channels.md):
   channel stop CHANNEL                     kill its session, fail the running task
   channel approve|deny CHANNEL             answer a channel the main session asked for
   channel archive|unarchive|delete CHANNEL
+  channel rename CHANNEL NEW-NAME          rename it (an approved channel keeps
+                                           its clone folder and branch)
+  channel topic CHANNEL TEXT...            set what it is for
+  channel withdraw CHANNEL                 (main session) drop a channel it asked
+                                           for, before Luiz answers
   channel merge CHANNEL                    fetch its branch into the repo and merge it
   schedules                                list schedules
   schedule add CHANNEL TEXT... (--every DUR | --on done:CH|failed:CH)
@@ -162,6 +183,16 @@ func main() {
 		err = cmdSimple(args, "DELETE", "", "stopped")
 	case "request-stop":
 		err = cmdRequestStop(args)
+	case "request":
+		err = cmdRequest(args)
+	case "requests":
+		err = cmdRequests(args)
+	case "rename":
+		err = cmdRename(args)
+	case "withdraw":
+		err = cmdWithdraw(args)
+	case "cancel":
+		err = cmdCancel(args)
 	case "send":
 		err = cmdSend(args)
 	case "tasks":
@@ -187,7 +218,7 @@ func main() {
 	case "chat":
 		err = cmdChat(args)
 	case "channels":
-		err = cmdChannels()
+		err = cmdChannels(args)
 	case "channel":
 		err = cmdChannel(args)
 	case "schedules":
@@ -633,9 +664,13 @@ func cmdAttach(args []string) error {
 func cmdAnswer(verb string, args []string) error {
 	fs := flag.NewFlagSet(verb, flag.ExitOnError)
 	stop := fs.Bool("stop", false, "answer the main session's request to close it")
+	request := fs.Bool("request", false, "answer one of the main session's requests (switchboard requests)")
 	pos := parse(fs, args)
-	if err := need(pos, 1, verb+" SESSION [--stop]"); err != nil {
+	if err := need(pos, 1, verb+" SESSION [--stop] | "+verb+" REQUEST --request"); err != nil {
 		return err
+	}
+	if *request {
+		return answerRequest(verb, pos[0])
 	}
 	path := "/sessions/" + pos[0] + "/" + verb
 	if *stop {
