@@ -6,6 +6,7 @@ struct SessionView: View {
     let sessionID: String
 
     @State private var session: AgentSession?
+    @AppStorage(BargeIn.settingKey) private var bargeIn = true
     /// Worker starts waiting for Luiz. Shown on the main session's screen
     /// too: that is where he is when the main session asks for one.
     @State private var pendingStarts: [AgentSession] = []
@@ -115,6 +116,7 @@ struct SessionView: View {
     private var voiceMenu: some View {
         Menu {
             Toggle("Read replies aloud", isOn: $voice.readReplies)
+            BargeInToggle(isOn: $bargeIn)
             Picker("I speak", selection: $voice.language) {
                 Text("Phone's language").tag("")
                 Text("English").tag("en-US")

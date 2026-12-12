@@ -22,6 +22,9 @@ final class VoiceMode {
     /// shows its "Conversation ended" row from this.
     private(set) var endedSeconds: Int?
     private var audio: CallAudio?
+    /// Cuts a reply when he talks over it (nil: barge-in off or no echo
+    /// cancellation). docs/voice-call.md, "Barge-in".
+    private var bargeIn: BargeIn?
     /// The microphone or recorded questions reach the audio engine (not
     /// with SB_CALL_SAY, which has no audio in).
     private var measuresInput = false
@@ -40,7 +43,7 @@ final class VoiceMode {
                 : URL(fileURLWithPath: NSHomeDirectory()).appendingPathComponent(String(p))
         }
         let script = env["SB_CALL_SAY"].map { $0.split(separator: "|").map(String.init) }
-        let audio = CallAudio(files: files, microphone: script == nil)
+        let audio = CallAudio(files: files, microphone: script == nil, echoCancel: BargeIn.isOn())
         do {
             if audio.usesMicrophone {
                 let voice = Voice()
@@ -64,6 +67,7 @@ final class VoiceMode {
         audio.onInterruption = { began in call.muted = began }
         self.audio = audio
         self.call = call
+        bargeIn = BargeIn.watch(call, audio: audio)
         measuresInput = audio.usesMicrophone || !files.isEmpty
         startedAt = Date()
         UIApplication.shared.isIdleTimerDisabled = true
@@ -87,6 +91,8 @@ final class VoiceMode {
     func stop() -> TimeInterval? {
         let lasted = startedAt.map { Date().timeIntervalSince($0) }
         if let lasted { endedSeconds = max(1, Int(lasted.rounded())) }
+        bargeIn?.stop()
+        bargeIn = nil
         call?.end()
         audio?.stop()
         audio = nil
@@ -416,6 +422,8 @@ struct VoiceModeBar: View {
 
     /// How many discs have budded off: 0, 1 (×), 2 (× and mic).
     @State private var budded = 0
+    /// Talking over a reply cuts it (long-press the mic disc).
+    @AppStorage(BargeIn.settingKey) private var bargeIn = true
 
     var body: some View {
         HStack(spacing: Theme.space8) {
@@ -457,6 +465,7 @@ struct VoiceModeBar: View {
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel(muted ? "Unmute" : "Mute")
+                .contextMenu { BargeInToggle(isOn: $bargeIn) }
             }
 
             if budded >= 1 {

@@ -57,6 +57,48 @@ what the video didn't show).
 - [ ] **Ended row.** Grey wave glyph, bold "Conversation ended", grey
       seconds; 👍 / 👎 fill white when chosen; × slides it down and away.
 
+## Barge-in (talking over a reply)
+
+Only the iPhone can show this: the Simulator has no echo canceller or
+working recognition. Spec: `docs/voice-call.md`, "Barge-in". Run each with
+the phone's speaker first, then with AirPods. If one goes wrong, the Xcode
+console (or Console.app, filter `switchboard`) shows `call: barge-in`
+when it fires and `no echo cancellation, so no barge-in` when the audio
+refused it.
+
+- [ ] **The setting.** In a conversation, long-press the mic disc: a menu
+      with "Interrupt by talking", on. A plain tap still mutes.
+- [ ] **Loudness.** Ask something with a long answer ("explain what each
+      worker is doing"). The reply is clear and not much quieter than
+      before (voice processing plays a little lower); the orb's wave
+      follows it.
+- [ ] **It doesn't cut itself.** Let a long reply play to the end on the
+      speaker at full volume, phone on the table, without talking: it is
+      never cut, and the "your turn" tone plays after it.
+- [ ] **Talk over it.** A few words into a long reply, say a sentence at a
+      normal voice ("wait, use the other branch"). Within about a quarter
+      second the reply stops; no tone plays; the orb goes from the bright
+      wave to the dim pills that follow your voice, fading to dim over
+      ≈1.5 s; your words appear in the field, **including the first
+      ones** ("wait"), and are sent when you pause.
+- [ ] **The conversation goes on.** The main session answers the new turn
+      and the answer is read as usual; the rest of the cut reply is not
+      read.
+- [ ] **Quiet noise doesn't cut it.** During a reply: a single cough, a
+      tap on the table, a short "mm": the reply carries on. (A long loud
+      noise may cut it; that is the trade-off the setting is for.)
+- [ ] **Muted.** Mute, then talk over a reply: it carries on.
+- [ ] **Off.** Long-press the mic disc and turn "Interrupt by talking"
+      off: talking over the next reply doesn't cut it. End the
+      conversation and start a new one: still off, and replies are as
+      loud as before barge-in existed. Turn it back on, start a new
+      conversation, and talking over a reply cuts it again.
+- [ ] **AirPods.** With AirPods in, talk over a reply: it stops and your
+      words are heard. Take an AirPod out and put it back mid-reply: the
+      conversation keeps going and barge-in still works.
+- [ ] **Locked screen.** Lock the phone during a reply and talk over it:
+      it stops and your turn is sent.
+
 ## Add to chat
 
 - [ ] **Tap +.** A floating sheet at the medium detent: grabber, glass ×
