@@ -112,21 +112,22 @@ struct TopBar: View {
         if tab == .chat, let name = channel?.name ?? Self.hook.map({ $0 == "demo" ? ChatDemo.channel.name : $0 }) {
             HStack(spacing: 9) {
                 Image(systemName: "checkmark.square")
-                    .font(.system(size: 15, weight: .medium))
+                    .font(.system(size: 17))
                     .foregroundStyle(Theme.accent)
                     .frame(width: 28, height: 28)
-                    .background(Theme.accent.opacity(0.16), in: Circle())
+                    .background(Theme.accent.opacity(0.12), in: Circle())
                 Text(name)
                     .font(.system(size: 17, weight: .semibold))
                     .foregroundStyle(Theme.text)
                     .lineLimit(1)
             }
-            .padding(.leading, 10).padding(.trailing, 18)
+            .padding(.leading, 9).padding(.trailing, 16)
             .frame(height: 48)
             .background(Glass(shape: Capsule()))
-            .frame(maxWidth: 190)
             .accessibilityElement(children: .combine)
             .accessibilityIdentifier("channelHeader")
+            // Centered between the two side buttons, not on the screen.
+            .padding(.leading, 56).padding(.trailing, 104)
             .transition(.scale(scale: 0.8).combined(with: .opacity))
         } else if tab == .chat {
             Button(action: onLogo) {

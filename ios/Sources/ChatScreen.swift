@@ -85,6 +85,7 @@ enum ChatLine: Identifiable, Equatable {
         case (.tag, _), (.sent, _), (.needs, _), (.label, _): return 8
         case (.card, .chips), (.status, .chips): return 14
         case (.user, .sent): return 12
+        case (.user, _), (.card, .user), (.status, .user): return 20
         default: return 26
         }
     }
@@ -460,6 +461,8 @@ struct UserBubble: View {
                 .background(Self.fill, in: RoundedRectangle(cornerRadius: 19, style: .continuous))
                 .textSelection(.enabled)
         }
+        // Bubbles reach 4 pt further right than the cards.
+        .padding(.trailing, -4)
     }
 }
 

@@ -660,7 +660,7 @@ struct NeedsYouModal: View {
             }
             VStack(spacing: 0) {
                 NeedsYouCard(worker: worker, rows: rows, large: true)
-                    .frame(width: 255, height: 382)
+                    .frame(width: 252, height: 375)
                     .shadow(color: .black.opacity(0.5), radius: 24, y: 8)
                     .onTapGesture { openTerminal() }
                     .accessibilityElement(children: .contain)
@@ -685,7 +685,7 @@ struct NeedsYouModal: View {
             }
             .scaleEffect(shown ? 1 : 0.55, anchor: UnitPoint(x: 0.8, y: 0.25))
             .opacity(shown ? 1 : 0)
-            .offset(y: 12)
+            .offset(y: 18)
         }
         .preferredColorScheme(.dark)
         .onAppear { withAnimation(.spring(duration: 0.42, bounce: 0.18)) { shown = true } }
