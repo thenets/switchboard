@@ -390,7 +390,14 @@ final class ScriptEar: Ear {
         try? await Task.sleep(for: .seconds(1.5))
         if stoppedEarly { return .cancelled }
         let text = lines.removeFirst()
-        onPartial(text)
+        // Word by word, as speech recognition gives them.
+        var said: [Substring] = []
+        for word in text.split(separator: " ") {
+            said.append(word)
+            onPartial(said.joined(separator: " "))
+            try? await Task.sleep(for: .milliseconds(180))
+            if stoppedEarly { return .cancelled }
+        }
         try? await Task.sleep(for: .seconds(1.2)) // the pause that ends a turn
         return .said(text)
     }

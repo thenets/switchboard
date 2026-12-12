@@ -22,8 +22,9 @@ struct SessionView: View {
     @State private var heardReplies: Set<String>?
     /// Every channel's tasks (main session only).
     @State private var showTasks = false
-    /// The hands-free call (main session only). SB_CALL=1 opens it at launch.
-    @State private var inCall = ProcessInfo.processInfo.environment["SB_CALL"] == "1"
+    /// The hands-free conversation (main session only), in the input bar.
+    /// SB_CALL=1 starts it at launch.
+    @State private var voiceMode = VoiceMode()
 
     var body: some View {
         VStack(spacing: 0) {
@@ -65,30 +66,19 @@ struct SessionView: View {
                     }
                 }
             }
-            if let error = error ?? voice.problem {
+            if let error = error ?? voice.problem ?? voiceMode.problem {
                 Text(error).font(.footnote).foregroundStyle(.red).padding(.horizontal)
             }
             composer
         }
         .navigationTitle(session?.label ?? sessionID)
         .navigationBarTitleDisplayMode(.inline)
-        .fullScreenCover(isPresented: $inCall) {
-            CallView(api: api, mainID: sessionID, language: voice.language) { inCall = false }
-        }
         .sheet(isPresented: $showTasks) { AllTasksView(api: api) }
         .toolbar {
             if session?.agent == "main" {
                 ToolbarItem(placement: .topBarTrailing) {
                     Button { showTasks = true } label: { Image(systemName: "list.bullet.rectangle") }
                         .accessibilityLabel("Tasks across channels")
-                }
-                ToolbarItem(placement: .topBarTrailing) {
-                    Button {
-                        voice.stopSpeaking()
-                        inCall = true
-                    } label: { Image(systemName: "phone.fill") }
-                    .accessibilityLabel("Start a voice call")
-                    .disabled(session?.isLive == false)
                 }
             }
             ToolbarItem(placement: .topBarTrailing) { voiceMenu }
@@ -99,7 +89,15 @@ struct SessionView: View {
         .task { await poll(every: 1.5) { await load() } }
         .task { await voiceFileTest() }
         .onAppear { voice.onPause = { Task { await finishTalking() } } }
-        .onDisappear { voice.stopSpeaking() }
+        .onDisappear { voice.stopSpeaking(); voiceMode.stop() }
+        .task {
+            if ProcessInfo.processInfo.environment["SB_CALL"] == "1" { await startVoiceMode() }
+        }
+        // What it heard goes to the chat at once, and so does the answer.
+        .onChange(of: voiceMode.call?.phase) { _, phase in
+            if phase == .ended { voiceMode.stop() }
+            Task { await load() }
+        }
     }
 
     private var voiceMenu: some View {
@@ -119,45 +117,84 @@ struct SessionView: View {
         }
     }
 
+    /// Like Claude Duet's: a rounded field with a mic for dictation, and on
+    /// the right a round button that sends what's typed or, when the field
+    /// is empty, starts a voice conversation right here in the chat.
     private var composer: some View {
-        HStack(alignment: .bottom, spacing: 8) {
-            if voice.state != .idle {
-                Text(voice.transcript.isEmpty ? "Listening… pause to send" : voice.transcript)
-                    .foregroundStyle(voice.transcript.isEmpty ? .secondary : .primary)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(10)
-                    .background(.red.opacity(0.12), in: RoundedRectangle(cornerRadius: 18))
+        Group {
+            if let call = voiceMode.call, voiceMode.active {
+                VoiceBar(call: call) { voiceMode.stop() }
             } else {
-                TextField("Ask the agent…", text: $draft, axis: .vertical)
-                    .focused($typing)
-                    .lineLimit(1...5)
-                    .padding(10)
-                    .background(.quaternary, in: RoundedRectangle(cornerRadius: 18))
-            }
-            // Tap: listen until a short pause, then send. Hold: send on
-            // release (or at a pause). Tap while listening: send now.
-            MicButton(listening: voice.state == .listening) {
-                if voice.state == .listening {
-                    Task { await finishTalking() }
-                } else if voice.state == .idle {
-                    Task { await voice.startListening() }
+                HStack(alignment: .bottom, spacing: 8) {
+                    HStack(alignment: .bottom, spacing: 2) {
+                        if voice.state != .idle {
+                            Text(voice.transcript.isEmpty ? "Listening… pause to send" : voice.transcript)
+                                .foregroundStyle(voice.transcript.isEmpty ? .secondary : .primary)
+                                .frame(maxWidth: .infinity, minHeight: 22, alignment: .leading)
+                                .padding(.vertical, 9)
+                        } else {
+                            TextField(session?.agent == "main" ? "Message the main session" : "Ask the agent…",
+                                      text: $draft, axis: .vertical)
+                                .focused($typing)
+                                .lineLimit(1...5)
+                                .padding(.vertical, 9)
+                        }
+                        // Dictation. Tap: listen until a short pause, then
+                        // send. Hold: send on release. Tap while listening: send now.
+                        MicButton(listening: voice.state == .listening) {
+                            if voice.state == .listening {
+                                Task { await finishTalking() }
+                            } else if voice.state == .idle {
+                                Task { await voice.startListening() }
+                            }
+                        } onRelease: { held in
+                            if held && voice.state == .listening {
+                                Task { await finishTalking() }
+                            }
+                        }
+                        .disabled(session?.isLive == false)
+                    }
+                    .padding(.leading, 14).padding(.trailing, 2)
+                    .background(.quaternary, in: RoundedRectangle(cornerRadius: 22))
+                    rightButton
                 }
-            } onRelease: { held in
-                if held && voice.state == .listening {
-                    Task { await finishTalking() }
-                }
             }
-            .disabled(session?.isLive == false)
-            Button {
-                Task { await send() }
-            } label: {
-                Image(systemName: "arrow.up.circle.fill").font(.system(size: 32))
-            }
-            .disabled(sending || draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                      || session?.isLive == false)
         }
-        .padding()
+        .padding(.horizontal, 12).padding(.vertical, 8)
         .background(.bar)
+    }
+
+    @ViewBuilder private var rightButton: some View {
+        let empty = draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        if empty && session?.agent == "main" && voice.state == .idle {
+            Button { Task { await startVoiceMode() } } label: {
+                Image(systemName: "waveform")
+                    .font(.system(size: 17, weight: .semibold))
+                    .frame(width: 40, height: 40)
+                    .foregroundStyle(Color(uiColor: .systemBackground))
+                    .background(Color(uiColor: .label), in: Circle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Start voice conversation")
+            .disabled(session?.isLive == false)
+        } else {
+            Button { Task { await send() } } label: {
+                Image(systemName: "arrow.up")
+                    .font(.system(size: 17, weight: .bold))
+                    .frame(width: 40, height: 40)
+                    .foregroundStyle(Color(uiColor: .systemBackground))
+                    .background(Color(uiColor: .label).opacity(empty || sending ? 0.3 : 1), in: Circle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Send")
+            .disabled(sending || empty || session?.isLive == false)
+        }
+    }
+
+    private func startVoiceMode() async {
+        voice.stopSpeaking()
+        typing = false
+        await voiceMode.start(api: api, mainID: sessionID, language: voice.language)
     }
 
     private func load() async {
@@ -188,7 +225,7 @@ struct SessionView: View {
         }
         for t in replied where !heard.contains(t.id) {
             heard.insert(t.id)
-            if !inCall { voice.speak(t.reply!) } // the call reads its own
+            if !voiceMode.active { voice.speak(t.reply!) } // voice mode reads its own
         }
         heardReplies = heard
     }
@@ -247,10 +284,10 @@ private struct MicButton: View {
     @State private var pressedAt = Date()
 
     var body: some View {
-        Image(systemName: listening ? "mic.fill" : "mic.circle.fill")
-            .font(.system(size: listening ? 26 : 32))
-            .foregroundStyle(listening ? .white : Color.accentColor)
-            .frame(width: 44, height: 44)
+        Image(systemName: "mic.fill")
+            .font(.system(size: listening ? 15 : 17))
+            .foregroundStyle(listening ? Color.white : Color.secondary)
+            .frame(width: 36, height: 36)
             .background(listening ? Circle().fill(.red) : Circle().fill(.clear))
             .scaleEffect(pressed ? 1.15 : 1)
             .animation(.spring(duration: 0.2), value: pressed)
@@ -302,7 +339,7 @@ struct Exchange: View {
             HStack(spacing: 6) {
                 switch task.status {
                 case "queued": Text("Queued…")
-                case "running": ProgressView(); Text("Working…")
+                case "running": ProgressView(); Text("Thinking…")
                 case "waiting": Image(systemName: "hand.raised.fill"); Text("Waiting for your answer")
                 default: Text(task.note ?? task.status)
                 }

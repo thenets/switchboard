@@ -20,14 +20,14 @@ targets:
         # Only standard TLS (URLSession), which is exempt from export rules.
         ITSAppUsesNonExemptEncryption: false
         UILaunchScreen: {}
-        # A voice call keeps going with the screen locked, like a phone call.
+        # A voice conversation keeps going with the screen locked.
         UIBackgroundModes: [audio]
         UISupportedInterfaceOrientations: [UIInterfaceOrientationPortrait]
         NSCameraUsageDescription: Switchboard uses the camera to scan the pairing code your Mac shows.
         CFBundleURLTypes:
           - CFBundleURLName: org.thenets.switchboard.pair
             CFBundleURLSchemes: [switchboard]
-        NSMicrophoneUsageDescription: Switchboard listens when you tap the mic button, or for the whole of a voice call, to turn what you say into requests for the agent.
+        NSMicrophoneUsageDescription: Switchboard listens when you tap the mic button, or for the whole of a voice conversation, to turn what you say into requests for the agent.
         NSSpeechRecognitionUsageDescription: Switchboard turns your voice into text on this iPhone, to send it to the agent.
         NSLocalNetworkUsageDescription: Switchboard talks to your Switchboard server on the local network.
         # The server has a self-signed certificate, trusted by its pinned key
