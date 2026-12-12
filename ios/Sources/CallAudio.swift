@@ -270,6 +270,14 @@ final class CallAudio {
         engine.mainMixerNode.removeTap(onBus: 0)
         Self.meter(engine.mainMixerNode, into: outLevel)
         if !engine.isRunning { try? engine.start() }
+        // Stopping the engine stops its players, and a stopped player never
+        // finishes what it holds: start them again, or a tone or reply
+        // waits forever (the call stuck on "Connecting"). Voice processing
+        // (barge-in) changes the configuration right after the start.
+        if engine.isRunning {
+            player.play()
+            if speechDone != nil { speechPlayer.play() }
+        }
     }
 
     /// The next recorded question, fed to the gate at real-time pace and
@@ -428,8 +436,15 @@ final class CallAudio {
         }
         guard let buffer = tone(notes) else { return }
         if !player.isPlaying { player.play() }
+        // A tone never holds the call up: if the engine stalls and the
+        // buffer is never played back, go on after its length plus a second.
+        let limit = Double(buffer.frameLength) / toneFormat.sampleRate + 1
         await withCheckedContinuation { (c: CheckedContinuation<Void, Never>) in
-            player.scheduleBuffer(buffer, completionCallbackType: .dataPlayedBack) { _ in c.resume() }
+            let once = ResumeOnce(c)
+            player.scheduleBuffer(buffer, completionCallbackType: .dataPlayedBack) { _ in once.resume() }
+            DispatchQueue.main.asyncAfter(deadline: .now() + limit) {
+                if once.resume() { print("switchboard: call: a tone was never played back, going on") }
+            }
         }
     }
 
@@ -696,5 +711,18 @@ final class ScriptEar: Ear {
         } else if listening {
             stoppedEarly = true
         }
+    }
+}
+
+/// Resumes a continuation once, from whichever side gets there first.
+final class ResumeOnce: @unchecked Sendable {
+    private let lock = NSLock()
+    private var cont: CheckedContinuation<Void, Never>?
+    init(_ c: CheckedContinuation<Void, Never>) { cont = c }
+    /// true if this call resumed it.
+    @discardableResult func resume() -> Bool {
+        lock.lock(); let c = cont; cont = nil; lock.unlock()
+        c?.resume()
+        return c != nil
     }
 }
