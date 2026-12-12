@@ -388,6 +388,32 @@ The main session itself is never mentioned. The rules for the line:
    characters. The template speaks English, or Portuguese when the
    language starts with "pt" or "Portug".
 
+## Diagnostics
+
+Voice diagnostics, so a small voice bug can be read back from logs
+(docs/diagnostics.md).
+
+- `POST /diag` (owner devices only): `{"events": [{...}, ...]}`, a batch of
+  the app's events, each a JSON object with `t` (ISO 8601, ms), `mono`
+  (seconds since the app launched), `conv` (the voice conversation, if any),
+  `ev` and fields. At most 1 MB a body (413 above) and 5000 events a batch
+  (413); events that aren't objects or are over 16 KB are skipped. Answers
+  `{"kept": N}`. Stored, each with `recv` (the server's time it arrived),
+  in `<state>/diag/<device name>/YYYY-MM-DD.jsonl` (UTC day, the name made
+  safe for a folder).
+- The server logs its own voice path in `<state>/diag/server/`: spoken
+  messages in (`srv.msg.in`), voice approvals and goodbye decisions, the
+  voice cleanup's result and time, pastes, `speak` and `voice.end`, the
+  main session's task and status events, SSE clients connecting and
+  leaving, and events dropped for a slow SSE client.
+- Day files older than 7 days are removed (checked at most once an hour,
+  when something is written).
+- `switchboard diag [--client NAME] [--since 10m] [--conv ID] [--follow]`
+  prints both, merged and sorted by time, one line per event. It reads the
+  state folder directly, so it runs on the server's Mac.
+- Never logged: audio, tokens, keys, the pairing link. Texts are logged as
+  their length and first 40 characters.
+
 ## Restarts
 
 `<state>/registry.json` holds sessions and tasks. On start the server checks
