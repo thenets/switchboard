@@ -151,7 +151,7 @@ func TestChannelOnARepoGetsAClone(t *testing.T) {
 // folder under ~/projects is fine, only hidden folders right under the home
 // folder are refused.
 func TestCloneFolderPassesTheSandboxCheck(t *testing.T) {
-	sb := host.Sandbox{SharedRoot: "/Users/luiz"}
+	sb := host.Sandbox{SharedRoot: "/Users/luiz", ProjectsRoot: "/Users/luiz/projects"}
 	if err := sb.CheckProjectDir("/Users/luiz/projects/.switchboard-channels/switchboard-docs"); err != nil {
 		t.Fatal(err)
 	}

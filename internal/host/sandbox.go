@@ -1,6 +1,7 @@
 package host
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -48,7 +49,15 @@ type Sandbox struct {
 	// SharedRoot is the only host folder the Docker VM can see; project
 	// folders must be inside it.
 	SharedRoot string
+	// ProjectsRoot holds the project folders: a worker gets exactly one
+	// folder strictly inside it (never ProjectsRoot itself, never a hidden
+	// folder but the channels' clones). Nothing else on the Mac.
+	ProjectsRoot string
 }
+
+// ChannelsDirName is the hidden folder under ProjectsRoot that holds the
+// channels' clones; it is the one hidden folder a worker may get.
+const ChannelsDirName = ".switchboard-channels"
 
 // DefaultSandbox fits Colima's defaults (home shared into the VM).
 func DefaultSandbox() Sandbox {
@@ -62,6 +71,7 @@ func DefaultSandbox() Sandbox {
 		Memory:      "1g", PIDs: 512,
 		MinAvailable: 640 << 20, // an opencode start peaks near 600 MiB
 		SharedRoot:   home,
+		ProjectsRoot: filepath.Join(home, "projects"),
 	}
 }
 
@@ -168,11 +178,13 @@ func (s Sandbox) CheckImage(image string) error {
 	return nil
 }
 
-// CheckProjectDir refuses folders the VM cannot see, and folders that would
-// expose the home folder or its secrets.
+// CheckProjectDir refuses any folder but one project: a folder strictly
+// inside ProjectsRoot (symlinks resolved), not ProjectsRoot itself, not a
+// hidden folder (except a channel's clone under .switchboard-channels), and
+// inside the folder the Docker VM can see.
 func (s Sandbox) CheckProjectDir(dir string) error {
-	dir = filepath.Clean(dir)
-	root := filepath.Clean(s.SharedRoot)
+	dir = resolve(filepath.Clean(dir))
+	root := resolve(filepath.Clean(s.SharedRoot))
 	rel, err := filepath.Rel(root, dir)
 	if err != nil || rel == "." || strings.HasPrefix(rel, "..") {
 		return fmt.Errorf("a sandboxed project folder must be inside %s, and not %s itself", root, root)
@@ -181,7 +193,34 @@ func (s Sandbox) CheckProjectDir(dir string) error {
 	if strings.HasPrefix(first, ".") || first == "Library" {
 		return fmt.Errorf("refusing to mount %s into a sandbox: it is under ~/%s", dir, first)
 	}
+	if s.ProjectsRoot == "" {
+		return errors.New("no projects folder is set, so no folder may be mounted")
+	}
+	proj := resolve(filepath.Clean(s.ProjectsRoot))
+	rel, err = filepath.Rel(proj, dir)
+	if err != nil || rel == "." || strings.HasPrefix(rel, "..") {
+		return fmt.Errorf("a worker's folder must be one project inside %s (not %s itself, nothing else on this Mac): %s", proj, proj, dir)
+	}
+	parts := strings.Split(rel, string(filepath.Separator))
+	for i, p := range parts {
+		if strings.HasPrefix(p, ".") && !(i == 0 && p == ChannelsDirName && len(parts) > 1) {
+			return fmt.Errorf("refusing hidden folder %s in %s", p, dir)
+		}
+	}
 	return nil
+}
+
+// resolve follows symlinks as far as the path exists, so a link inside the
+// projects folder can't point a worker elsewhere.
+func resolve(p string) string {
+	if r, err := filepath.EvalSymlinks(p); err == nil {
+		return r
+	}
+	parent, base := filepath.Split(p)
+	if parent == "" || parent == p || filepath.Clean(parent) == p {
+		return p
+	}
+	return filepath.Join(resolve(filepath.Clean(parent)), base)
 }
 
 // RunSpec says what one sandboxed session gets.

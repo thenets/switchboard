@@ -1,21 +1,52 @@
 package host
 
 import (
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 )
 
 func TestCheckProjectDir(t *testing.T) {
-	s := Sandbox{SharedRoot: "/Users/luiz"}
-	for _, d := range []string{"/Users/luiz/projects/foo", "/Users/luiz/projects"} {
+	s := Sandbox{SharedRoot: "/Users/luiz", ProjectsRoot: "/Users/luiz/projects"}
+	for _, d := range []string{"/Users/luiz/projects/foo", "/Users/luiz/projects/foo/sub",
+		"/Users/luiz/projects/.switchboard-channels/foo-x"} {
 		if err := s.CheckProjectDir(d); err != nil {
 			t.Errorf("%s refused: %v", d, err)
 		}
 	}
-	for _, d := range []string{"/Users/luiz", "/Users", "/tmp/x", "/Users/luiz/.ssh", "/Users/luiz/.config/x", "/Users/luiz/Library/Keychains", "/Users/luiz/projects/../.aws"} {
+	for _, d := range []string{"/Users/luiz", "/Users", "/tmp/x", "/Users/luiz/.ssh", "/Users/luiz/.config/x",
+		"/Users/luiz/Library/Keychains", "/Users/luiz/projects/../.aws",
+		"/Users/luiz/projects", "/Users/luiz/projects/", "/Users/luiz/Documents", "/Users/luiz/Desktop/x",
+		"/Users/luiz/Downloads", "/Users/luiz/projects/.git", "/Users/luiz/projects/foo/.ssh",
+		"/Users/luiz/projects/.switchboard-channels"} {
 		if err := s.CheckProjectDir(d); err == nil {
 			t.Errorf("%s accepted", d)
 		}
+	}
+	if err := (Sandbox{SharedRoot: "/Users/luiz"}).CheckProjectDir("/Users/luiz/projects/foo"); err == nil {
+		t.Error("accepted a folder with no projects root set")
+	}
+}
+
+func TestCheckProjectDirFollowsSymlinks(t *testing.T) {
+	home := t.TempDir()
+	proj := filepath.Join(home, "projects")
+	if err := os.MkdirAll(filepath.Join(proj, "real"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(home, "Documents"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(home, "Documents"), filepath.Join(proj, "docs")); err != nil {
+		t.Fatal(err)
+	}
+	s := Sandbox{SharedRoot: home, ProjectsRoot: proj}
+	if err := s.CheckProjectDir(filepath.Join(proj, "real")); err != nil {
+		t.Errorf("real project refused: %v", err)
+	}
+	if err := s.CheckProjectDir(filepath.Join(proj, "docs")); err == nil {
+		t.Error("a link from projects to ~/Documents was accepted")
 	}
 }
 
