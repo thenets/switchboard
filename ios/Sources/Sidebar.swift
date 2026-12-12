@@ -223,6 +223,7 @@ struct SidebarView: View {
     @State private var instructionsFor: Channel?
     @State private var customizeFor: Channel?
     @State private var deleting: Channel?
+    @State private var creating = false
     @State private var failure: String?
     @Namespace private var ns
 
@@ -266,6 +267,11 @@ struct SidebarView: View {
         }
         .sheet(item: $customizeFor) { c in
             SidebarCustomizeSheet(channel: c, api: api) { reload() }
+        }
+        .sheet(isPresented: $creating) {
+            NewChannelSheet(api: api, taken: channels.map(\.name), sample: samples) { c in
+                Task { await opened(c) }
+            }
         }
         .alert("Delete #\(deleting?.name ?? "")?", isPresented: Binding(get: { deleting != nil }, set: { if !$0 { deleting = nil } }),
                presenting: deleting) { c in
@@ -420,7 +426,7 @@ struct SidebarView: View {
     }
 
     private var newChannelRow: some View {
-        Button {} label: {
+        Button { creating = true } label: {
             HStack(spacing: 0) {
                 Image(systemName: "plus")
                     .font(.system(size: 21, weight: .light))
@@ -438,6 +444,24 @@ struct SidebarView: View {
         .buttonStyle(.plain)
         .padding(.horizontal, 16)
         .accessibilityIdentifier("sidebar-new-channel")
+    }
+
+    /// After the New channel sheet made one: the list again, the new
+    /// channel chosen, and the sidebar closed once the sheet has gone.
+    private func opened(_ made: CreatedChannel) async {
+        if samples {
+            let c = Self.sample(made.name, "")
+            if !channels.contains(where: { $0.id == c.id }) { channels.append(c) }
+            try? await Task.sleep(for: .milliseconds(350))
+            withAnimation(.snappy(duration: 0.25)) { selected = c }
+            close()
+            return
+        }
+        if let list = try? await api.channels() { withAnimation(.snappy) { channels = list } }
+        try? await Task.sleep(for: .milliseconds(350))
+        guard let c = channels.first(where: { $0.id == made.id }) else { return }
+        withAnimation(.snappy(duration: 0.25)) { selected = c }
+        close()
     }
 
     private func load() async {
