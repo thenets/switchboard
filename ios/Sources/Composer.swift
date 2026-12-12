@@ -71,7 +71,7 @@ struct Composer: View {
                     .padding(.horizontal, 8).padding(.bottom, 8)
             }
             if conversation {
-                VoiceOrb(mood: orbMood, heard: heardWords)
+                VoiceOrb(mood: orbMood, heard: heardWords, loudness: orbLoudness)
                     .transition(.opacity)
             } else if let ended {
                 EndedRow(seconds: ended) { withAnimation(.snappy) { self.ended = nil } }
@@ -142,6 +142,14 @@ struct Composer: View {
         if let mood = demo?.mood { return mood }
         #endif
         return voiceMode.call.map { OrbMood($0.phase) } ?? .connecting
+    }
+    /// The real level for the orb (none in the demo).
+    private var orbLoudness: (@MainActor (Date) -> Double?)? {
+        #if DEBUG
+        if demo != nil { return nil }
+        #endif
+        let mode = voiceMode
+        return { mode.level(at: $0) }
     }
     private var heardWords: String {
         #if DEBUG
@@ -392,6 +400,7 @@ struct Composer: View {
         error = nil
         beforeDictation = draft
         wave.reset()
+        wave.level = voice.level
         await voice.startListening()
     }
 
@@ -498,8 +507,9 @@ struct WaveGlyph: View {
 }
 
 /// What the dictation waveform draws: one sample per tick, newest on the
-/// right; loud ones are bars, quiet ones dots. There is no microphone
-/// level in Voice, so heard words make it loud for a moment.
+/// right; loud ones are bars, quiet ones dots. Each sample is the
+/// microphone's smoothed level (Voice.level); without one, heard words
+/// make it loud for a moment.
 @MainActor
 final class WaveSamples {
     struct Sample { let at: Date; let level: Double }
@@ -517,6 +527,9 @@ final class WaveSamples {
         lastTick = started
     }
 
+    /// The microphone, when there is one.
+    var level: AudioLevel?
+
     func kick() { lastKick = Date() }
 
     /// When the newest sample was taken (a still picture draws up to it).
@@ -529,7 +542,9 @@ final class WaveSamples {
             lastTick += 1 / Self.rate
             let since = lastTick.timeIntervalSince(lastKick)
             var level = 0.0
-            if since < 0.45 {
+            if let meter = self.level {
+                level = meter.smoothed(at: lastTick)
+            } else if since < 0.45 {
                 let env = 1 - since / 0.45
                 level = env * Double.random(in: 0.25...1)
                 if Double.random(in: 0...1) < 0.18 { level = 0 }

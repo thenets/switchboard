@@ -24,6 +24,8 @@ final class Voice {
         didSet { UserDefaults.standard.set(readReplies, forKey: "readReplies") }
     }
 
+    /// The microphone's loudness while listening (the dictation waveform).
+    @ObservationIgnored let level = AudioLevel()
     private let engine = AVAudioEngine()
     private let synth = AVSpeechSynthesizer()
     private var request: SFSpeechAudioBufferRecognitionRequest?
@@ -89,7 +91,8 @@ final class Voice {
             req.addsPunctuation = true
             request = req
 
-            Self.feed(engine.inputNode, into: req)
+            level.reset()
+            Self.feed(engine.inputNode, into: req, level: level)
             engine.prepare()
             try engine.start()
             state = .listening
@@ -163,6 +166,7 @@ final class Voice {
         task = nil
         request = nil
         if engine.isRunning { engine.stop() }
+        level.reset()
         state = .idle
         try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
     }
@@ -201,9 +205,11 @@ final class Voice {
         }
     }
 
-    nonisolated private static func feed(_ input: AVAudioInputNode, into req: SFSpeechAudioBufferRecognitionRequest) {
+    nonisolated private static func feed(_ input: AVAudioInputNode, into req: SFSpeechAudioBufferRecognitionRequest,
+                                         level: AudioLevel) {
         nonisolated(unsafe) let req = req
         input.installTap(onBus: 0, bufferSize: 1024, format: input.outputFormat(forBus: 0)) { buffer, _ in
+            level.measure(buffer)
             req.append(buffer)
         }
     }

@@ -7,18 +7,70 @@ import Speech
 // gets the microphone's buffers, tones played through the same engine, and
 // speech through AVSpeechSynthesizer.
 
+/// How loud something is, for the orb and the dictation waveform (0...1):
+/// written from the audio thread once per buffer, read on the main thread
+/// smoothed (quick to rise, slower to fall), so the drawing doesn't flicker.
+final class AudioLevel: @unchecked Sendable {
+    private let lock = NSLock()
+    private var target = 0.0
+    private var value = 0.0
+    private var last: Date?
+
+    func measure(_ buffer: AVAudioPCMBuffer) { set(Self.loudness(buffer)) }
+
+    func set(_ v: Double) {
+        lock.lock(); target = v; lock.unlock()
+    }
+
+    func reset() {
+        lock.lock(); target = 0; value = 0; last = nil; lock.unlock()
+    }
+
+    /// The level now, eased toward the latest buffer's.
+    func smoothed(at now: Date = Date()) -> Double {
+        lock.lock(); defer { lock.unlock() }
+        let dt = last.map { max(0, now.timeIntervalSince($0)) } ?? 0
+        if last == nil || now > last! { last = now }
+        let tau = target > value ? 0.05 : 0.2
+        value += (target - value) * (1 - exp(-dt / tau))
+        return value
+    }
+
+    /// A buffer's RMS in dB, -55 dB (a quiet room) to -15 dB (speech close
+    /// by) mapped to 0...1.
+    static func loudness(_ b: AVAudioPCMBuffer) -> Double {
+        let n = Int(b.frameLength)
+        guard n > 0 else { return 0 }
+        var sum = 0.0
+        if let f = b.floatChannelData {
+            let c = f[0]
+            for i in 0..<n { let x = Double(c[i]); sum += x * x }
+        } else if let s = b.int16ChannelData {
+            let c = s[0]
+            for i in 0..<n { let x = Double(c[i]) / 32768; sum += x * x }
+        } else {
+            return 0
+        }
+        let db = 20 * log10(max((sum / Double(n)).squareRoot(), 1e-7))
+        return min(1, max(0, (db + 55) / 40))
+    }
+}
+
 /// Where the microphone's buffers go: the current recognition request, or
 /// nowhere (between turns and while the phone talks). Touched from the
-/// audio thread, so it is a lock, not an actor.
+/// audio thread, so it is a lock, not an actor. Every buffer is also
+/// measured, so the orb follows the voice.
 final class Gate: @unchecked Sendable {
     private let lock = NSLock()
     private var request: SFSpeechAudioBufferRecognitionRequest?
+    let level = AudioLevel()
 
     func open(_ r: SFSpeechAudioBufferRecognitionRequest?) {
         lock.lock(); request = r; lock.unlock()
     }
 
     func append(_ buffer: AVAudioPCMBuffer) {
+        level.measure(buffer)
         lock.lock(); let r = request; lock.unlock()
         r?.append(buffer)
     }
@@ -27,8 +79,20 @@ final class Gate: @unchecked Sendable {
 @MainActor
 final class CallAudio {
     let gate = Gate()
+    /// What the phone plays (speech and tones), measured at the mixer.
+    let outLevel = AudioLevel()
+    /// The microphone (or the recorded questions), measured at the gate.
+    var micLevel: AudioLevel { gate.level }
     private let engine = AVAudioEngine()
     private let player = AVAudioPlayerNode()
+    /// Speech, rendered by the synthesizer and played here, not by the
+    /// synthesizer itself, so its level can be read.
+    private let speechPlayer = AVAudioPlayerNode()
+    private var speechFormat: AVAudioFormat?
+    private var speechDone: ((Bool) -> Void)?
+    /// Which speech is current: a cut one's late buffers are dropped.
+    private var speechGen = 0
+    private var speechHeard = false
     private let toneFormat = AVAudioFormat(standardFormatWithSampleRate: 44_100, channels: 1)!
     /// Recorded questions instead of the microphone (SB_CALL_FILES).
     private(set) var files: [URL]
@@ -53,6 +117,8 @@ final class CallAudio {
         try session.setActive(true)
         engine.attach(player)
         engine.connect(player, to: engine.mainMixerNode, format: toneFormat)
+        engine.attach(speechPlayer)
+        speechFormat = nil
         if usesMicrophone {
             let format = engine.inputNode.outputFormat(forBus: 0)
             guard format.sampleRate > 0, format.channelCount > 0 else {
@@ -62,6 +128,7 @@ final class CallAudio {
         }
         engine.prepare()
         try engine.start()
+        Self.meter(engine.mainMixerNode, into: outLevel)
         running = true
         watch()
     }
@@ -71,9 +138,13 @@ final class CallAudio {
         observers = []
         gate.open(nil)
         if usesMicrophone { engine.inputNode.removeTap(onBus: 0) }
+        engine.mainMixerNode.removeTap(onBus: 0)
+        stopSpeech()
         player.stop()
         engine.stop()
         running = false
+        gate.level.reset()
+        outLevel.reset()
         try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
     }
 
@@ -107,6 +178,8 @@ final class CallAudio {
             let format = engine.inputNode.outputFormat(forBus: 0)
             if format.sampleRate > 0 { Self.tap(engine.inputNode, format: format, into: gate) }
         }
+        engine.mainMixerNode.removeTap(onBus: 0)
+        Self.meter(engine.mainMixerNode, into: outLevel)
         if !engine.isRunning { try? engine.start() }
     }
 
@@ -152,6 +225,107 @@ final class CallAudio {
         input.installTap(onBus: 0, bufferSize: 1024, format: format) { buffer, _ in
             gate.append(buffer)
         }
+    }
+
+    nonisolated private static func meter(_ mixer: AVAudioMixerNode, into level: AudioLevel) {
+        mixer.installTap(onBus: 0, bufferSize: 1024, format: nil) { buffer, _ in
+            level.measure(buffer)
+        }
+    }
+
+    // MARK: speech
+
+    /// Renders the utterance with the synthesizer and plays it through the
+    /// engine; returns when it has been heard (true), or false if nothing
+    /// could be rendered (the caller then lets the synthesizer speak).
+    func speak(_ u: AVSpeechUtterance, with synth: AVSpeechSynthesizer) async -> Bool {
+        guard running else { return false }
+        stopSpeech()
+        speechGen += 1
+        let gen = speechGen
+        speechHeard = false
+        return await withCheckedContinuation { (c: CheckedContinuation<Bool, Never>) in
+            speechDone = { c.resume(returning: $0) }
+            let chunks = AsyncStream<SpeechChunk> { cont in Self.render(u, with: synth, into: cont) }
+            Task { await self.play(chunks, gen: gen) }
+            // Nothing at all within a few seconds: give up on rendering.
+            Task { [weak self] in
+                try? await Task.sleep(for: .seconds(4))
+                guard let self, self.speechGen == gen, !self.speechHeard else { return }
+                self.finishSpeech(false, gen: gen)
+            }
+        }
+    }
+
+    /// Cuts the speech now (the call's `stop()`).
+    func stopSpeech() {
+        speechPlayer.stop()
+        finishSpeech(true, gen: speechGen)
+    }
+
+    private func finishSpeech(_ played: Bool, gen: Int) {
+        guard gen == speechGen, let done = speechDone else { return }
+        speechDone = nil
+        done(played)
+    }
+
+    private func play(_ chunks: AsyncStream<SpeechChunk>, gen: Int) async {
+        var held: AVAudioPCMBuffer?
+        func current() -> Bool { gen == speechGen && speechDone != nil }
+        for await chunk in chunks {
+            guard current() else { return } // cut, or a newer one
+            guard let buffer = chunk.buffer.flatMap(Self.playable) else { continue }
+            speechHeard = true
+            if let h = held { schedule(h, last: false, gen: gen) }
+            held = buffer
+        }
+        guard current() else { return }
+        guard let last = held else { return finishSpeech(false, gen: gen) }
+        schedule(last, last: true, gen: gen)
+    }
+
+    private func schedule(_ buffer: AVAudioPCMBuffer, last: Bool, gen: Int) {
+        if speechFormat != buffer.format {
+            engine.disconnectNodeOutput(speechPlayer)
+            engine.connect(speechPlayer, to: engine.mainMixerNode, format: buffer.format)
+            speechFormat = buffer.format
+        }
+        if last {
+            Self.schedule(buffer, on: speechPlayer) { [weak self] in self?.finishSpeech(true, gen: gen) }
+        } else {
+            speechPlayer.scheduleBuffer(buffer)
+        }
+        if !speechPlayer.isPlaying { speechPlayer.play() }
+    }
+
+    nonisolated private static func schedule(_ buffer: AVAudioPCMBuffer, on player: AVAudioPlayerNode,
+                                             then: @escaping @MainActor () -> Void) {
+        player.scheduleBuffer(buffer, completionCallbackType: .dataPlayedBack) { _ in
+            Task { @MainActor in then() }
+        }
+    }
+
+    /// Calls back from the synthesizer's own thread; the last chunk is empty.
+    nonisolated private static func render(_ u: AVSpeechUtterance, with synth: AVSpeechSynthesizer,
+                                           into cont: AsyncStream<SpeechChunk>.Continuation) {
+        synth.write(u) { buffer in
+            let pcm = buffer as? AVAudioPCMBuffer
+            if let pcm, pcm.frameLength > 0 {
+                cont.yield(SpeechChunk(buffer: pcm))
+            } else {
+                cont.finish()
+            }
+        }
+    }
+
+    /// The synthesizer may hand 16-bit samples; the player takes floats.
+    nonisolated private static func playable(_ b: AVAudioPCMBuffer) -> AVAudioPCMBuffer? {
+        if b.format.commonFormat == .pcmFormatFloat32 && !b.format.isInterleaved { return b }
+        guard let to = AVAudioFormat(standardFormatWithSampleRate: b.format.sampleRate, channels: b.format.channelCount),
+              let conv = AVAudioConverter(from: b.format, to: to),
+              let out = AVAudioPCMBuffer(pcmFormat: to, frameCapacity: b.frameLength) else { return nil }
+        do { try conv.convert(to: out, from: b) } catch { return nil }
+        return out
     }
 
     // MARK: tones
@@ -300,6 +474,11 @@ extension Heard {
     }
 }
 
+/// One buffer from the synthesizer, handed across threads.
+struct SpeechChunk: @unchecked Sendable {
+    let buffer: AVAudioPCMBuffer?
+}
+
 // MARK: - mouth
 
 @MainActor
@@ -326,19 +505,30 @@ final class SpeechMouth: Mouth {
     }
 
     func say(_ text: String) async {
-        let u = AVSpeechUtterance(string: text)
-        u.voice = Voice.bestVoice(for: Voice.languageCode(of: text) ?? Locale.current.identifier)
-        u.prefersAssistiveTechnologySettings = false
-        let id = ObjectIdentifier(u)
-        await withCheckedContinuation { c in
-            waiting[id] = c
-            synth.speak(u)
+        // Through the call's engine, so the orb can follow the voice; if the
+        // synthesizer renders nothing, it speaks it itself as before.
+        if await !audio.speak(utterance(text), with: synth) {
+            print("switchboard: speech not rendered; the synthesizer speaks it")
+            let u = utterance(text)
+            let id = ObjectIdentifier(u)
+            await withCheckedContinuation { c in
+                waiting[id] = c
+                synth.speak(u)
+            }
         }
         // The room's echo of the last word, before the microphone opens.
         try? await Task.sleep(for: .milliseconds(250))
     }
 
+    private func utterance(_ text: String) -> AVSpeechUtterance {
+        let u = AVSpeechUtterance(string: text)
+        u.voice = Voice.bestVoice(for: Voice.languageCode(of: text) ?? Locale.current.identifier)
+        u.prefersAssistiveTechnologySettings = false
+        return u
+    }
+
     func stop() {
+        audio.stopSpeech()
         synth.stopSpeaking(at: .immediate)
         // Cut before it started, there may be no callback: resume all.
         let all = waiting.values

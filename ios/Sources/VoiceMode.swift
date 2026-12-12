@@ -17,6 +17,9 @@ final class VoiceMode {
     /// When the conversation started (for "Conversation ended · 15s").
     private(set) var startedAt: Date?
     private var audio: CallAudio?
+    /// The microphone or recorded questions reach the audio engine (not
+    /// with SB_CALL_SAY, which has no audio in).
+    private var measuresInput = false
 
     var active: Bool { call != nil && call?.phase != .ended }
 
@@ -55,10 +58,22 @@ final class VoiceMode {
         audio.onInterruption = { began in call.muted = began }
         self.audio = audio
         self.call = call
+        measuresInput = audio.usesMicrophone || !files.isEmpty
         startedAt = Date()
         UIApplication.shared.isIdleTimerDisabled = true
         call.start()
         print("switchboard: voice mode started (microphone: \(audio.usesMicrophone), files: \(files.count))")
+    }
+
+    /// How loud the turn is, for the orb: the microphone while he talks,
+    /// the playback while the reply is read. nil: nothing to measure.
+    func level(at now: Date) -> Double? {
+        guard let audio, let call else { return nil }
+        switch call.phase {
+        case .speaking: return audio.outLevel.smoothed(at: now)
+        case .listening, .asking: return measuresInput ? audio.micLevel.smoothed(at: now) : nil
+        default: return nil
+        }
     }
 
     /// Ends it; returns how long it lasted (nil if it never started).
@@ -109,8 +124,12 @@ enum OrbMood: Equatable {
 /// bar; "Connecting…" 16 pt above the bar).
 struct VoiceOrb: View {
     let mood: OrbMood
-    /// Changes whenever new words are heard: the dotted line jumps.
+    /// Changes whenever new words are heard: the dotted line jumps (when
+    /// there is no `loudness` to follow).
     let heard: String
+    /// The real audio level, 0...1 (VoiceMode.level): the microphone while
+    /// listening, the playback while speaking.
+    var loudness: (@MainActor (Date) -> Double?)? = nil
 
     static let dim = Color(red: 126 / 255, green: 68 / 255, blue: 52 / 255)
     static let bright = Color(red: 212 / 255, green: 106 / 255, blue: 77 / 255)
@@ -187,7 +206,8 @@ struct VoiceOrb: View {
             // 15 short pills 5.75 pt apart; the middle ones grow (up to
             // 26 pt) while words arrive.
             let pitch: CGFloat = 5.75
-            let loud = level.value(at: Date(timeIntervalSinceReferenceDate: t))
+            let now = Date(timeIntervalSinceReferenceDate: t)
+            let loud = loudness?(now) ?? level.value(at: now)
             for i in -7...7 {
                 let x = c.x + CGFloat(i) * pitch
                 guard abs(x - c.x) <= half + 0.5 else { continue }
@@ -202,7 +222,10 @@ struct VoiceOrb: View {
             // Flat outside the disc; inside it, a tall squiggle (about four
             // peaks) that leans and swells as the words go by.
             var p = Path()
-            let amp = 15 + 3 * sin(t * 2.3) * sin(t * 0.83)
+            // Its height follows the voice being played (about 15 pt while
+            // it talks, lower in the gaps between words).
+            let voice = loudness?(Date(timeIntervalSinceReferenceDate: t)).map { 6 + 11 * min(1, $0) } ?? 15
+            let amp = voice + 3 * sin(t * 2.3) * sin(t * 0.83)
             let steps = 220
             for s in 0...steps {
                 let x = -half + CGFloat(s) / CGFloat(steps) * half * 2
@@ -230,8 +253,8 @@ struct VoiceOrb: View {
     }
 }
 
-/// A stand-in for a microphone level: no level reaches the UI, so each
-/// newly heard word kicks it up and it decays.
+/// A stand-in level for when there is no audio to measure (the demo
+/// switch, SB_CALL_SAY): each newly heard word kicks it up and it decays.
 @MainActor
 final class LevelMeter {
     private var kicks: [Date] = []
