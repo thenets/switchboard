@@ -253,6 +253,25 @@ edge is at x = 386, `marginScreen` (16) from the screen edge. It floats about
 | Chip | A capsule **123 × 22 pt**, fill **#3A3736** (component-only). 8 pt from the preview's sides, and 7.7 pt from the card's bottom edge. Its content is `chevron.left.forwardslash.chevron.right` (<>, 10 pt wide), 6.3 pt from the chip's leading edge, then 7 pt of space, then the session title in `caption2` semibold (11), white, truncated at the tail ("DedNets-mono…"). 22 pt of preview is left clear above the chip. |
 | Shadow | Faint (foundations §3.6). It darkens `card` (#202020) to #1C1C1C up to about 8 pt below the card, and to #1E1E1E about 6 pt to the side. That is black at about **15–20 %**, with a radius of about 8 pt and y about 3 pt (estimated from a low-contrast background). |
 
+#### 3.12a Working card (dark variant, second recording)
+
+Added from `video2-motion.md` §2, §6.15–6.17 (66–75 s of the second
+recording). When the session in front of the deck is **working** rather than
+waiting, the card has no orange frame or header. Re-measured on the frames at
+67.0 s and 71.6–72.6 s (channel screen):
+
+| Part | Value |
+|---|---|
+| Size and place | The same as the needs-you card: 144 × 216, x 242–386, top **122** on a channel (video2-motion.md's "x 244–388, top ≈ 119" is the same card within the detector's error) |
+| Fill | `bg` (#0E0E0E, read #0E0E0E / #0E0E0C) all the way to the top: the live preview fills the card from the top edge |
+| Rim | 1 px, read #41413F ≈ `chipStroke` (#404040) |
+| Corner radius | `radiusFloating` (18) |
+| × disc | 20.5 pt, centred (20, 20) from the card's top-left, as on the needs-you card; fill read #3A3736 (the chip's fill, translucent glass over the preview, component-only) |
+| ‹ › discs | ≈ 30 pt, on the left and right edges over the card's vertical middle; fill read #464342 (component-only); white chevrons. 44 pt hit areas |
+| Chip | Two lines: "<> Switchboard s…" (`caption2` semibold, white, truncated at the tail) over "**Working**" (`caption2`, `textSecondary`). ≈ 128 × 36 pt (x 250–378, y 294–330: 8 pt from the card's sides and bottom), fill #3A3736 like the one-line chip |
+| Count badge | A **20 pt** disc centred at (380, 128), i.e. ≈ 6 pt inside the card's top-right corner, overhanging it. Fill read **#B05035** in every frame (12 frames, 71.6–72.6 s): exactly `accentDot`, **not** `destructive` (#FD4B51). The "red" of the earlier notes is this orange. White "1", `caption` semibold (12). It is the number of sessions that need you, shown while a non-waiting session is in front. It does **not** pulse (constant across the frames) |
+| Shadow | As the needs-you card |
+
 ### 3.13 Strip (tucked card)
 
 | Part | Value |
@@ -301,10 +320,18 @@ edge is at x = 386, `marginScreen` (16) from the screen edge. It floats about
   - *opened*: zoomed into the session page.
 
   The card is not in the tree when no session needs Luiz.
-- **Card colour.** It always pulses (§6.1), both as a card and as a strip.
+- **Card variant** (second recording, `video2-motion.md` §4):
+  - *needs you*: the orange card (§3.12), when the session in front waits;
+  - *working*: the dark card with a count badge (§3.12a), when the session in
+    front is working and another one needs you. The badge counts the waiting
+    sessions (`accentDot`).
+  With two or more sessions in the deck, ‹ › shuffle between them (§6.5).
+- **Card colour.** The needs-you card always pulses (§6.1), both as a card
+  and as a strip. The working card and its badge do not pulse.
 - **Not seen in the video:** an empty chat, loading, failure, the keyboard over
   the chat (that belongs to the composer doc), a pressed chip, the arrows on
-  the card, a second waiting session.
+  the card, a second waiting session. (The second recording shows the ‹ ›
+  arrows and a second session in the deck: §3.12a, §6.5.)
 
 ---
 
@@ -313,7 +340,7 @@ edge is at x = 386, `marginScreen` (16) from the screen edge. It floats about
 | Target | Gesture | Result |
 |---|---|---|
 | Channel tag "#infra ›" | tap | Opens that channel (inferred, not shown) |
-| Sent row | tap | Opens that session (inferred from the ›) |
+| Sent row | tap | Opens the **message Details** sheet (a large floating sheet, `motion.sheet`), not the session; its "Open session" dismisses the sheet, then slides the session page up (`motion.slideUp`). Seen in the second recording, `video2-motion.md` §5, §6.1–6.3; sessions.md §2 |
 | Needs row | tap | Opens that session (inferred) |
 | Link with ◯ | tap | Opens the linked session (inferred) |
 | Quick-reply chip | tap | Sends that answer (not shown in the video); `motion.press` |
@@ -326,7 +353,8 @@ edge is at x = 386, `marginScreen` (16) from the screen edge. It floats about
 | Modal card | tap | Zooms into the session page (73.9 s), `motion.zoom` |
 | Modal Close, ×, backdrop | tap | Collapses the modal (not exercised in the video) |
 | Modal … | tap | A menu (not shown) |
-| Card drag, snap to an edge, ‹ › arrows | — | **Not in the video**. See §8. |
+| Card ‹ / › | tap | **Shuffles** to the previous / next session in the deck (second recording, 72.7–74.8 s), `motion.shuffle`, §6.5 |
+| Card drag, snap to an edge | — | **Not in either video**. See §8. |
 
 ---
 
@@ -349,6 +377,8 @@ foundations §6; the curves are specified in motion.md.
 | Message arrival (§6.8) | `motion.instant` |
 | ↓ button show and hide (§6.8) | `motion.fade` |
 | Chip press (§6.9, not in the video) | `motion.press` |
+| Card-to-card shuffle with ‹ › (§6.5, second recording) | `motion.shuffle` |
+| Working card's badge fade during the shuffle (§6.5) | `motion.fade` |
 
 ### 6.1 Needs-you pulse
 
@@ -435,13 +465,47 @@ foundations §6; the curves are specified in motion.md.
   - the orange face fades out between 17 and 100 ms;
   - the header text fades in between 83 and 183 ms;
   - the preview shows through as the face goes.
+- **Second recording** (`video2-motion.md` §6.15, strip → working card, 66.05
+  and 71.28 s): read ≈ 480 ms to arrive with a ≈ 5 pt overshoot, best fit
+  `.spring(duration: 0.74, bounce: 0.26)` (rms 0.016). That track is a
+  two-detector estimate across the face change, with a gap. **This table's
+  values are kept** (`motion.float`); video 2's reading is noted only.
 
-### 6.5 "Flip"
+### 6.5 "Flip" and the card-to-card shuffle
 
 The timeline's "flips and tucks" is the **face swap** described in §6.3: the
 content face cross-fades into the orange strip face while the card slides. No
-3D flip and no card-to-card shuffle appear in the video. Only one session
-waits, and the count is 1. Treat §6.3 and §6.4 as the flip.
+3D flip appears in either video. In the first video only one session waits
+(count 1), so §6.3 and §6.4 are the flip.
+
+**Card-to-card shuffle (second recording, `video2-motion.md` §6.17).** This
+corrects the earlier "no card-to-card shuffle": with two sessions in the deck
+(the dark working card, §3.12a, and the orange needs-you card), ‹ and › on the
+front card shuffle between them (72.67, 73.82, 74.8 s).
+
+- **The deck at rest:** the card behind sits at **scale 0.94**, **≈ 10 pt
+  lower**, and tilts **≈ 1.5°** while it moves (tilt ≤ 2°).
+- **Out** (≈ 180 ms): the **back** card slides out from under the front card
+  toward the arrow's side (‹ → left), its left edge 229 → 104 pt (−125 pt),
+  still behind (0.94, 10 pt lower, ≈ 1.5° tilt).
+  `.spring(duration: 0.35, bounce: 0.27)` (rms 0.008).
+- **Swap and in** (≈ 330 ms): the z-order flips at the apex; that card comes
+  to the front, scales to 1, straightens, rises 10 pt and slides back (104 →
+  244 pt). The old front card drops back to 0.94 behind it.
+  `.spring(duration: 0.45, bounce: 0.18)` (rms 0.004). Total ≈ 520 ms.
+- **›** mirrors it (the front card leaves to the right); its fit
+  `.spring(duration: 0.42, bounce: 0.23)` (rms 0.007) is the same token.
+- The ‹ › discs stay put on top. The count badge fades out during the swap and
+  back in after it (`motion.fade`).
+- **Token: `motion.shuffle`** (out 0.35/0.27, in 0.45/0.18).
+
+| out, t (ms) | 32 | 48 | 65 | 82 | 98 | 115 | 132 | 148 | 165 | 182 |
+|---|---|---|---|---|---|---|---|---|---|---|
+| progress | .11 | .26 | .39 | .51 | .63 | .73 | .81 | .89 | .94 | .99 |
+
+| in, t (ms) | 22 | 55 | 88 | 122 | 155 | 188 | 222 | 255 | 288 | 322 |
+|---|---|---|---|---|---|---|---|---|---|---|
+| progress | .04 | .20 | .39 | .56 | .71 | .83 | .90 | .95 | .99 | 1.0 |
 
 ### 6.6 Card appearance
 
@@ -458,6 +522,13 @@ waits, and the count is 1. Treat §6.3 and §6.4 as the flip.
 - **Curve:** a fast-start spring, the iOS zoom navigation transition. **Token:
   `motion.zoom`** (system `.navigationTransition(.zoom)`; by hand
   `.spring(duration: 0.4, bounce: 0.05)`).
+- **Second recording** (`video2-motion.md` §6.14, §6.16): the card → page zoom
+  read `.spring(duration: 0.43, bounce: 0.16)` (rms 0.019, estimated from
+  frames); video 1's `.spring(duration: 0.38, bounce: 0.06)` (sessions.md §2,
+  a cleaner track) **is kept**. New details: the dismissed page lands wherever
+  the card is, **including the strip** when it is tucked (the zoom then ends as
+  a tuck), and on the way in the card's chip **detaches**, sliding ≈ 40 pt down
+  and fading over ≈ 120 ms on its own.
 - **At the same time:**
   - the orange frame and header fade in over the last 40 % of the motion;
   - the page's composer ("Message <agent>") fades out;
@@ -659,6 +730,9 @@ polish (<1 pt, a small tint, estimated values).
     the design is `motion.fade` with a 0.9 scale (estimated), §6.8.
 30. **[P3]** Inline code is 14 pt mono on white at 7 %; the design is `mono`
     on `cardGrouped` with `radiusSmall` (read only in the card preview), §3.2.
+31. **[P1]** The sent row opens the session directly (`open(Route(id:))`); the
+    design opens the **message Details** sheet first, §5 (second recording,
+    `video2-motion.md` §6.1–6.2).
 
 **File: `ios/Sources/Floating.swift`**
 
@@ -734,6 +808,23 @@ polish (<1 pt, a small tint, estimated values).
     hairline (#B8715C) about 0.33 pt over a 2 pt orange frame, §3.12.
 18. **[P3]** `FloatLayout.margin` is 8 while `FloatingSessions.edge` is 16; the
     design shows only `marginScreen` 16, §3.12.
+19. **[P1]** Every card is the orange needs-you card (`NeedsYouCard`); the
+    design adds the dark **working** variant (no header, preview from the top,
+    two-line chip "… / Working") with a 20 pt `accentDot` count badge on its
+    top-right corner, §3.12a (second recording).
+20. **[P1]** `flip(_:)` moves the **front** card out by 0.6 × width with an 8°
+    tilt (`easeIn(0.16)`), then reorders with `.spring(0.4, 0.25)`; the
+    design slides the **back** card out from under it (−125 pt, ≈ 1.5° tilt,
+    0.94 → 1) and brings it to the front, `motion.shuffle` (out 0.35/0.27, in
+    0.45/0.18), tilt ≤ 2°, §6.5. The deck's resting values (0.94 scale, 8 pt
+    lower in code vs ≈ 10 measured) already match within error.
+21. **[P2]** The count badge does not fade out during the shuffle and back in
+    after it (`motion.fade`), §6.5.
+22. **[P3]** The deck's back card is 8 pt lower in code; the second recording
+    reads ≈ 10 pt, §6.5.
+23. **[P3]** During the card → page zoom the chip does not leave on its own;
+    the design slides it ≈ 40 pt down and fades it over ≈ 120 ms
+    (`.transition(.offset(y: 40).combined(with: .opacity))`), §6.6.
 
 ---
 
@@ -742,9 +833,9 @@ polish (<1 pt, a small tint, estimated values).
 1. **Drag and snap to an edge.** The card is never dragged in the video. Keep
    the current behaviour: it settles against the nearer side, and a fling past
    40 % of the card's width tucks it. Use `motion.float` for the settle.
-2. **Side arrows ‹ ›** for flipping between several waiting sessions. Not
-   shown: only one session waited (count 1). Keep the code's 26 pt see-through
-   discs on the card's sides.
+2. **Side arrows ‹ ›** for flipping between several waiting sessions.
+   Answered by the second recording: ≈ 30 pt discs on the card's sides, a
+   two-phase shuffle (§3.12a, §6.5). Still open: a deck of three or more.
 3. **What × on the card does.** It is never tapped. Assume it tucks.
 4. **The modal's Close, × and … and the backdrop tap** are never used. The
    collapse animation and the … menu are unknown.

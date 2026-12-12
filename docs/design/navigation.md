@@ -221,6 +221,7 @@ token next to each fitted curve.
 | Background behind a partial sheet | The app scales by `backdropScale`: system, and it depends on the sheet's height. Behind Customize it is ≈ 0.905–0.906 (left edge x ≈ 19, top y ≈ 53); behind More and Add to chat 0.920; behind the task page 0.893. Its corners round to `radiusDisplay` (62, ≈ 56 after scaling); it dims (`dimSheet`); `backdrop` black around it. Use the system `.sheet`. |
 | Sheet on a keyboard-focused field (Instructions, 156.7 s) | Grows to full height as the keyboard rises: the scaled background disappears (156.73 s) and the sheet covers the screen to the status bar. |
 | Full-screen page (session page, 70 s) | Covers everything, on `bg`. **Grabber** `sizeGrabberPage`: 36 × 5 capsule at x 183–219, **y 66–71** (just below the island), `textTertiary` (#7D7A75). Its top bar (‹, two-line title, …) sits below the grabber. |
+| Sheet detents (second recording, `video2-motion.md` §2, §6.5–6.7) | The `marginSheet` insets hold at the **medium** detent (detail sheets: top ≈ 416, grabber centre 422) and for the large message Details sheet (x 8–394, top 97.3, bottom 866). **Detail sheets (tool output: Bash, ReadNotifications) at the large detent go edge to edge**: no insets, no visible grabber, the title at 93.7; the backdrop is covered. Behind a medium detail sheet the session page scales to ≈ 0.924. A fast release overshoots large by ≈ 9 pt; a slow release below medium snaps back to medium. All `motion.sheet` (system detents). |
 | Sheet over a full-screen page (More, 82 s) | The same floating sheet (`marginSheet` insets, `sizeGrabber` at its top centre); the page behind scales by `backdropScale` (0.920 here) and dims, and its own grabber stays visible. |
 | Sessions cover (laptop button, 124 s) | A full-screen cover: full width, slides up from the bottom over the unscaled page behind, with `scrimCover` (black 0.24). Slides down on ×. Not a zoom (§6.8). |
 | Zoom page (the access page from the logo) | Full screen. It grows out of the logo and shrinks back into it (§6.8). It has a "‹" at the top left. |
@@ -277,6 +278,7 @@ the screenshot (Tasks tab).
 | Menu item | Destructive | "Delete": text and icon `destructive` (system red; measured #FF434C). |
 | Sheet | Partial | Floating, `marginSheet` (8) insets; the background scales by `backdropScale` (system, height-dependent: 0.905–0.906 behind Customize). |
 | | Keyboard | Full height; the background is covered. |
+| | Detail sheet, large detent | Edge to edge: no insets, no visible grabber, the backdrop covered (second recording, §3.5). At medium it floats with `marginSheet` insets. |
 | Sessions | Presented | Full-screen cover over `scrimCover` (black 0.24); the page behind is not scaled. |
 
 ---

@@ -201,11 +201,18 @@ earlier.)
 ## 2. Session page
 
 ### Purpose
-One worker session's transcript and an input to reply to it. In the video it always
-opens from the floating "needs you" card, never from the Sessions sheet. It opens at
+One worker session's transcript and an input to reply to it. In the first video it
+always opens from the floating "needs you" card, never from the Sessions sheet. It opens at
 70 s, is dismissed by a swipe at 84.7 s, and opens again at 168 s. The keyboard is up
 from 171 to 173 s. It has a grabber, so it is presented (a full-height card), not
 pushed.
+
+**Two entrances** (second recording, `video2-motion.md` §6.2–6.3, §6.16): the page
+**zooms out of the floating card** when there is a source card (`motion.zoom`, below),
+and **slides up from the bottom** when there is none (`motion.slideUp`), e.g. "Open
+session" on the message Details sheet. Both are one zoom cover; with no source on
+screen iOS falls back to the slide. Dismiss always flies back into the card **or the
+strip**, wherever the card is at that moment.
 
 ### Anatomy
 
@@ -275,7 +282,8 @@ chips are the styles seen. The user's own messages are not seen on this page.
 - **‹:** closes the page. Not tapped in the video.
 - **…:** opens the More sheet (80 s).
 - **Swipe down anywhere on the page (84.7 s):** interactive dismiss. The page follows
-  the finger, shrinks, and on release flies back into the floating card.
+  the finger, shrinks, and on release flies back into the floating card, or into the
+  strip if the card is tucked (second recording).
 - **Tap the composer:** keyboard up, as described above.
 
 ### Motion
@@ -301,6 +309,36 @@ chips are the styles seen. The user's own messages are not seen on this page.
   `.spring(duration: 0.38, bounce: 0.06)` (error 2.7e-4). Ease-out (0.29 s) fits 20×
   worse. No visible overshoot. **Chosen token: `motion.zoom`** (system; by hand
   `.spring(duration: 0.4, bounce: 0.05)`).
+- **Second recording** (`video2-motion.md` §6.16, 67.33 s, the dark working card):
+  read `.spring(duration: 0.43, bounce: 0.16)` (rms 0.019, ≈ 300 ms to 99 %), tracked
+  by the page's text margin and estimated from frames. The same transition within the
+  error; **this section's 0.38/0.06 is kept** (the cleaner track). New detail: the
+  card's chip detaches, sliding ≈ 40 pt down and fading over ≈ 120 ms on its own
+  (chat.md §6.6); the chat behind dims a little.
+
+#### Present with no source card (slide up from the bottom)
+- **Token:** `motion.slideUp` (`.spring(duration: 0.39, bounce: 0.06)`, scrim ≈ 0.33,
+  no scale). Second recording, `video2-motion.md` §6.2–6.3.
+- **Trigger:** "Open session" on the message Details sheet (a "Sent to" row's sheet,
+  5.82 s). There is no card to grow from.
+- **Sequence:** the Details sheet dismisses first (5.83–6.20 s, `motion.sheet`), then
+  **≈ 230 ms with nothing moving**, then the page starts rising (6.43 s). Tap → page
+  moving ≈ 610 ms. Not cross-faded or chained: dismiss, wait for the sheet's
+  `onDismiss`, then present.
+- **What moves:** the page slides up from below the screen as a full-height card with
+  rounded top corners; its grabber settles at y 68.7 (`sizeGrabberPage`). The chat
+  behind **dims** (a black scrim ≈ 0.33: chat text 183 → 123) and **does not scale**.
+  Content: a spinner for ≈ 300 ms, then the transcript, the composer and the subtitle's
+  "· Working" in one frame.
+- **Tracked:** the page's ‹ top, 2885 → 263 px; ≈ 400 ms to 99 %; fit
+  `.spring(duration: 0.39, bounce: 0.06)` (rms 0.002). No visible overshoot.
+
+| t (ms) | 85 | 102 | 118 | 135 | 152 | 168 | 185 | 202 | 218 | 252 | 285 | 318 | 352 | 402 |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| progress | .407 | .503 | .585 | .666 | .727 | .778 | .823 | .862 | .896 | .938 | .965 | .982 | .991 | .997 |
+
+- **Dismiss:** the same interactive dismiss as below; it lands on the floating card or
+  the strip, not back at the bottom.
 
 #### Dismiss (swipe down → back into the card), interactive
 - **Trigger:** a drag down on the page at 84.73 s.
@@ -315,6 +353,11 @@ chips are the styles seen. The user's own messages are not seen on this page.
   about 100 ms, and the card settles with a small spring (≈ 200 ms). From release to
   rest is ≈ 400 ms. This is the system zoom transition's interactive dismiss
   (`motion.zoom`); do not build it by hand.
+- **Second recording** (`video2-motion.md` §6.14, 63.27 s and 68.47 s): the clamp is
+  confirmed (≈ 0.70). The page lands on the card's **current** place: with the card
+  tucked it lands on **the strip**, and the zoom ends as a tuck (the orange face
+  fades in at ≈ 230–330 ms, settled by ≈ 370 ms). This also applies to a page that
+  entered by sliding up.
 
 #### Push / pop from the Sessions sheet
 **Not in the video.** No row was tapped. See Open questions.
@@ -689,7 +732,7 @@ straight away, so the keyboard rises with the sheet.
 
 ## 6b. New channel sheet (decided by Luiz, not in the video)
 
-**Derived, not measured.** The reference video never creates a channel. Luiz chose
+**Derived, not measured. On the design-system tokens (README, "New channel sheet").** The reference video never creates a channel. Luiz chose
 the shape on 2026-12-12: a bottom sheet from the sidebar's "+ New channel" row with
 three fields (name, project folder, agent), medium and large detents, and the folder
 picked on a screen pushed inside the sheet. Every value below is borrowed from the
@@ -705,7 +748,7 @@ Make a channel: `POST /channels` with `{name, folder, topic, agent}`. Agents com
 ### Anatomy
 
 ```
- medium detent (floating, 8 pt insets, page behind scaled ≈ 0.92 and dimmed)
+ medium detent (floating, `marginSheet` insets, page behind at `backdropScale` and dimmed)
  ┌────────────────────────────────────────┐
  │ (Cancel)      New channel     (Create) │ Create dimmed until valid
  │                                        │
@@ -741,21 +784,21 @@ Make a channel: `POST /channels` with `{name, folder, topic, agent}`. Agents com
 
 | Part | Value | Borrowed from |
 |---|---|---|
-| Sheet | `.presentationDetents([.medium, .large])`, system iOS 26 floating sheet (8 pt insets, system radius), fill `#151515`, no drag indicator | Customize, Add to chat |
-| Header | Cancel and Create glass capsules, 40 tall, 16 pt side padding, fill `#2B2B2B`→`#343434`, 1 pt `white 7 %` rim; labels 17 pt regular. Cancel `#B9B8B2`; Create `#ECEAE9`, `#575757` while dimmed. Title "New channel", 17 pt semibold, white, centred. Header 16 pt below the sheet top | Customize header |
-| Cards | x 16…386 inside the sheet, fill `#1D1D1D`, radius 26 (continuous). 20 pt from the header to card 1, 20 pt between cards (after a caption, the caption's 8 pt + 20) | Add to chat cards |
-| Rows | 54 pt. SF Symbol 18 pt `#B8B8AF`, centred 32 pt from the card's left edge; label or field text 17 pt regular `#F6F6F4` from x 53; trailing value 17 pt `#B9B8B2`; `chevron.right` 14 pt semibold `#7A7A74`, 24 pt from the right edge | Add to chat rows |
-| Divider | 1 pt `#2F2F2F`, from x 53 to 20 pt before the right edge | Add to chat |
+| Sheet | `.presentationDetents([.medium, .large])`, system iOS 26 floating sheet (`marginSheet` insets, `radiusSheetTop` / `radiusSheetBottom`), fill `sheet`, no drag indicator | Customize, Add to chat |
+| Header | Cancel and Create glass capsules, `sizeSheetPill` (38) tall, `space16` side padding, fill `buttonFill`, labels `bodyLarge`. Cancel `textSecondary`; Create `textPrimary`, `textDisabled` while dimmed. Title "New channel", `headline`, `textOnSheetTitle`, centred. Header `space16` below the sheet top | Customize header |
+| Cards | `marginInSheet` (16) inside the sheet, so x ≈24…378 on screen; fill `sheetCard`, `radiusGroup` (continuous). `space20` from the header to card 1, `space20` between cards (after a caption, the caption's `space8` + 20) | Add to chat cards |
+| Rows | 54 pt. SF Symbol 18 pt `iconSecondary`, centred 32 pt from the card's left edge; label or field text `bodyLarge` `textPrimary` from x 53; trailing value `bodyLarge` `textSecondary`; chevron 6 × 11 `iconTertiary` (as Add to chat), 24 pt from the right edge | Add to chat rows |
+| Divider | `separator` (2 px), from x 53 to 20 pt before the right edge | Add to chat |
 | Glyphs | Name `number`; Folder `folder`, or `arrow.triangle.branch` once a git repo is chosen; Agent `cpu`; Topic `text.alignleft` | — |
-| Name counter | "7/32", 13 pt monospaced digits, `#7A7A74` (red over 32), 20 pt from the right edge; only while there is text | — |
-| Caption | 13 pt regular, `#B9B8B2`, 16 pt in from the card (x 32 in the sheet), 8 pt under the card. Errors in `#FF6961` (dark system red) | Instructions caption |
-| Agent menu | the agent's name `#B9B8B2` and `chevron.up.chevron.down` 12 pt; a system menu of the worker agents | — |
-| Picker search | capsule 44 tall, fill `#1D1D1D`, `magnifyingglass` 16 pt `#7A7A74`, text 17 pt, 8 pt under the navigation bar | Customize name field |
-| Picker rows | min 62 pt: name 17 pt `#F6F6F4`, path 13 pt `#B9B8B2` (`~` for the home folder, truncated at the head), 2 pt apart; ✓ 15 pt semibold in the accent `#D46A4D`, 22 pt from the right edge. Card 16 pt under the search field | Add to chat rows |
-| Picker empty / error | a 26 pt glyph `#7A7A74` over 15 pt centred text `#B9B8B2`, 36 pt under the search field | — |
+| Name counter | "7/32", `footnote` monospaced digits, `textTertiary` (`destructive` over 32), 20 pt from the right edge; only while there is text | — |
+| Caption | `footnote`, `textSecondary`, `space16` in from the card, `space8` under the card. Errors in `destructive` (system red) | Instructions caption |
+| Agent menu | the agent's name `textSecondary` and `chevron.up.chevron.down` 12 pt `iconTertiary`; a system menu of the worker agents | — |
+| Picker search | capsule 44 tall, fill `sheetCard`, `magnifyingglass` 16 pt `iconTertiary`, text `bodyLarge` (placeholder `textPlaceholder`), `space8` under the navigation bar | Customize name field |
+| Picker rows | min 62 pt: name `bodyLarge` `textPrimary`, path `footnote` `textSecondary` (`~` for the home folder, truncated at the head), `space2` apart; ✓ 15 pt semibold `iconPrimary` (a selection, not an accent), 22 pt from the right edge. Card `space16` under the search field | Add to chat rows |
+| Picker empty / error | a 26 pt glyph `iconTertiary` over `callout` centred text `textSecondary`, 36 pt under the search field | — |
 
 ### States and variants
-- **Empty:** Create dimmed (`#575757`, not tappable). The caption shows the rule
+- **Empty:** Create dimmed (`textDisabled`, not tappable). The caption shows the rule
   "Lowercase letters, digits and -, up to 32." The Folder row reads "Choose".
 - **Typing a name:** lowercased as typed; space and `_` become `-`. Checked live
   against the server's rule (`[a-z0-9-]{1,32}`, not `main` or `all`) and the channels
@@ -799,16 +842,17 @@ Make a channel: `POST /channels` with `{name, folder, topic, agent}`. Agents com
   field; Return in Topic too.
 
 ### Motion
-None is measured; all of it is system motion, chosen to match §5:
-- **Present / dismiss:** the system sheet spring (Customize measured
-  `.spring(duration: 0.34, bounce: 0)`); the page behind scales to ≈ 0.92 and dims.
-- **Medium → large on focus:** `withAnimation(.snappy)` on the detent selection; the
+None is measured; all of it is system motion or a token, chosen to match §5 ([`motion.md`](motion.md)):
+- **Present / dismiss:** `motion.sheet` (the system sheet; Customize measured
+  `.spring(duration: 0.34, bounce: 0)`); the page behind scales to `backdropScale`
+  (height-dependent, not a fixed 0.92) and dims.
+- **Medium → large on focus:** `motion.morph` on the detent selection (not `.snappy`); the
   keyboard rises on its own curve at the same time (as Instructions, §6).
 - **Picker push / pop:** the system navigation push inside the sheet.
 - **Captions and errors:** change at once. A cross-fade was tried: two sentences on top
   of each other read badly.
 - **Success:** the sheet's dismissal, then the sidebar's selection highlight moves
-  with its `matchedGeometryEffect` (`.snappy(duration: 0.25)`) and the sidebar slides
+  with its `matchedGeometryEffect` (`motion.morph`, not `.snappy(duration: 0.25)`) and the sidebar slides
   away.
 
 ---
@@ -821,7 +865,8 @@ None is measured; all of it is system motion, chosen to match §5:
 | Sessions cover dismiss (×) | yes, 128.9 s | ≈ 250 ms off screen | `.spring(duration: 0.48, bounce: 0.17)` toward off screen | `motion.cover` | `scrimCover` fades |
 | Open a session from the Sessions cover | **no** | — | — | — | — |
 | Session page present (from floating card) | yes, 69.8 s / 168 s | ≈ 400 ms | zoom, ≈ `.spring(duration: 0.38, bounce: 0.06)` | `motion.zoom` | Unchanged |
-| Session page dismiss (swipe) | yes, 84.7 s | drag + ≈ 400 ms | interactive zoom dismiss, scale clamps at ≈ 0.70 | `motion.zoom` | Unchanged |
+| Session page present (no source card: "Open session" on message Details) | yes, video 2, 6.43 s | ≈ 400 ms, after the sheet's dismiss + ≈ 230 ms | `.spring(duration: 0.39, bounce: 0.06)` | `motion.slideUp` | Not scaled; black scrim ≈ 0.33 |
+| Session page dismiss (swipe) | yes, 84.7 s; video 2 63.3 s, 68.5 s | drag + ≈ 400 ms | interactive zoom dismiss, scale clamps at ≈ 0.70; lands on the card or the strip | `motion.zoom` | Unchanged |
 | Session page push / pop | **no** (it's a presentation) | — | — | — | — |
 | More sheet present | yes, 80.05 s | ≈ 450 ms | `.spring(duration: 0.45, bounce: 0.11)`; refit 0.48/0.16 (assumed start) | `motion.sheet` | `backdropScale` 0.920, `dimSheet` (~35 %) |
 | More sheet dismiss | yes, 83.6 s | ≈ 350 ms | system sheet | `motion.sheet` | Page restores |
@@ -838,6 +883,8 @@ Two families:
 
 - **Zoom from a source (`motion.zoom`):** the session page and the access page. Use
   `matchedTransitionSource` together with `.navigationTransition(.zoom)`.
+  With no source on screen the session page slides up instead (`motion.slideUp`,
+  second recording).
 - **From the bottom:**
   - The More, Customize and Instructions sheets are system iOS 26 sheets
     (`motion.sheet`), floating with `marginSheet` insets, and they scale the backdrop
@@ -904,7 +951,10 @@ estimated). Each item reads "code does X; design does Y (token), §ref".
 1. **[P1]** Session page: code presents it with `.fullScreenCover` (a slide up) from the
    Sessions list and pushes it in a `NavigationStack` for routes; design zooms it out of
    the floating card and back with an interactive swipe-down dismiss (`motion.zoom`),
-   §2 Motion.
+   §2 Motion. With no source card (e.g. "Open session" on message Details) the same
+   zoom cover slides up (`motion.slideUp`), dimming the chat ≈ 0.33 without scaling
+   it, after the Details sheet has dismissed; the dismiss lands on the card or the
+   strip (`.matchedTransitionSource` on both), §2 Motion (second recording).
 2. **[P1]** Access page: code presents it with `.fullScreenCover` (a slide up); design
    zooms it out of the top-bar logo (`motion.zoom`), §4 Motion.
 3. **[P2]** Sessions cover: code uses the default `.fullScreenCover` slide, with no

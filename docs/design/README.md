@@ -1,8 +1,8 @@
 # Switchboard iPhone design system
 
 This folder is the source of truth for Switchboard's iPhone app. It maps,
-in measured detail, the UI of a reference screen recording, renamed and
-re-branded as Switchboard. The app is re-implemented from these docs, and
+in measured detail, the UI of two reference screen recordings (the app as a
+whole, and the native session view), renamed and re-branded as Switchboard. The app is re-implemented from these docs, and
 new features build on their tokens and rules.
 
 ## Doc map
@@ -16,7 +16,11 @@ new features build on their tokens and rules.
 | [`composer.md`](composer.md) | The composer in every state: focused, typing, dictation, the voice conversation and its orb, the ended row, the Add to chat sheet, the voice row's contents. |
 | [`tasks.md`](tasks.md) | The Tasks tab, its empty state, the task thread page, the task page sheet, the Make tab. |
 | [`sessions.md`](sessions.md) | The Sessions cover, the session page, the More, access, Customize and Instructions sheets (and the New channel sheet). |
-| [`_brief.md`](_brief.md) | The brief the mapping agents followed: sources, how to measure, the doc format. |
+| [`session-native.md`](session-native.md) | Video 2: the native session transcript's components: page and header, inbound cards, agent text, tool rows, helper rows and cards, the running panel, helper Details, the tool, message and session/host Details sheets, ↓ and the composer's stop ■. |
+| [`video2-motion.md`](video2-motion.md) | Video 2: every transition around the native session view (message Details → Open session, slide-up entrance, detents, the running panel's morph, the card shuffle, strip ↔ Working card), and its corrections to the earlier docs (§8, applied). |
+
+The brief the mapping agents followed has been retired; its method is in
+[Measuring from recordings](#measuring-from-recordings) below.
 
 Every area doc follows the same order: Purpose, Anatomy, Layout and
 measurements, States, Interaction, Motion, Mapping to Switchboard (with a
@@ -142,33 +146,32 @@ medium and large detents (large on focus or when the picker is pushed),
 the folder picker pushed inside the sheet's own `NavigationStack`. Code:
 `ios/Sources/NewChannel.swift`.
 
-§6b was written in parallel with the token pass and still uses raw values.
-Read them as these tokens, and fix the section to match when it is next
-edited:
+§6b is now on the tokens: `sheet`, `sheetCard`, `radiusGroup`, `separator`
+(2 px), `buttonFill` capsules at `sizeSheetPill` (38, not 40), cards at
+`marginInSheet` (x ≈24), the Add to chat chevron (6 × 11 `iconTertiary`),
+errors in `destructive` (not #FF6961), the chosen-folder ✓ in `iconPrimary`
+(the accent is not a selection colour, principle 3), `motion.sheet` with
+`backdropScale`, and `motion.morph` instead of `.snappy`.
+`NewChannel.swift` still has the old values:
 
-- `sheet`, `sheetCard`, `radiusGroup`, `separator` (2 px, not 1 pt),
-  `textPrimary` (its #F6F6F4), `textSecondary` (#B9B8B2, #B8B8AF),
-  `iconTertiary` (#7A7A74), `textDisabled` (#575757), `bodyLarge`,
-  `footnote`, `headline`.
-- Header capsules are `sizeSheetPill` (38), not 40; the cards sit at
-  `marginInSheet` inside the sheet (x ≈24 at the medium detent).
-- The list chevron is the Add to chat one: `chevron.right` 6 × 11,
-  `iconTertiary`, not 14 pt semibold.
-- Errors: `destructive` (system red) rather than #FF6961.
-- The chosen-folder ✓ in `accent` goes against principle 3 (the accent is
-  not a selection colour): use `iconPrimary`.
-- Motion: present/dismiss `motion.sheet` (the backdrop scale is
-  `backdropScale`, height-dependent, not a fixed 0.92); medium → large and
-  the sidebar highlight `motion.morph`, not `.snappy`; the push is the
-  system navigation push.
+- **P2** `NewChannel.swift`: capsules 40 → 38 and `buttonFill`; cards at
+  `marginInSheet`; chevron 6 × 11 `iconTertiary`; divider 2 px; errors
+  `destructive`; ✓ `iconPrimary`; `.snappy` → `motion.morph`.
 
 ### Native session view
 
-A plan is in progress at `docs/native-sessions.md`. Worker sessions will
-render natively in the session page's style (sessions.md §2: Markdown
-straight on `bg`, `bodyLarge` 17/23.6, bullets, bold lead-ins, `mono` code
-chips, the "Message <agent>" composer), with the **terminal kept as a
-fallback**. The floating card's preview shows the same transcript at
+The plan is `docs/native-sessions.md`; the design is
+[`session-native.md`](session-native.md) and
+[`video2-motion.md`](video2-motion.md). Worker sessions render natively:
+Markdown straight on `bg` in `transcript` 17/23.9, inbound messages as
+left-aligned `cardInbound` cards, tool rows (`toolLabel`, `sizeToolRow`),
+helper rows and cards, code in `codeBlock` / `monoCode`, the running
+`panel` (x 8–394, top ≈82) with `motion.panelMorph`, and the "Message
+<agent>" composer with a stop ■. The **terminal is kept as a fallback**.
+The session page has **two entrances**: it zooms from the floating card or
+strip (`motion.zoom`), and slides up (`motion.slideUp`) when there is no
+source, as from "Open session" on message Details (dismiss, ≈230 ms, then
+present). The floating card's preview shows the same transcript at
 `micro` size (chat.md §3.12) and falls back to terminal text only when
 there is no transcript.
 
@@ -183,7 +186,13 @@ polish. The area doc's § has the measurements.
 Do these first, across files: (1) `Theme.swift` tokens; (2) Liquid Glass
 for all chrome; (3) the transition families (zoom, sheet, cover, paging);
 (4) the system `TabView` with minimise; (5) the voice row and `VoiceMode`
-at the shell; (6) the floating card's pulse, prose preview and zoom.
+at the shell; (6) the floating card's pulse, prose preview and zoom;
+(7) the session page as a zoom cover with the slide-up fallback, and
+message Details; (8) the native transcript (**needs native backend**).
+
+Items marked **needs native backend** can't ship until the structured item
+stream of `docs/native-sessions.md` exists; everything else works on the
+terminal page too (video2-motion.md §7.4).
 
 ### `ios/Sources/Theme.swift` (foundations.md §7)
 - **P1** Define every foundations token with its name: surfaces (`sheet`,
@@ -356,3 +365,82 @@ at the shell; (6) the floating card's pulse, prose preview and zoom.
 - **P2** Instructions: label `body`; text `bodyLarge`; caption `footnote`
   `textSecondary`; full-height corners `radiusDisplay`.
 - **P3** Header divider `separatorStrong`; card radius `radiusGroup`.
+
+### Native session view: `SessionsSheet.swift` `SessionPage`, `AppShell.swift`, `ChatScreen.swift`, `Floating.swift` (session-native.md §7.5, video2-motion.md §7.2–7.3)
+- **P1** Session page as a zoom cover: `.navigationTransition(.zoom)` with
+  `.matchedTransitionSource` on the floating card and the strip
+  (`motion.zoom`); with no visible source it slides up (`motion.slideUp`,
+  scrim ≈0.33, no scale). System interactive dismiss lands on the card or
+  strip. Remove the hand-made `dragDown` and the white grabber.
+- **P1** Sent row (`ChatScreen.swift`) opens a **message Details** sheet;
+  its Open session is dismiss, ≈230 ms, present. The sheet itself works
+  without the native backend.
+- **P1** Detail sheets get `[.medium, .large]` detents (large edge to edge),
+  replacing `.height(437)`.
+- **P1** Card shuffle (`Floating.swift` `flip`): the back card (×0.94,
+  +10 pt, 1.5°) comes forward with `motion.shuffle`; tilt ≤2°, not 8°.
+- **P1** Working card variant (dark, `accentDot` count badge, no pulse)
+  besides the orange needs-you card (chat.md §3.12a).
+- **P1** Host/session Details sheet with the segmented control
+  (`segmentTrack`/`segmentThumb`), presented without a width re-layout.
+  Needs the host model, not the item stream.
+- **P1** No "Working…" status line; no ↓ scroll-to-bottom button yet: add
+  it.
+- **P1 needs native backend** Transcript as an item stream: inbound
+  `cardInbound` cards (329 max, 7-line clamp, Show more, attribution line),
+  agent text, tool rows, failed rows (`danger`), helper rows and cards.
+- **P1 needs native backend** Header subtitle states ("N running ⌄" vs
+  "host · Working", `footnote`) that open the running `panel`
+  (`motion.panelMorph`), live row inserts (`motion.list`), helper Details
+  inside it, pull to stretch into Background tasks (replaces the empty
+  `BackgroundTasksSheet`).
+- **P1 needs native backend** Tool detail sheet (`codeBlock`, `monoCode`,
+  `diffAdd`) and helper Details.
+- **P2 needs native backend** Composer stop ■ while the turn runs
+  (`motion.morph`), from the harness's turn state.
+- **P2** Header title `bodyStrong` 16 (not 17); divider `separator` 1 px.
+- **P2** Code: `codeBlock` with `codeBlockRim`, `monoCode` 13/16.2, shell
+  highlighting (`codeString`, `codeKeyword`), copy button; inline code
+  `mono` on `codeInline`.
+- **P2** Header subtitle cross-fade `motion.fade` (3 pt rise).
+- **P3** The floating card's chip detaches during the zoom (offset 40 +
+  fade).
+
+## Measuring from recordings
+
+How every value in these docs was measured. Use the same method for any new
+recording.
+
+- **Sources** (in `inbox/`, never in the repo's docs):
+  - Video 1, the app as a whole: `ScreenRecording_12-12-2026 03-09-56_1.MP4`
+    (176 s); its timeline is `docs/duet-ui.md`.
+  - Video 2, the native session view:
+    `ScreenRecording_12-12-2026 04-30-56_1.MP4` (78 s). Its timeline is in
+    `session-native.md` §1 and `video2-motion.md` §2. It stalls in places
+    (pairs of identical frames at 17.0, 35.98–36.0, 41.8–42.4, 53.9–54.8 s and
+    a freeze at 59.0–59.83 s): leave those frames out of fits.
+  - Both are 1206 × 2622 at 60 fps from a 3× iPhone: **px ÷ 3 = pt**, the
+    screen is 402 × 874 pt.
+- **Frames:** full size with `ffmpeg -ss 12.5 -i VIDEO -frames:v 1 out.png`;
+  60 fps bursts for motion with `ffmpeg -ss 12.0 -t 1 -i VIDEO dir/%03d.png`.
+  1 fps half-size stills (603 × 1311, px × 2 ÷ 3 = pt) are in the scratchpad:
+  video 1 `…/scratchpad/ref/full/tNNN.jpg` (NNN = second + 1), video 2
+  `…/scratchpad/ref2/tNNN.jpg` (shows second NNN − 1). Scratchpad:
+  `/private/tmp/claude-501/-Users-luiz-projects/caeadea1-437c-5c52-8b59-e9de5c9416c9/scratchpad/`;
+  per-area work under `design/<area>/`.
+- **Tools:** ffmpeg/ffprobe and python3 with PIL (no numpy). Install nothing.
+- **Never put video frames in the repo**: they carry another company's
+  branding.
+- **Colours:** sample flat areas, not anti-aliased edges; note opacity over a
+  known background. Readings within ±4 levels are one token.
+- **Sizes:** in pt, from full-resolution frames, edges found by scanning rows
+  and columns. Say "estimated" and why when a value can't be measured.
+- **Type:** the SF Pro size whose x-height, ascender and ink width (÷ 0.965)
+  match. Cap height ÷ 0.705 reads ≈0.7 pt high on this face. To render a
+  comparison in PIL, `/System/Library/Fonts/SFNS.ttf` with
+  `set_variation_by_axes([width 100, opsz max(17, size), GRAD 400, weight])`.
+- **Motion:** name the trigger; track one feature frame by frame at 60 fps;
+  give the duration in ms and a t → progress table; fit SwiftUI
+  `spring(duration:bounce:)` (ω = 2π/d, ζ = 1 − bounce) by least squares with a
+  free start time; say what else moves with it. Then map it to a token in
+  [`motion.md`](motion.md), or argue a new one there.

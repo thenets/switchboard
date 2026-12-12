@@ -89,6 +89,14 @@ token is translucent over the backdrop named in the table.
 | `onLight` | `#FEFEFE` | 1 | voice/send disc (1.5 s), Tasks mic disc (104 s) | Its glyph is `iconOnLight`. |
 | `onLightPressed` | `#B2B2B2` | 1 | voice disc pressed (49.9 s) | White at ≈70 %. |
 | `onLightDisabled` | `#6C6C6C` | 1 | send disc while dictation starts (32.5 s) | |
+| `cardInbound` | `#161616` | 1 | native transcript, video 2 (session-native.md §3.3) | Inbound message cards (messages sent into the session by the chat agent or the user), max width 329, `radiusCard`. Also the fill of the failed tool row (`failedFill`, same hex, `radiusTile`) and of the running panel's task row (35 tall). One hex, three uses. |
+| `panel` | `bg` + 1 px rim `panelRim` `#282828` | 1 | running panel, video 2 (36.8 s) | The background-tasks panel that drops from the session header: x 8–394 (`marginSheet`), top ≈82, bottom corners `radiusSheetTop`. Re-measured: rim at x 8, top ≈82–83 (video2-motion.md's x 10–392 / top 97 was the mid-morph frame). |
+| `panelHelpers` | `#1C1C1C` → `#212121` top to bottom, 1 px top rim `#2F2F2F` | 1 | helpers card inside the panel (session-native.md §3.7) | Outside the panel the same card is `sheetCard`. |
+| `codeBlock` | `#1D1D1B`, 1 px rim `codeBlockRim` `#3E3E3C` | 1 | tool detail sheet (session-native.md §3.10) | Code and command blocks; `radiusCard`, inset 16 H × 12 V. |
+| `codeInline` | `#242424`, 1 px rim slightly lighter | 1 | inline code in the native transcript (video 2, 13.5 s) | Video 1's session page read `cardGrouped` #1B1B1B (170 s); see §9 (open). |
+| `segmentTrack` | `#1D1D1D` (= `sheetCard`) | 1 | segmented control on the session/host Details sheet (session-native.md §3.13) | The first segmented control seen; the system `Picker(.segmented)` on a dark sheet. |
+| `segmentThumb` | `#434341` | 1 | its selected segment | |
+| `rowSession` | `#262528` | 1 | the session row on the host Details sheet | A cool system-grouped grey like `cardSystem`, one step up. |
 
 #### Text
 
@@ -103,6 +111,7 @@ token is translucent over the backdrop named in the table.
 | `textDictating` | `#97948E` | — | words heard while dictating (35 s), before they become `textPrimary` |
 | `textDisabled` | `#555555` | #575757 | disabled "Save" (149, 157) |
 | `textDimmedSecondary` | `#91918F` | — | subtitle in a pressed sidebar row (153) |
+| `textMuted` | `#898983` (= `textPlaceholder`) | #8C8C86 | native transcript meta: timers, "Thought for …", collapsed tool-row counts (session-native.md). Same value as `textPlaceholder` within 3 levels; one hex, its own name for meaning |
 
 #### Separators and lines
 
@@ -129,6 +138,12 @@ token is translucent over the backdrop named in the table.
 | `success` | `#4AB645` | "Ready for review", the ready ring and active step (104, 112); the same as swatch 5 |
 | `destructive` | `#FD4B51` | "Delete" in the context menu (154; also read #FF434C). Implement as the system `.red`. |
 | `warningSalmon` | `#DE8481` | the × glyph in the voice row (screenshot) |
+| `danger` | `#E87174` | failed tool row text and its triangle in the native transcript (video 2). Softer than `destructive`, which stays for destructive buttons |
+| `running` | `#4A8BE1` | running helper squares and live status in the running panel (video 2). Distinct from `link` (#619BEA) |
+| `diffAdd` | `#2BCE41` | "+N" line counts in tool rows and detail sheets (video 2). Distinct from `success` (#4AB645) |
+| `online` | `#008700` | the host-online dot on the session/host Details sheet (video 2) |
+| `codeString` | `#90E15B` | string literals in `codeBlock` (video 2) |
+| `codeKeyword` | `#F0A057` | keywords in `codeBlock` (video 2) |
 
 **The user bubble is tinted per channel.** Same hue as the channel colour,
 saturation × ≈1.25 (capped at 1), HSB brightness ≈0.28. `accent` (#D46A4D,
@@ -197,7 +212,10 @@ the latter won (§9).
 | `caption` | 12 regular | 18 | "Last updated …", step notes (112), strip count (12 semibold), enlarged-modal "Answer" |
 | `caption2` | 11 regular | — | sidebar subtitles (153), "Today" (11 medium), floating-card title and "Answer" (11 semibold / medium), floating chip label (11 semibold), Make prompt text |
 | `micro` | ≈6.3 regular | 8.5 | the floating card's preview prose (the session page at ≈0.36×) |
-| `mono` | SF Mono, ≈15 (session page) / 14 (chat) | — | inline code, on `cardGrouped`, radius `radiusSmall` |
+| `transcript` | 17 regular | **23.9** | the native session transcript's prose (video 2, x-height 9.33): `bodyLarge` at the transcript's pitch |
+| `toolLabel` | 16 regular | row pitch 44 (`sizeToolRow`) | tool rows, "Ran N commands", helper rows in the transcript (video 2) |
+| `mono` | SF Mono, ≈15 (session page) / 14 (chat) | — | inline code, on `codeInline` (transcript) or `cardGrouped` (chat), radius `radiusSmall` |
+| `monoCode` | SF Mono 13 regular | **16.2** | code and command blocks in `codeBlock`, tool detail sheets (video 2) |
 
 The default text colour is `textPrimary`; secondary lines use
 `textSecondary`; placeholders `textPlaceholder`.
@@ -264,6 +282,8 @@ All corners are continuous (squircle), accurate to about ±2 pt.
 | `sizeSmallButton` | 36 | send/voice disc, dictation discs, task page … and × (35), enlarged-modal buttons (35), chips (height) |
 | `sizeGrabber` | 57 × 4, `#504F54`, 6 pt below the sheet top | every floating sheet |
 | `sizeGrabberPage` | 36 × 5, `textTertiary` (#7D7A75), y 66 | full-screen presented pages (session page) |
+| `sizeToolRow` | 44 pitch | tool rows and helper rows in the native transcript (video 2) |
+| `sizeOpenButton` | capsule 46.7 tall, `onLight` fill | "Open session" on the message Details sheet (video 2) |
 | `sizeBadge` | 8 | `accentDot` badges (apps, Tasks tab); 7.5 on Sessions rows; 6.3 inline link dot |
 
 ### 3.6 Elevation and materials
@@ -324,7 +344,8 @@ All corners are continuous (squircle), accurate to about ±2 pt.
 | Tab bar | glass capsule `sizeTabBar` with a sliding `tabSelected` capsule, plus the `sizeLaptopButton` circle | 1.5, 120 |
 | Header pill | glass capsule ≈121 × 48: channel icon disc + name `bodyEmphasis` | 133 |
 | Context menu | native `.contextMenu`, destructive row `destructive` | 154 |
-| Segmented / toggles | none appear in the video | — |
+| Segmented | system `Picker(.segmented)`, `segmentTrack` / `segmentThumb` | session/host Details sheet (video 2) |
+| Toggles | none appear in either video | — |
 
 ## 4. States and variants
 
@@ -368,6 +389,10 @@ The full table of animations, curves and rules is in
 | `motion.needsPulse` | `.easeInOut(duration: 1.1).repeatForever(autoreverses: true)` |
 | `motion.orbColor` | `.easeOut(duration: 1.6)` |
 | `motion.boil` | a redraw every 1/12 s, no interpolation |
+| `motion.panelMorph` | open `.spring(duration: 0.43, bounce: 0.34)`; close `.spring(duration: 0.45, bounce: 0)` |
+| `motion.shuffle` | out `.spring(duration: 0.35, bounce: 0.27)`; in `.spring(duration: 0.45, bounce: 0.18)` |
+| `motion.slideUp` | `.spring(duration: 0.39, bounce: 0.06)`, scrim ≈0.33, no scale |
+| `motion.shimmer` | linear sweep ≈150 pt/s, `.linear(duration: 2.2).repeatForever(autoreverses: false)` |
 | `motion.instant` | no animation (`withAnimation(nil)`) |
 
 ## 7. Mapping to Switchboard
@@ -406,12 +431,13 @@ is the Switchboard `accent`.
 - The user-bubble formula comes from two channels; check it against a third
   (switchboard violet).
 - The glass shadow can't be measured on a near-black background.
-- Haptics are out of scope. No toggles, segmented controls, light mode or
+- Haptics are out of scope. No toggles, light mode or
   Dynamic Type sizes appear; the scale is given at the default size.
 
 ## 9. Reconciliation log
 
-Conflicts between the six area docs, the value chosen, and why. Every doc
+Conflicts between the area docs (video 1) and the two video-2 docs
+(session-native.md, video2-motion.md), the value chosen, and why. Every doc
 was changed to match.
 
 | Topic | Readings | Chosen | Why |
@@ -446,3 +472,13 @@ was changed to match.
 | Card padding | `cardPadH` 14 vs 15 | 15 | Text 14.7–15.7 from both edges. |
 | Voice row | navigation y 70–121 (51); composer 71–120.7 (50) | y 71–121, `sizeComposer`-family shapes, top bar +`voiceRowShift` 60 | ≤1 pt. Shown on every screen except the main chat (README). |
 | Grabbers | sheet 57 × 3.7–4 #504F52–#504F54; page 35–36 × 5 #7D7A75 | `sizeGrabber`, `sizeGrabberPage` | Composer's "18.7 pt below the top" used an estimated sheet top; the sheet top is ≈415, so 6 pt. |
+| Running panel geometry | session-native: x 8–394, top 82.3; video2-motion: x ≈10–392, top ≈97 | **x 8–394, top ≈82** (`panel`) | Re-measured at 36.8 s: rim at x 8 (lum 40), panel fill from y ≈83. The 97 reading was taken mid-morph. |
+| Transcript type | `bodyLarge` 17/23.6 (video 1, 170 s); 17/23.9 (video 2) | `transcript` 17 / 23.9 | Same face; the pitch differs by 0.3 pt. Kept as its own token so the transcript can be tuned without moving sheets. |
+| Muted grey | #8C8C86 (video 2) vs `textPlaceholder` #898983 | `textMuted` = #898983 | 3 levels apart; one value, named for meaning. |
+| Inbound card vs failed fill | both #161616 | one hex, `cardInbound` | Same reading; the panel's task row too. |
+| Inline code fill | #1B1B1B (video 1, 170 s) vs #242424 (video 2) | `codeInline` #242424 in the transcript | **Open**: may be a different background behind the chip; re-check on one frame per video. |
+| Red tones | `destructive` #FD4B51, `warningSalmon` #DE8481, `danger` #E87174 | three tokens | Different roles and hues apart by >10 levels; kept. |
+| Strip → working card | video 1 ≈250 ms (`motion.float`); video 2 ≈480 ms (fit 0.74/0.26) | `motion.float` | Video 1 is the cleaner take (video2-motion.md §6.15). Noted in motion.md. |
+| Card → session page zoom | video 1 0.38/0.06; video 2 0.43/0.16 | `motion.zoom` (system) | Video 1 kept (video2-motion.md §6.16). |
+| Session page entrance | sessions.md: zoom from the card; video 2: slides up | **both**: zoom when there is a source card, `motion.slideUp` when there is none ("Open session" from message Details) | They are different entry points, not a conflict. |
+| Panel bounce | motion.md rule: ≤0.1 bounce for screen-sized things | `motion.panelMorph` 0.43/0.34 | Measured on the open; stated exception in motion.md §5. |
