@@ -1,8 +1,11 @@
 package machines
 
 import (
+	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -10,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"switchboard/internal/fsutil"
 	"switchboard/internal/node"
 )
 
@@ -86,22 +90,73 @@ func (m *Machine) acked(id string) bool {
 
 type store struct {
 	path, knownHosts string
+	force            bool           // take a machines.json newer than this binary
+	schema           int            // written in machines.json (0: Schema)
+	extras           *fsutil.Extras // fields a newer binary wrote, kept on save
 }
 
-func (s store) load() (map[string]*Machine, error) {
+// Schema is the schema of machines.json this binary writes:
+//
+//	0: a bare JSON array of machines (before schema numbers)
+//	1: {"schema": 1, "machines": [...]}
+//
+// A schema-0 file is kept as machines.json.schema-0 and rewritten as 1 on
+// load. A binary from before schema numbers cannot read schema 1: rolling
+// back to one needs that snapshot restored (the updater's rollback does).
+const Schema = 1
+
+type fileV1 struct {
+	Schema   int        `json:"schema"`
+	Machines []*Machine `json:"machines"`
+}
+
+// load reads machines.json, falling back to its last good copy
+// (fsutil.ReadStateFile), and migrates it to Schema.
+func (s *store) load() (map[string]*Machine, error) {
 	out := map[string]*Machine{}
-	b, err := os.ReadFile(s.path)
-	if os.IsNotExist(err) {
+	b, err := fsutil.ReadStateFile(s.path, func(b []byte) error {
+		var v any
+		if err := json.Unmarshal(b, &v); err != nil {
+			return err
+		}
+		switch v.(type) {
+		case []any, map[string]any:
+			return nil
+		}
+		return errors.New("neither a JSON array nor an object")
+	})
+	if errors.Is(err, fs.ErrNotExist) {
 		return out, nil
 	}
 	if err != nil {
 		return nil, err
 	}
-	var list []*Machine
-	if err := json.Unmarshal(b, &list); err != nil {
-		return nil, fmt.Errorf("%s: %w", s.path, err)
+	var f fileV1
+	if t := bytes.TrimSpace(b); len(t) > 0 && t[0] == '[' { // schema 0
+		if err := json.Unmarshal(b, &f.Machines); err != nil {
+			return nil, fmt.Errorf("%s: %w", s.path, err)
+		}
+		snap := s.path + ".schema-0"
+		if err := fsutil.WriteFileAtomic(snap, b); err != nil {
+			return nil, fmt.Errorf("keeping %s before migrating it: %w", snap, err)
+		}
+		fmt.Fprintf(os.Stderr, "switchboard: %s migrated from schema 0 to %d (the old file is kept as %s)\n",
+			s.path, Schema, filepath.Base(snap))
+	} else {
+		if f.Schema, err = fsutil.SchemaOf(b); err != nil {
+			return nil, fmt.Errorf("%s: %w", s.path, err)
+		}
+		if f.Schema > Schema && !s.force {
+			return nil, fmt.Errorf("%s has schema %d, newer than this binary's %d: it was written by a newer switchboard. Run that one, or start with --force-schema to use it anyway",
+				s.path, f.Schema, Schema)
+		}
+		if err := json.Unmarshal(b, &f); err != nil {
+			return nil, fmt.Errorf("%s: %w", s.path, err)
+		}
+		s.extras = fsutil.CollectExtras(b, &f)
 	}
-	for _, m := range list {
+	s.schema = max(f.Schema, Schema) // a forced newer file keeps its number
+	for _, m := range f.Machines {
 		out[m.Name] = m
 	}
 	return out, nil
@@ -123,20 +178,18 @@ func (s store) save(all map[string]*Machine) error {
 			fmt.Fprintf(&kh, "%s %s\n", Alias(m.Name), m.HostKey)
 		}
 	}
-	b, _ := json.MarshalIndent(list, "", "  ")
-	if err := writeAtomic(s.path, b); err != nil {
+	schema := s.schema
+	if schema == 0 {
+		schema = Schema
+	}
+	b, _ := json.MarshalIndent(fileV1{Schema: schema, Machines: list}, "", "  ")
+	b, err := s.extras.Merge(b)
+	if err != nil {
 		return err
 	}
-	return writeAtomic(s.knownHosts, []byte(kh.String()))
-}
-
-func writeAtomic(path string, data []byte) error {
-	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+	if err := fsutil.WriteStateFile(s.path, b); err != nil {
 		return err
 	}
-	tmp := path + ".tmp"
-	if err := os.WriteFile(tmp, data, 0o600); err != nil {
-		return err
-	}
-	return os.Rename(tmp, path)
+	// Derived from machines.json, so no last good copy of its own.
+	return fsutil.WriteFileAtomic(s.knownHosts, []byte(kh.String()))
 }

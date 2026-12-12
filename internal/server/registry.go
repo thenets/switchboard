@@ -4,9 +4,14 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
+	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"time"
+
+	"switchboard/internal/fsutil"
 )
 
 // Session statuses.
@@ -180,6 +185,8 @@ type Event struct {
 
 // registry is what survives a restart.
 type registry struct {
+	// Schema is the shape of registry.json (RegistrySchema, migrations).
+	Schema    int         `json:"schema"`
 	Sessions  []*Session  `json:"sessions"`
 	Tasks     []*Task     `json:"tasks"`
 	Seq       int64       `json:"seq"`
@@ -190,24 +197,86 @@ type registry struct {
 	// Requests are the main session's action requests waiting for Luiz
 	// (actions.go).
 	Requests []*ActionRequest `json:"requests,omitempty"`
+
+	// extras are the fields a newer binary wrote that this one does not
+	// know; every save writes them back (fsutil.Extras).
+	extras *fsutil.Extras
 }
 
-func loadRegistry(path string) (*registry, error) {
-	r := &registry{}
-	data, err := os.ReadFile(path)
-	if os.IsNotExist(err) {
+// RegistrySchema is the schema of registry.json this binary writes. A
+// file with a lower one is migrated on load (registryMigrations); a file
+// with a higher one, written by a newer binary, is refused unless the
+// server is started with --force-schema.
+const RegistrySchema = 1
+
+// registryMigrations bring a registry from schema i to i+1: entry i runs
+// on a file of schema i. They run in order, once each, on load; the file
+// as it was is kept first as registry.json.schema-<old>.
+//
+// A migration that must see a field the Go types no longer have can read
+// it from the raw file it is given.
+var registryMigrations = []func(r *registry, raw []byte) error{
+	// 0 -> 1: the shape from before schema numbers. Folds in the ad-hoc
+	// fixes that ran on every load: sessions from before active_at
+	// existed take their last update as their last activity.
+	func(r *registry, raw []byte) error {
+		for _, sess := range r.Sessions {
+			if sess.ActiveAt.IsZero() {
+				sess.ActiveAt = sess.Updated
+			}
+		}
+		return nil
+	},
+}
+
+func loadRegistry(path string) (*registry, error) { return loadRegistryForce(path, false) }
+
+// loadRegistryForce loads registry.json, falling back to its last good
+// copy (fsutil.ReadStateFile), and migrates it to RegistrySchema. A file
+// newer than this binary is refused unless force; forced, it keeps its
+// schema number, so it is never taken for an older one.
+func loadRegistryForce(path string, force bool) (*registry, error) {
+	r := &registry{Schema: RegistrySchema}
+	// Whether it parses is judged on JSON alone: a newer binary's file may
+	// not fit this binary's types, and is not corrupt for that.
+	data, err := fsutil.ReadStateFile(path, fsutil.ParseObject)
+	if errors.Is(err, fs.ErrNotExist) {
 		return r, nil
 	}
 	if err != nil {
 		return nil, err
 	}
-	if err := json.Unmarshal(data, r); err != nil {
-		return nil, err
+	if r.Schema, err = fsutil.SchemaOf(data); err != nil { // 0: from before schema numbers
+		return nil, fmt.Errorf("%s: %w", path, err)
 	}
-	for _, sess := range r.Sessions {
-		if sess.ActiveAt.IsZero() { // from before active_at existed
-			sess.ActiveAt = sess.Updated
+	if r.Schema > RegistrySchema && !force {
+		return nil, fmt.Errorf("%s has schema %d, newer than this binary's %d: it was written by a newer switchboard. Run that one, or start with --force-schema to use it anyway (fields this binary does not know are kept)",
+			path, r.Schema, RegistrySchema)
+	}
+	if err := json.Unmarshal(data, r); err != nil {
+		return nil, fmt.Errorf("%s: %w", path, err)
+	}
+	r.extras = fsutil.CollectExtras(data, r)
+	switch {
+	case r.Schema > RegistrySchema:
+		fmt.Fprintf(os.Stderr, "switchboard: %s has schema %d, newer than this binary's %d; used anyway (--force-schema)\n", path, r.Schema, RegistrySchema)
+	case r.Schema < RegistrySchema:
+		old := r.Schema
+		snap := fmt.Sprintf("%s.schema-%d", path, old)
+		if err := fsutil.WriteFileAtomic(snap, data); err != nil {
+			return nil, fmt.Errorf("keeping %s before migrating it: %w", snap, err)
 		}
+		for v := old; v < RegistrySchema; v++ {
+			if err := registryMigrations[v](r, data); err != nil {
+				return nil, fmt.Errorf("%s: migrating schema %d to %d: %w", path, v, v+1, err)
+			}
+			r.Schema = v + 1
+		}
+		if err := r.save(path); err != nil {
+			return nil, fmt.Errorf("%s: saving it migrated: %w", path, err)
+		}
+		fmt.Fprintf(os.Stderr, "switchboard: %s migrated from schema %d to %d (the old file is kept as %s)\n",
+			path, old, RegistrySchema, filepath.Base(snap))
 	}
 	return r, nil
 }
@@ -217,11 +286,10 @@ func (r *registry) save(path string) error {
 	if err != nil {
 		return err
 	}
-	tmp := path + ".tmp"
-	if err := os.WriteFile(tmp, data, 0o600); err != nil {
+	if data, err = r.extras.Merge(data); err != nil {
 		return err
 	}
-	return os.Rename(tmp, path)
+	return fsutil.WriteStateFile(path, data)
 }
 
 func newID(prefix string) string {

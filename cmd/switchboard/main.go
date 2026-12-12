@@ -263,6 +263,7 @@ func serve(args []string) error {
 	noSandbox := fs.Bool("no-sandbox", false, "no container agents, and leave the Docker VM's firewall alone (a test server beside the real one)")
 	channelsDir := fs.String("channels-dir", "", "where channels' clones go (default ~/projects/.switchboard-channels)")
 	nodeDir := fs.String("sb-node-dir", "", "the sb-node builds for remote machines (default: share/switchboard/sb-node beside the binary)")
+	forceSchema := fs.Bool("force-schema", false, "start even if registry.json, auth.json or machines.json was written by a newer switchboard (newer schema)")
 	_ = fs.Parse(args)
 
 	if len(addrs) == 0 {
@@ -304,7 +305,7 @@ func serve(args []string) error {
 	if err != nil {
 		return err
 	}
-	store, err := auth.Open(filepath.Join(*state, "auth.json"))
+	store, err := auth.OpenForce(filepath.Join(*state, "auth.json"), *forceSchema)
 	if err != nil {
 		return err
 	}
@@ -350,13 +351,14 @@ func serve(args []string) error {
 		*nodeDir = defaultNodeDir(exe)
 	}
 	mgr, err := machines.New(machines.Config{StateDir: *state, NodeDir: *nodeDir, Agents: agentCmds,
-		Log: log.New(os.Stderr, "switchboard: ", 0)})
+		Log: log.New(os.Stderr, "switchboard: ", 0), ForceSchema: *forceSchema})
 	if err != nil {
 		return fmt.Errorf("machines: %w", err)
 	}
 	srv, err := server.New(server.Config{
 		Machines:    server.Hub(mgr),
 		StateDir:    *state,
+		ForceSchema: *forceSchema,
 		URL:         localURL,
 		Exe:         exe,
 		Agents:      defs,

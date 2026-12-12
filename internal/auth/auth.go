@@ -25,13 +25,14 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
 	"net/http"
-	"os"
-	"path/filepath"
 	"sort"
 	"strings"
 	"sync"
 	"time"
+
+	"switchboard/internal/fsutil"
 )
 
 // Role is what a caller may do.
@@ -82,6 +83,8 @@ type Store struct {
 	codes   map[string]pending
 	misses  int
 	locked  time.Time
+	schema  int            // written in auth.json (0: Schema)
+	extras  *fsutil.Extras // fields a newer binary wrote, kept on save
 }
 
 type pending struct {
@@ -91,16 +94,41 @@ type pending struct {
 }
 
 type file struct {
+	// Schema is the shape of auth.json (Schema).
+	Schema  int       `json:"schema"`
 	Secret  string    `json:"secret"`
 	Devices []*Device `json:"devices"`
 }
 
+// Schema is the schema of auth.json this binary writes. 0 is the shape
+// from before schema numbers, the same fields; a newer one is refused
+// unless forced (OpenForce).
+const Schema = 1
+
 // Open loads the store at path (auth.json), creating it on first use.
-func Open(path string) (*Store, error) {
+func Open(path string) (*Store, error) { return OpenForce(path, false) }
+
+// OpenForce is Open that, when force, also takes an auth.json written by
+// a newer binary (schema above Schema). A missing or corrupt auth.json
+// falls back to auth.json.prev (fsutil.ReadStateFile); when both are bad
+// it fails rather than make a new secret, which would unpair every device.
+func OpenForce(path string, force bool) (*Store, error) {
 	s := &Store{path: path, now: time.Now, codes: map[string]pending{}}
-	data, err := os.ReadFile(path)
+	data, err := fsutil.ReadStateFile(path, func(b []byte) error {
+		if err := fsutil.ParseObject(b); err != nil {
+			return err
+		}
+		var f file
+		if err := json.Unmarshal(b, &f); err != nil {
+			return err
+		}
+		if sec, err := base64.RawURLEncoding.DecodeString(f.Secret); err != nil || len(sec) < 32 {
+			return errors.New("bad secret")
+		}
+		return nil
+	})
 	switch {
-	case errors.Is(err, os.ErrNotExist):
+	case errors.Is(err, fs.ErrNotExist):
 		s.secret = random(32)
 		return s, s.save()
 	case err != nil:
@@ -110,10 +138,19 @@ func Open(path string) (*Store, error) {
 	if err := json.Unmarshal(data, &f); err != nil {
 		return nil, fmt.Errorf("%s: %w", path, err)
 	}
+	if f.Schema > Schema && !force {
+		return nil, fmt.Errorf("%s has schema %d, newer than this binary's %d: it was written by a newer switchboard. Run that one, or start with --force-schema to use it anyway",
+			path, f.Schema, Schema)
+	}
+	s.schema = max(f.Schema, Schema) // a forced newer file keeps its number
+	s.extras = fsutil.CollectExtras(data, &f)
 	if s.secret, err = base64.RawURLEncoding.DecodeString(f.Secret); err != nil || len(s.secret) < 32 {
 		return nil, fmt.Errorf("%s: bad secret", path)
 	}
 	s.devices = f.Devices
+	if f.Schema < Schema {
+		return s, s.save() // stamp the schema; nothing else changed
+	}
 	return s, nil
 }
 
@@ -273,18 +310,18 @@ func (s *Store) dropExpired() {
 }
 
 func (s *Store) save() error {
-	data, err := json.MarshalIndent(file{Secret: base64.RawURLEncoding.EncodeToString(s.secret), Devices: s.devices}, "", "  ")
+	schema := s.schema
+	if schema == 0 {
+		schema = Schema
+	}
+	data, err := json.MarshalIndent(file{Schema: schema, Secret: base64.RawURLEncoding.EncodeToString(s.secret), Devices: s.devices}, "", "  ")
 	if err != nil {
 		return err
 	}
-	if err := os.MkdirAll(filepath.Dir(s.path), 0o700); err != nil {
+	if data, err = s.extras.Merge(data); err != nil {
 		return err
 	}
-	tmp := s.path + ".tmp"
-	if err := os.WriteFile(tmp, data, 0o600); err != nil {
-		return err
-	}
-	return os.Rename(tmp, s.path)
+	return fsutil.WriteStateFile(s.path, data)
 }
 
 func public(d *Device) Device {

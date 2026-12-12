@@ -39,6 +39,9 @@ type Config struct {
 	Heartbeat time.Duration // ping interval (5 s)
 	Dead      time.Duration // no news this long: lost (15 s)
 	Log       *log.Logger
+	// ForceSchema: take a machines.json newer than this binary
+	// (serve --force-schema) instead of refusing to start.
+	ForceSchema bool
 }
 
 // Manager holds the machines and their connections.
@@ -77,7 +80,7 @@ func New(cfg Config) (*Manager, error) {
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return nil, err
 	}
-	m := &Manager{cfg: cfg, st: store{path: filepath.Join(cfg.StateDir, "machines.json"), knownHosts: filepath.Join(dir, "known_hosts")},
+	m := &Manager{cfg: cfg, st: store{path: filepath.Join(cfg.StateDir, "machines.json"), knownHosts: filepath.Join(dir, "known_hosts"), force: cfg.ForceSchema},
 		env: defaultEnv(), conns: map[string]*conn{}}
 	var err error
 	if m.all, err = m.st.load(); err != nil {

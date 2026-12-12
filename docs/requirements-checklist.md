@@ -145,3 +145,17 @@ Source: `inbox/ScreenRecording_12-12-2026 04-30-56_1.MP4`. It is being mapped in
 |---|---|---|---|
 | M1 | Design first, settled in conversation before any code; no test containers yet | Done (design written) | `docs/machines.md`: Luiz's decisions (compute, SSH, user-configured, CLI and API with SSH-config suggestions, warn don't block in CLI and app, no credentials exchanged, docs links for missing harnesses, stale-then-resync), the sb-node thin layer (owns sessions, journal, copied automatically per OS/arch, versions, location), machine selector with main-session pre-select, default plus custom keys, no containers on machines, the remove flow, Windows scheduled task, 14 risk warnings, fixes that need the user shown as copyable commands (never run), the test setup on paper, no open questions |
 | M2 | Build it | Phase 1 done (d39f805) | sb-node, server side, CLI `switchboard machines`, test machines; `make machines-test` (TestMachines, all §10 scenarios) passed on main in 85 s; deviations in docs/machines.md §13. Phase 2 left: iPhone machine screens, Windows, native events in the journal, remote attach |
+
+## Production: state durability and schema (`docs/production.md` step 1)
+
+| # | Requirement | Status | Evidence |
+|---|---|---|---|
+| P1 | State files written atomically: temp file fsynced, renamed, directory fsynced, mode 0600 | Done | `internal/fsutil/atomic.go` `WriteFileAtomic`/`WriteStateFile`, used for registry.json, auth.json, machines.json, known_hosts; `TestWriteFileAtomicFailureLeavesOldFile` |
+| P2 | Last good copy kept as `<name>.prev`, only when the current file parses | Done | `WriteStateFile`; `TestWriteStateFileKeepsLastGoodCopy` |
+| P3 | Corrupt or missing file recovered from `.prev`, bad file moved to `.corrupt-<ts>`, log line, `state.recovered` event, `server.Recovered()` for the health route | Done | `fsutil.ReadStateFile`, `internal/server/state.go`; `TestReadStateFileRecoversFromPrev`, `TestServerRecoversCorruptRegistry` |
+| P4 | Both unusable: refuse to start naming both files, touch nothing, never start empty | Done | `TestReadStateFileBothBadTouchesNothing`, `TestServerRefusesWhenRegistryAndPrevBad`, `TestOpenRecoversAndRefusesBothBad` (auth) |
+| P5 | `schema` in registry.json with numbered migrations (ActiveAt folded in), snapshot `.schema-<old>` | Done | `registryMigrations`, `server.RegistrySchema`; `TestRegistryMigratesOnceWithSnapshot`, `TestRegistryMigrationsRunInOrder` |
+| P6 | Newer schema refused unless `serve --force-schema` | Done | registry, auth and machines; `TestRegistryNewerSchemaRefusedUnlessForced`, `TestOpenSchema` (auth), `TestStoreSchema` (machines) |
+| P7 | auth.json and machines.json have a schema | Done | `auth.Schema`, `machines.Schema` (machines.json becomes an object: rollback to a pre-schema binary needs `machines.json.schema-0`) |
+| P8 | A save never drops fields this binary does not know | Done | `fsutil.Extras`; `TestExtrasRoundTrip`, `TestRegistryUnknownFieldsSurviveSaves` |
+| P9 | State directory tightened to 0700 at start | Done | `secureStateDir` in `server.New`; `TestSecureDir`, `TestServerTightensStateDir` |

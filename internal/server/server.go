@@ -73,6 +73,9 @@ type Config struct {
 	Host     Host
 	// Sandbox runs agents whose key file has [container]; nil disables them.
 	Sandbox Sandbox
+	// ForceSchema: use a registry.json whose schema is newer than this
+	// binary's (serve --force-schema) instead of refusing to start.
+	ForceSchema bool
 	// AllowHost lets agents without [container] run directly on the Mac.
 	// Off by default: development happens in containers.
 	AllowHost bool
@@ -185,7 +188,8 @@ func New(cfg Config) (*Server, error) {
 	if err := os.MkdirAll(cfg.StateDir, 0o700); err != nil {
 		return nil, err
 	}
-	reg, err := loadRegistry(cfg.registryPath())
+	secureStateDir(cfg.StateDir)
+	reg, err := loadRegistryForce(cfg.registryPath(), cfg.ForceSchema)
 	if err != nil {
 		return nil, fmt.Errorf("registry: %w", err)
 	}
@@ -196,6 +200,7 @@ func New(cfg Config) (*Server, error) {
 
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	s.announceRecoveriesLocked()
 	for _, sess := range reg.Sessions {
 		if sess.live() && sess.Launching {
 			// The dispatcher was starting it when the server went away: it
