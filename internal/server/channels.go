@@ -322,14 +322,45 @@ func (s *Server) channelViewLocked(ch *Channel, full bool) ChannelView {
 // SendChannel queues a task on a channel. mode is auto, continue or fresh;
 // why is the main session's reason for routing it here.
 func (s *Server) SendChannel(ref, text, mode, why string, caller auth.Caller) (Task, error) {
+	return s.sendChannel(ref, text, mode, why, caller, nil)
+}
+
+// SendChannelSpoken is SendChannel for words Luiz said: the cleanup fixes
+// misheard words first (cleanup.go), outside the lock, with the channel's
+// conversation as context, and the task keeps what was heard.
+func (s *Server) SendChannelSpoken(ref, text, mode, why string, caller auth.Caller) (Task, error) {
 	text = strings.TrimSpace(text)
+	if err := checkChannelSend(text, mode); err != nil {
+		return Task{}, err
+	}
+	s.mu.Lock()
+	var in *CleanupInput
+	if ch, err := s.findChannelLocked(ref); err == nil && !ch.Archived && s.cleanupOnLocked() {
+		in = s.cleanupInputLocked(text, ch.ID, "")
+	}
+	s.mu.Unlock()
+	cleaned := text
+	if in != nil {
+		cleaned = s.cleanVoice(in)
+	}
+	return s.sendChannel(ref, cleaned, mode, why, caller, &spoken{raw: text})
+}
+
+func checkChannelSend(text, mode string) error {
 	if text == "" {
-		return Task{}, errors.New("empty message")
+		return errors.New("empty message")
 	}
 	switch mode {
 	case "", PolicyAuto, PolicyContinue, "fresh":
-	default:
-		return Task{}, fmt.Errorf("mode must be auto, continue or fresh, not %q", mode)
+		return nil
+	}
+	return fmt.Errorf("mode must be auto, continue or fresh, not %q", mode)
+}
+
+func (s *Server) sendChannel(ref, text, mode, why string, caller auth.Caller, sp *spoken) (Task, error) {
+	text = strings.TrimSpace(text)
+	if err := checkChannelSend(text, mode); err != nil {
+		return Task{}, err
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -350,6 +381,7 @@ func (s *Server) SendChannel(ref, text, mode, why string, caller auth.Caller) (T
 			t.Continues = sess.ID
 		}
 	}
+	sp.mark(t)
 	s.queueLocked(t)
 	return *t, nil
 }

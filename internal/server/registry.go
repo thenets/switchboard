@@ -101,6 +101,10 @@ type Task struct {
 	StartTries int `json:"start_tries,omitempty"`
 	// Resolved: Luiz marked it resolved (the Tasks tab's Resolved section).
 	Resolved bool `json:"resolved,omitempty"`
+	// Voice: Luiz said it (the app dictated it). Raw is the transcript as
+	// heard, kept only when the voice cleanup changed it into Text.
+	Voice bool   `json:"voice,omitempty"`
+	Raw   string `json:"raw,omitempty"`
 
 	sawBusy    bool      // the session was seen working on it
 	resubmits  int       // times its submit key was pressed again
