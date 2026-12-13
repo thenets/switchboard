@@ -307,6 +307,7 @@ one: he does these things himself.
 | **Withdraw one of its requests** | (deny it) | **main can** (`withdraw_request`, `POST /requests/{id}/withdraw`) | Only its own; a stop request can't be withdrawn. Emits `request.withdrawn`. |
 | Restart a worker | none | none | Nobody has it: stop and start again. |
 | Pairing, devices, revoke | `/pair`, `/devices` | owner only | Security. |
+| Rotating the TLS key | `POST /tls/rotate` | owner only | Unpairs every other owner device (docs/security.md). |
 | Settings (`main_starts_workers`, session policy, voice cleanup, retention) | `PUT /settings` | owner only | Main must not widen its own rights. |
 | Profile | `POST /profile` | owner only (main reads it) | His. |
 | Machines: add, change, trust, remove, check, ack | `/machines…` | owner only (main reads names and states) | Security. |
