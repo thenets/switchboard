@@ -220,7 +220,7 @@ final class UpdateCardTests: XCTestCase {
         UpdateCardModel(appBuild: 100,
                         fetch: { try script.next() },
                         check: { try script.next() },
-                        apply: { confirm, build in
+                        apply: { confirm, build, _ in
                             script.apply(confirm, build)
                             if let applyAnswer { return applyAnswer }
                             throw APIError(message: "stale confirm", status: 409)
@@ -325,4 +325,76 @@ final class UpdateCardTests: XCTestCase {
         await m.load()
         XCTAssertEqual(m.content?.result, "Updated to 0.2.0")
     }
+    // MARK: busy sessions (TN-493)
+
+    private let busyJSON = #"""
+    {"current":{"version":"0.1.0","build":155},"available":{"version":"0.2.0","build":170},"confirm":"u170",
+     "busy_sessions":[{"id":"s1","name":"api","agent":"claude","status":"busy"},
+                      {"id":"s2","agent":"opencode","status":"waiting"}]}
+    """#
+
+    func testDecodesBusySessions() throws {
+        let s = try decode(busyJSON)
+        XCTAssertEqual(s.busy_sessions.count, 2)
+        XCTAssertEqual(s.busy_sessions[0], .init(id: "s1", name: "api", agent: "claude", status: "busy"))
+        XCTAssertEqual(s.busy_sessions[1].name, "")
+        XCTAssertEqual(try decode("{}").busy_sessions, [])
+    }
+
+    func testBusySessionsWarnBeforeTheUpdate() throws {
+        let c = UpdateCardContent(try decode(busyJSON), appBuild: 100, now: now)
+        XCTAssertTrue(c.canUpdate)
+        let busy = try XCTUnwrap(c.busy)
+        XCTAssertTrue(busy.contains("2 sessions are at work"), busy)
+        XCTAssertTrue(busy.contains("api"), busy)
+        XCTAssertTrue(busy.contains("s2"), busy)
+        XCTAssertNil(UpdateCardContent(status(available: release, confirm: "u170"), appBuild: 100, now: now).busy)
+    }
+
+    /// The server refuses an apply while sessions are at work (409): the
+    /// card asks "Restart anyway", and that apply says so.
+    @MainActor
+    func testRestartAnywayAfterTheServerWarns() async throws {
+        let busy = try decode(busyJSON)
+        let script = Script([.success(busy), .success(busy), .success(status(apply: .init(state: "done", to: "0.2.0")))])
+        let sent = OSAllocatedUnfairLockBox()
+        let m = UpdateCardModel(appBuild: 100,
+                                fetch: { try script.next() },
+                                check: { try script.next() },
+                                apply: { _, _, anyway in
+                                    sent.append(anyway)
+                                    if !anyway { throw APIError(message: "2 sessions are at work", status: 409) }
+                                    return ServerUpdateStatus(current: .init(version: "0.1.0", build: 155))
+                                },
+                                pause: { _ in script.tick() },
+                                clock: { script.date })
+        await m.load()
+        await m.applyUpdate()
+        XCTAssertTrue(m.askRestartAnyway)
+        XCTAssertNil(m.actionError)
+        XCTAssertFalse(m.applying)
+        await m.applyUpdate(restartAnyway: true)
+        XCTAssertFalse(m.askRestartAnyway)
+        XCTAssertEqual(sent.values, [false, true])
+    }
+
+    /// A 409 for another reason (a stale confirm) is shown as an error, not
+    /// as the sessions question.
+    @MainActor
+    func testAConflictWithoutBusySessionsIsAnError() async {
+        let script = Script([.success(status(available: release, confirm: "u170"))])
+        let m = model(script)
+        await m.load()
+        await m.applyUpdate()
+        XCTAssertFalse(m.askRestartAnyway)
+        XCTAssertEqual(m.actionError, "stale confirm")
+    }
+}
+
+/// Collects values across tasks.
+private final class OSAllocatedUnfairLockBox: @unchecked Sendable {
+    private let lock = NSLock()
+    private var items: [Bool] = []
+    func append(_ v: Bool) { lock.withLock { items.append(v) } }
+    var values: [Bool] { lock.withLock { items } }
 }

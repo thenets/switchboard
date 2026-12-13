@@ -83,6 +83,29 @@ struct ServerUpdateStatus: Decodable, Equatable, Sendable {
         }
     }
 
+    /// A session at work while an update is on offer (the owner's status).
+    struct BusySession: Decodable, Equatable, Sendable {
+        var id = ""
+        var name = ""
+        var agent = ""
+        var status = ""
+
+        init(id: String, name: String = "", agent: String = "", status: String = "") {
+            self.id = id
+            self.name = name
+            self.agent = agent
+            self.status = status
+        }
+
+        init(from decoder: Decoder) throws {
+            let c = try decoder.container(keyedBy: LenientKey.self)
+            id = c.lenient("id") ?? ""
+            name = c.lenient("name") ?? ""
+            agent = c.lenient("agent") ?? ""
+            status = c.lenient("status") ?? ""
+        }
+    }
+
     var policy = ""
     var channel = ""
     var current = Build()
@@ -102,6 +125,9 @@ struct ServerUpdateStatus: Decodable, Equatable, Sendable {
     /// Present only when an apply is possible: sent back to apply.
     var confirm = ""
     var apply: Apply?
+    /// Sessions at work: applying restarts the server under them, so the
+    /// card asks "Restart anyway" first (TN-493).
+    var busy_sessions: [BusySession] = []
 
     init(current: Build = Build()) {
         self.current = current
@@ -123,6 +149,7 @@ struct ServerUpdateStatus: Decodable, Equatable, Sendable {
         staged = c.lenient("staged") ?? ""
         confirm = c.lenient("confirm") ?? ""
         apply = c.lenient("apply")
+        busy_sessions = c.lenient("busy_sessions") ?? []
     }
 }
 
@@ -152,14 +179,17 @@ extension API {
     }
 
     /// 202: the server starts the update (selftest, backup, swap, restart).
-    func updateApply(confirm: String, appBuild: Int) async throws -> ServerUpdateStatus {
-        try await call("POST", "/update/apply", body: UpdateApplyBody(confirm: confirm, app_build: appBuild), timeout: 30)
+    /// 409 while sessions are at work, unless `restartAnyway`.
+    func updateApply(confirm: String, appBuild: Int, restartAnyway: Bool) async throws -> ServerUpdateStatus {
+        try await call("POST", "/update/apply",
+                       body: UpdateApplyBody(confirm: confirm, app_build: appBuild, restart_anyway: restartAnyway), timeout: 30)
     }
 }
 
 struct UpdateApplyBody: Encodable, Sendable {
     let confirm: String
     let app_build: Int
+    let restart_anyway: Bool
 }
 
 // MARK: - What the card shows
@@ -210,6 +240,19 @@ struct UpdateCardContent: Equatable {
     /// How the last apply ended.
     var result: String?
     var resultPhase: UpdatePhase?
+    /// Sessions at work, said before the update restarts the server.
+    var busy: String?
+
+    static func busyMessage(_ sessions: [ServerUpdateStatus.BusySession]) -> String? {
+        guard !sessions.isEmpty else { return nil }
+        let names = sessions.map { s in
+            let name = s.name.isEmpty ? s.id : s.name
+            let what = [s.agent, s.status].filter { !$0.isEmpty }.joined(separator: ", ")
+            return what.isEmpty ? name : "\(name) (\(what))"
+        }
+        let count = sessions.count == 1 ? "1 session is" : "\(sessions.count) sessions are"
+        return "\(count) at work: \(names.joined(separator: ", ")). The server restarts: they keep running, but nothing reaches them for up to a minute."
+    }
 
     static func confirmMessage(_ version: String) -> String {
         "Update the server to \(version)? It restarts; sessions keep running. If the new version is not healthy within a minute it rolls back."
@@ -278,6 +321,7 @@ struct UpdateCardContent: Equatable {
                 releaseNeedsApp = "Update the app first (needs build \(a.min_app_build))"
             }
             canUpdate = !s.confirm.isEmpty && blocked == nil && releaseNeedsApp == nil && phase?.isRunning != true
+            busy = UpdateCardContent.busyMessage(s.busy_sessions)
         }
     }
 }
@@ -296,7 +340,7 @@ enum AppBuild {
 @MainActor @Observable
 final class UpdateCardModel {
     typealias Fetch = @Sendable () async throws -> ServerUpdateStatus
-    typealias ApplyCall = @Sendable (_ confirm: String, _ appBuild: Int) async throws -> ServerUpdateStatus
+    typealias ApplyCall = @Sendable (_ confirm: String, _ appBuild: Int, _ restartAnyway: Bool) async throws -> ServerUpdateStatus
 
     /// nil: the card is hidden (not loaded yet, or the server has no `/update`).
     private(set) var status: ServerUpdateStatus?
@@ -305,6 +349,9 @@ final class UpdateCardModel {
     private(set) var timedOut = false
     /// Why the last button press failed.
     private(set) var actionError: String?
+    /// The server refused the apply because sessions are at work: the card
+    /// asks "Restart anyway".
+    var askRestartAnyway = false
 
     let appBuild: Int?
     private let fetch: Fetch
@@ -331,7 +378,7 @@ final class UpdateCardModel {
         self.init(appBuild: AppBuild.current,
                   fetch: { try await api.updateStatus() },
                   check: { try await api.updateCheck() },
-                  apply: { try await api.updateApply(confirm: $0, appBuild: $1) })
+                  apply: { try await api.updateApply(confirm: $0, appBuild: $1, restartAnyway: $2) })
     }
 
     var content: UpdateCardContent? {
@@ -365,15 +412,22 @@ final class UpdateCardModel {
         }
     }
 
-    func applyUpdate() async {
+    /// `restartAnyway`: the owner saw the sessions at work and goes on.
+    func applyUpdate(restartAnyway: Bool = false) async {
         guard let s = status, !applying, !s.confirm.isEmpty else { return }
         actionError = nil
+        askRestartAnyway = false
         timedOut = false
         do {
-            status = try await applyCall(s.confirm, appBuild ?? 0)
+            status = try await applyCall(s.confirm, appBuild ?? 0, restartAnyway)
         } catch {
-            actionError = error.localizedDescription
             if let s = try? await fetch() { status = s }
+            // 409 with sessions at work: ask, rather than show an error.
+            if !restartAnyway, (error as? APIError)?.status == 409, status?.busy_sessions.isEmpty == false {
+                askRestartAnyway = true
+            } else {
+                actionError = error.localizedDescription
+            }
             return
         }
         await follow()
@@ -429,10 +483,20 @@ struct UpdateCard: View {
                         .padding(.top, 12)
                 }
                 .confirmationDialog("Update the server?", isPresented: $confirming, titleVisibility: .visible) {
-                    Button("Update to \(c.updateVersion)") { Task { await model.applyUpdate() } }
+                    if c.busy != nil {
+                        Button("Restart anyway") { Task { await model.applyUpdate(restartAnyway: true) } }
+                    } else {
+                        Button("Update to \(c.updateVersion)") { Task { await model.applyUpdate() } }
+                    }
                     Button("Cancel", role: .cancel) {}
                 } message: {
-                    Text(UpdateCardContent.confirmMessage(c.updateVersion))
+                    Text([c.busy, UpdateCardContent.confirmMessage(c.updateVersion)].compactMap { $0 }.joined(separator: "\n\n"))
+                }
+                .confirmationDialog("Sessions are at work", isPresented: $model.askRestartAnyway, titleVisibility: .visible) {
+                    Button("Restart anyway") { Task { await model.applyUpdate(restartAnyway: true) } }
+                    Button("Cancel", role: .cancel) {}
+                } message: {
+                    Text(c.busy ?? "Sessions are at work. The server restarts: they keep running.")
                 }
             }
         }
@@ -475,6 +539,12 @@ struct UpdateCard: View {
                     }
                     if let needs = c.releaseNeedsApp {
                         Text(needs).typeStyle(Typography.subhead).foregroundStyle(Theme.warningSalmon)
+                    }
+                    if let busy = c.busy {
+                        Label(busy, systemImage: "exclamationmark.triangle")
+                            .typeStyle(Typography.subhead)
+                            .foregroundStyle(Theme.textSecondary)
+                            .accessibilityIdentifier("update-busy")
                     }
                     ForEach(c.warnings, id: \.self) { w in
                         Label(w, systemImage: "exclamationmark.circle")
