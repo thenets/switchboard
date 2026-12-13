@@ -16,7 +16,7 @@ struct SwitchboardApp: App {
 /// point this iPhone at another server.
 struct RootView: View {
     @State private var api: API? = RootView.offline.map { API(conn: Connection(base: $0.url, pin: $0.pin), token: "offline") }
-        ?? Pairing.load().map { API(conn: Connection(base: $0.0.url, pin: $0.0.pin), token: $0.1) }
+        ?? Pairing.load().map { API(conn: Connection(pairing: $0.0), token: $0.1) }
     @State private var pairing: Pairing? = RootView.offline ?? Pairing.load()?.0
 
     /// SB_OFFLINE=1 (DEBUG): a dead address in place of the paired server, so
@@ -52,13 +52,18 @@ struct RootView: View {
             } else {
                 PairView(incoming: incoming) { p, token in
                     pairing = p
-                    api = API(conn: Connection(base: p.url, pin: p.pin), token: token)
+                    api = API(conn: Connection(pairing: p), token: token)
                     incoming = nil
                 }
             }
         }
         // Diagnostics go to the paired server (Diag.swift).
         .task(id: api?.conn.base) { Diag.configure(api: api) }
+        // Every address of the server at once (TN-472): the first that
+        // answers is used, and remembered for the next launch.
+        .task(id: pairing) {
+            if let conn = api?.conn, conn.bases.count > 1, RootView.offline == nil { await conn.repick() }
+        }
         .onOpenURL { url in
             if let link = PairLink(url.absoluteString) {
                 if api != nil {

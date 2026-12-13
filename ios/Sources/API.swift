@@ -220,9 +220,15 @@ struct API: Sendable {
     }
 
     /// The server's live events, until the connection drops (then it throws
-    /// or ends; the caller reconnects).
-    func events() -> AsyncThrowingStream<ServerEvent, Error> {
-        conn.stream("/events", token: token)
+    /// or ends; the caller reconnects). `after`: the last event seen, so a
+    /// reconnect first gets what was missed (TN-472).
+    func events(after: Int64? = nil) -> AsyncThrowingStream<ServerEvent, Error> {
+        conn.stream(API.eventsPath(after: after), token: token)
+    }
+
+    static func eventsPath(after: Int64?) -> String {
+        guard let after, after > 0 else { return "/events" }
+        return "/events?after=\(after)"
     }
 
     func call<T: Decodable>(_ method: String, _ path: String, body: (any Encodable & Sendable)? = nil,
@@ -236,20 +242,166 @@ struct API: Sendable {
     }
 }
 
-/// One pinned HTTPS connection to the server.
+/// One pinned HTTPS connection to the server, at one of its addresses
+/// (TN-472): a pairing link names them all (LAN, tailnet, VPN). It starts at
+/// the one that answered last; when that stops answering, it tries them all
+/// at once (`race`) and moves to the first that answers with the pinned key.
 final class Connection: Sendable {
-    let base: String
+    /// Every address of the server, the remembered one first.
+    let bases: [String]
     let pin: String
     private let session: URLSession
     private let check: PinCheck
+    private let current: OSAllocatedUnfairLock<String>
+    private let racing = OSAllocatedUnfairLock<Task<RaceResult, Never>?>(initialState: nil)
+    private let probe: @Sendable (String) async -> Probe
+    private let onPicked: @Sendable (String) -> Void
 
-    init(base: String, pin: String) {
-        self.base = base
+    /// The address in use now.
+    var base: String { current.withLock { $0 } }
+
+    convenience init(base: String, pin: String) {
+        self.init(bases: [base], pin: pin)
+    }
+
+    /// The paired server, at every address it has; the address that answers
+    /// is saved for the next launch (RootView races them once at launch).
+    convenience init(pairing p: Pairing) {
+        self.init(bases: p.addresses, pin: p.pin, onPicked: { Pairing.remember($0, pin: p.pin) })
+    }
+
+    /// `probe`: how one address is tried (default: GET /health over a pinned
+    /// connection of its own).
+    init(bases: [String], pin: String, probe: (@Sendable (String) async -> Probe)? = nil,
+         onPicked: @escaping @Sendable (String) -> Void = { _ in }) {
+        self.bases = bases.isEmpty ? [""] : bases
         self.pin = pin
+        self.probe = probe ?? { base in await Connection.probe(base, pin: pin) }
+        self.onPicked = onPicked
+        current = OSAllocatedUnfairLock(initialState: self.bases[0])
+        let hook = MismatchHook()
+        let many = self.bases.count > 1
         let cfg = URLSessionConfiguration.ephemeral
         cfg.timeoutIntervalForRequest = 8
-        check = PinCheck(pin: pin, onMismatch: { Task { @MainActor in ServerTrust.shared.report() } })
+        check = PinCheck(pin: pin, onMismatch: { hook.fire() })
         session = URLSession(configuration: cfg, delegate: check, delegateQueue: nil)
+        hook.set { [weak self] in
+            // One address with another key: with others to try, that address
+            // may be another device on this network; the key changed only if
+            // none of them answers with the pinned one.
+            guard many, let self else {
+                Task { @MainActor in ServerTrust.shared.report() }
+                return
+            }
+            Task {
+                if await self.repick() == .otherKey {
+                    await MainActor.run { ServerTrust.shared.report() }
+                }
+            }
+        }
+    }
+
+    /// What trying one address found.
+    enum Probe: Sendable { case answered, otherKey, unreachable }
+    enum RaceResult: Sendable, Equatable { case found(String), otherKey, unreachable }
+
+    /// Tries every address at once; the first that answers wins. None: the
+    /// key changed if one answered with another key, else unreachable.
+    static func race(_ bases: [String], probe: @escaping @Sendable (String) async -> Probe) async -> RaceResult {
+        await withTaskGroup(of: (String, Probe).self) { group in
+            for b in bases {
+                group.addTask { (b, await probe(b)) }
+            }
+            var otherKey = false
+            for await (b, r) in group {
+                switch r {
+                case .answered:
+                    group.cancelAll()
+                    return .found(b)
+                case .otherKey: otherKey = true
+                case .unreachable: break
+                }
+            }
+            return otherKey ? .otherKey : .unreachable
+        }
+    }
+
+    /// GET /health at `base`, trusting only `pin`, without reporting a
+    /// mismatch (the race decides what one means).
+    static func probe(_ base: String, pin: String) async -> Probe {
+        guard base.hasPrefix("https://"), let url = URL(string: base + "/health") else { return .unreachable }
+        let check = PinCheck(pin: pin)
+        let cfg = URLSessionConfiguration.ephemeral
+        cfg.timeoutIntervalForRequest = 5
+        let session = URLSession(configuration: cfg, delegate: check, delegateQueue: nil)
+        defer { session.invalidateAndCancel() }
+        do {
+            let (_, resp) = try await session.data(from: url)
+            return resp is HTTPURLResponse ? .answered : .unreachable
+        } catch {
+            return check.mismatched ? .otherKey : .unreachable
+        }
+    }
+
+    /// Races the addresses and moves to the winner (one race at a time:
+    /// callers that come during one share it).
+    @discardableResult
+    func repick() async -> RaceResult {
+        let task = racing.withLock { t -> Task<RaceResult, Never> in
+            if let t { return t }
+            let bases = self.bases, probe = self.probe
+            let n = Task { await Connection.race(bases, probe: probe) }
+            t = n
+            return n
+        }
+        let result = await task.value
+        racing.withLock { t in if t == task { t = nil } }
+        if case .found(let b) = result {
+            let moved = current.withLock { cur -> Bool in
+                defer { cur = b }
+                return cur != b
+            }
+            if moved {
+                Diag.log("conn.address", ["picked": b, "of": bases.count])
+                onPicked(b)
+            }
+        }
+        return result
+    }
+
+    /// An error that says the address can't be reached now (worth trying
+    /// the others), not that the server answered or the request was cancelled.
+    static func unreachable(_ error: Error) -> Bool {
+        guard let e = error as? URLError else { return false }
+        switch e.code {
+        case .cannotConnectToHost, .cannotFindHost, .dnsLookupFailed, .notConnectedToInternet,
+             .timedOut, .networkConnectionLost, .secureConnectionFailed:
+            return true
+        default:
+            return false
+        }
+    }
+
+    /// An error that says the request never left: safe to send again elsewhere.
+    static func neverSent(_ error: Error) -> Bool {
+        guard let e = error as? URLError else { return false }
+        return [.cannotConnectToHost, .cannotFindHost, .dnsLookupFailed, .notConnectedToInternet].contains(e.code)
+    }
+
+    /// Sends `attempt` to the current address; when it can't be reached and
+    /// there are others, races them, and sends it once more to the winner
+    /// when that is safe (a GET, or a request that never left).
+    private func retrying<T>(_ method: String, _ attempt: (String) async throws -> T) async throws -> T {
+        let used = base
+        do {
+            return try await attempt(used)
+        } catch {
+            guard bases.count > 1, Connection.unreachable(error) else { throw error }
+            guard case .found(let next) = await repick(), next != used,
+                  method == "GET" || Connection.neverSent(error)
+            else { throw error }
+            return try await attempt(next)
+        }
     }
 
     /// What a failed request means: when the pin check refused the server's
@@ -272,6 +424,7 @@ final class Connection: Sendable {
     func stream<T: Decodable & Sendable>(_ path: String, token: String?, as: T.Type) -> AsyncThrowingStream<T, Error> {
         AsyncThrowingStream { cont in
             let task = Task {
+                let base = self.base
                 do {
                     guard base.hasPrefix("https://"), let url = URL(string: base + path) else {
                         throw APIError(message: "Bad server address: \(base)")
@@ -290,6 +443,8 @@ final class Connection: Sendable {
                     }
                     cont.finish()
                 } catch {
+                    // The caller reconnects: at the address that answers now.
+                    if bases.count > 1, Connection.unreachable(error) { await repick() }
                     cont.finish(throwing: Connection.explain(error, keyMismatch: check.mismatched))
                 }
             }
@@ -299,6 +454,10 @@ final class Connection: Sendable {
 
     /// POSTs a body that is JSON already; only the status matters.
     func post(raw body: Data, _ path: String, token: String?) async throws {
+        try await retrying("POST") { base in try await post(raw: body, path, token: token, at: base) }
+    }
+
+    private func post(raw body: Data, _ path: String, token: String?, at base: String) async throws {
         guard base.hasPrefix("https://"), let url = URL(string: base + path) else {
             throw APIError(message: "Bad server address: \(base)")
         }
@@ -321,6 +480,13 @@ final class Connection: Sendable {
     /// `timeout`: for the few calls that wait on purpose (a machine's check), longer than the default 8 s.
     func call<T: Decodable>(_ method: String, _ path: String, token: String?, body: (any Encodable & Sendable)? = nil,
                             timeout: TimeInterval? = nil) async throws -> T {
+        try await retrying(method) { base in
+            try await call(method, path, token: token, body: body, timeout: timeout, at: base)
+        }
+    }
+
+    private func call<T: Decodable>(_ method: String, _ path: String, token: String?, body: (any Encodable & Sendable)?,
+                                    timeout: TimeInterval?, at base: String) async throws -> T {
         guard base.hasPrefix("https://"), let url = URL(string: base + path) else {
             throw APIError(message: "Bad server address: \(base)")
         }
@@ -408,6 +574,14 @@ final class PinCheck: NSObject, URLSessionDelegate, Sendable {
     }
 }
 
+/// The mismatch callback of a Connection's PinCheck, set once the
+/// connection exists (the check is made before it).
+final class MismatchHook: Sendable {
+    private let fn = OSAllocatedUnfairLock<(@Sendable () -> Void)?>(initialState: nil)
+    func set(_ f: @escaping @Sendable () -> Void) { fn.withLock { $0 = f } }
+    func fire() { fn.withLock { $0 }?() }
+}
+
 /// Whether the paired server's key changed (TN-494): set when the pin check
 /// refuses a server, so the app shows "server certificate changed, pair
 /// again" (KeyChangedView) instead of a network error on every screen.
@@ -429,9 +603,35 @@ final class ServerTrust {
 /// Where the paired server is (UserDefaults) and this iPhone's token for it
 /// (the keychain, this device only).
 struct Pairing: Codable, Equatable, Sendable {
+    /// The address that answered last.
     let url: String
     let pin: String
     let device: String
+    /// Every address of the server (TN-472); nil in a pairing saved before.
+    var urls: [String]? = nil
+
+    /// Every address, the one that answered last first.
+    var addresses: [String] {
+        [url] + (urls ?? []).filter { $0 != url }
+    }
+
+    /// The same pairing with `address` (one of its own) first.
+    func remembering(_ address: String) -> Pairing {
+        guard addresses.contains(address) else { return self }
+        return Pairing(url: address, pin: pin, device: device, urls: [address] + addresses.filter { $0 != address })
+    }
+
+    /// Saves `address` as the one to try first, if the saved pairing is
+    /// still the one with `pin` (the token stays where it is).
+    static func remember(_ address: String, pin: String) {
+        guard let data = UserDefaults.standard.data(forKey: key),
+              let p = try? JSONDecoder().decode(Pairing.self, from: data), p.pin == pin
+        else { return }
+        let q = p.remembering(address)
+        if q != p, let out = try? JSONEncoder().encode(q) {
+            UserDefaults.standard.set(out, forKey: key)
+        }
+    }
 
     private static let key = "pairing"
 
@@ -456,34 +656,48 @@ struct Pairing: Codable, Equatable, Sendable {
     var shortPin: String { String(pin.prefix(12)) }
 }
 
-/// A switchboard://pair?url=…&pin=…&code=… link, from `switchboard pair`.
+/// A switchboard://pair?url=…&url=…&pin=…&code=… link, from `switchboard
+/// pair`: every address of the server (TN-472; one in a link from before).
 struct PairLink: Equatable, Identifiable {
-    let url: String
+    let urls: [String]
     let pin: String
     let code: String
     var id: String { code }
+    var url: String { urls[0] }
 
     init?(_ text: String) {
         guard let c = URLComponents(string: text.trimmingCharacters(in: .whitespacesAndNewlines)),
               c.scheme == "switchboard", c.host == "pair",
               let items = c.queryItems,
-              let url = items.first(where: { $0.name == "url" })?.value, url.hasPrefix("https://"),
               let pin = items.first(where: { $0.name == "pin" })?.value, !pin.isEmpty,
               let code = items.first(where: { $0.name == "code" })?.value, !code.isEmpty
         else { return nil }
-        self.url = url
+        let urls = items.filter { $0.name == "url" }.compactMap(\.value).filter { !$0.isEmpty }
+        // No plain HTTP: one http:// address refuses the whole link.
+        guard !urls.isEmpty, urls.allSatisfy({ $0.hasPrefix("https://") }) else { return nil }
+        self.urls = urls
         self.pin = pin
         self.code = code
     }
 
-    /// Trades the one-time code for a token, over a connection already pinned
-    /// to the key in the link, and saves the pairing.
+    /// Tries every address at once, then trades the one-time code for a
+    /// token at the first that answered, over a connection already pinned to
+    /// the key in the link, and saves the pairing.
     func claim(name: String) async throws -> (Pairing, String) {
         struct Device: Decodable { let id: String }
         struct Claimed: Decodable { let token: String; let device: Device }
-        let conn = Connection(base: url, pin: pin)
+        let pin = self.pin
+        var at = url
+        if urls.count > 1 {
+            switch await Connection.race(urls, probe: { await Connection.probe($0, pin: pin) }) {
+            case .found(let b): at = b
+            case .otherKey: throw APIError(message: "The server answered with another key than the code's. Make a new code with switchboard pair.", keyChanged: true)
+            case .unreachable: throw APIError(message: "None of the server's addresses answered: \(urls.joined(separator: ", "))")
+            }
+        }
+        let conn = Connection(base: at, pin: pin)
         let out: Claimed = try await conn.call("POST", "/pair/claim", token: nil, body: ["code": code, "name": name])
-        let p = Pairing(url: url, pin: pin, device: out.device.id)
+        let p = Pairing(url: at, pin: pin, device: out.device.id, urls: urls).remembering(at)
         try p.save(token: out.token)
         return (p, out.token)
     }

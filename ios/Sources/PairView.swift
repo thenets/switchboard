@@ -25,7 +25,10 @@ struct PairView: View {
                 }
                 if let pending {
                     Section {
-                        LabeledContent("Server", value: pending.url)
+                        // Every address in the code; the first that answers is used.
+                        LabeledContent(pending.urls.count > 1 ? "Addresses" : "Server",
+                                       value: pending.urls.map { $0.replacingOccurrences(of: "https://", with: "") }
+                                           .joined(separator: "\n"))
                         LabeledContent("Server key", value: String(pending.pin.prefix(12)))
                         Text("The Mac printed the same key. Pair only if they match.")
                             .font(.footnote).foregroundStyle(.secondary)

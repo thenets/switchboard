@@ -138,7 +138,7 @@ enum MakeLook {
 
 struct MakeTab: View {
     /// nil: the paired server, as RootView makes it.
-    var api: API? = Pairing.load().map { API(conn: Connection(base: $0.0.url, pin: $0.0.pin), token: $0.1) }
+    var api: API? = Pairing.load().map { API(conn: Connection(pairing: $0.0), token: $0.1) }
 
     @AppStorage("make.heroHidden") private var heroHidden = false
     @State private var files: [MakeFile] = []

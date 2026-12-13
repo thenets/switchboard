@@ -1,0 +1,112 @@
+import XCTest
+@testable import Switchboard
+
+// A pairing link names every address of the server (LAN, tailnet, VPN;
+// TN-472). The phone tries them all at once, uses the first that answers
+// with the pinned key, remembers it, and races them again when it stops
+// answering.
+final class AddressesTests: XCTestCase {
+    let lan = "https://192.168.50.16:7317"
+    let tailnet = "https://100.80.0.7:7317"
+    let vpn = "https://10.8.0.2:7317"
+
+    func testLinkWithEveryAddress() throws {
+        let link = try XCTUnwrap(PairLink("switchboard://pair?code=ABCD2345&pin=P&url=https%3A%2F%2F192.168.50.16%3A7317&url=https%3A%2F%2F100.64.0.7%3A7317"))
+        XCTAssertEqual(link.urls, [lan, tailnet])
+        XCTAssertEqual(link.url, lan)
+        // The link of before: one url.
+        let old = try XCTUnwrap(PairLink("switchboard://pair?code=ABCD2345&pin=P&url=https%3A%2F%2F192.168.50.16%3A7317"))
+        XCTAssertEqual(old.urls, [lan])
+        // One plain-HTTP address refuses the whole link.
+        XCTAssertNil(PairLink("switchboard://pair?code=ABCD2345&pin=P&url=https%3A%2F%2F192.168.50.16%3A7317&url=http%3A%2F%2F10.0.0.2%3A7317"))
+    }
+
+    /// The pairing the iPhone saved before TN-472 (no `urls`) still loads:
+    /// its one address is all it has.
+    func testOldPairingStillDecodes() throws {
+        let old = #"{"url":"https://192.168.50.16:7317","pin":"P","device":"d1"}"#
+        let p = try JSONDecoder().decode(Pairing.self, from: Data(old.utf8))
+        XCTAssertEqual(p.addresses, [lan])
+        XCTAssertEqual(p.url, lan)
+    }
+
+    /// The address that answered last goes first; the others stay.
+    func testRememberingAnAddress() {
+        let p = Pairing(url: lan, pin: "P", device: "d1", urls: [lan, tailnet, vpn])
+        XCTAssertEqual(p.addresses, [lan, tailnet, vpn])
+        let q = p.remembering(tailnet)
+        XCTAssertEqual(q.url, tailnet)
+        XCTAssertEqual(q.addresses, [tailnet, lan, vpn])
+        XCTAssertEqual(q.pin, "P")
+        XCTAssertEqual(q.device, "d1")
+        XCTAssertEqual(p.remembering("https://elsewhere:1"), p, "an address it never had is not taken")
+    }
+
+    func testRaceTakesTheFirstToAnswer() async {
+        let slow = lan, fast = tailnet
+        let got = await Connection.race([slow, fast, vpn]) { base in
+            switch base {
+            case slow: try? await Task.sleep(for: .milliseconds(400)); return .answered
+            case fast: try? await Task.sleep(for: .milliseconds(20)); return .answered
+            default: return .unreachable
+            }
+        }
+        XCTAssertEqual(got, .found(fast))
+    }
+
+    func testRacePassesOverAnotherKey() async {
+        let lan = self.lan, tailnet = self.tailnet
+        let got = await Connection.race([lan, tailnet]) { base in
+            base == lan ? .otherKey : .answered
+        }
+        XCTAssertEqual(got, .found(tailnet))
+        let none = await Connection.race([lan, tailnet]) { base in
+            base == lan ? .otherKey : .unreachable
+        }
+        XCTAssertEqual(none, .otherKey, "only another key answered: the certificate changed")
+        let down = await Connection.race([lan, tailnet]) { _ in .unreachable }
+        XCTAssertEqual(down, .unreachable)
+    }
+
+    /// A connection moves to the address that answers, and says so (the
+    /// app saves it for the next launch).
+    func testConnectionMovesToTheAddressThatAnswers() async {
+        let picked = Box()
+        let lan = self.lan, tailnet = self.tailnet
+        let conn = Connection(bases: [lan, tailnet], pin: "P",
+                              probe: { base in base == tailnet ? .answered : .unreachable },
+                              onPicked: { picked.set($0) })
+        XCTAssertEqual(conn.base, lan, "the remembered one first")
+        let got = await conn.repick()
+        XCTAssertEqual(got, .found(tailnet))
+        XCTAssertEqual(conn.base, tailnet)
+        XCTAssertEqual(picked.value, tailnet)
+    }
+
+    /// Only "can't reach it" errors try the other addresses; a server
+    /// that answered (401, 500...) or a cancelled request does not.
+    func testWhichErrorsTryAnotherAddress() {
+        XCTAssertTrue(Connection.unreachable(URLError(.cannotConnectToHost)))
+        XCTAssertTrue(Connection.unreachable(URLError(.timedOut)))
+        XCTAssertTrue(Connection.unreachable(URLError(.networkConnectionLost)))
+        XCTAssertTrue(Connection.unreachable(URLError(.cannotFindHost)))
+        XCTAssertFalse(Connection.unreachable(URLError(.cancelled)))
+        XCTAssertFalse(Connection.unreachable(APIError(message: "Server answered 401", unauthorized: true, status: 401)))
+    }
+}
+
+final class Box: @unchecked Sendable {
+    private let lock = NSLock()
+    private var v: String?
+    func set(_ s: String) { lock.lock(); v = s; lock.unlock() }
+    var value: String? { lock.lock(); defer { lock.unlock() }; return v }
+}
+
+// A dropped event stream resumes after the last event seen (TN-472).
+final class EventsResumeTests: XCTestCase {
+    func testEventsPath() {
+        XCTAssertEqual(API.eventsPath(after: nil), "/events")
+        XCTAssertEqual(API.eventsPath(after: 0), "/events")
+        XCTAssertEqual(API.eventsPath(after: 42), "/events?after=42")
+    }
+}
