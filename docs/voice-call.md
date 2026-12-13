@@ -363,6 +363,39 @@ rate limit. With no job open, the words go to the main session as usual.
   session's `speak` has a `details` field, kept on the task (`details`) and
   shown under the reply in the chat, never read aloud.
 
+### Written and spoken, and what the chat shows (TN-492)
+
+On the 08:15 call of 2026-12-13 the chat showed more than Luiz heard, and
+twice: the main session's notes to itself ("waiting on vita and
+atreonova", "atreonova commit info") were spoken and shown as replies,
+each channel's full answer sat under its tag, then main's summary repeated
+it, and the channel answers read "twenty-six-d-c-e-eight-a".
+
+The notes were `wait_for_result` calls with no acknowledged task running:
+a second call in the same voice turn (the first had closed the task) and a
+call on a `[switchboard event]` turn. The server used to say such a note
+like a reply. Now:
+
+- **A note is never said or shown.** `wait_for_result` with no task of his
+  running does nothing but log `voice.later`; on a running task nobody
+  acknowledged he hears "I'll tell you when it's done.", never the note.
+  The main session also writes nothing for `wait_for_result` on an event
+  turn, and its prompt says to end such a turn with no tool call.
+- **A status line, not replies.** While channels main sent work to are
+  still working, their tags don't show yet; one line at the end of the
+  main chat says "Waiting on #vita and #atreonova" and goes as each
+  answer arrives.
+- **One answer.** Each channel's answer is a card under its tag: open
+  while it is the latest item in the chat, folded to one line as soon as
+  a newer bubble is below it; a tap opens a folded card. Main's own bubble
+  is exactly what was spoken.
+- **Written for reading.** A reply has a written form (the screen) and,
+  when that reads badly aloud, a spoken form (`speak`'s `spoken`, the
+  CLI's `--spoken`): the task's `reply` and `spoken`, the `speak` event's
+  text is the spoken one. The producers give both forms; a server-side
+  normaliser that turns spelled-out hashes back into text was rejected as
+  a guess that can't know what "d c e" stood for.
+
 The setting `voice_pacing` (on by default; `switchboard settings
 voice-pacing on|off`) turns the acknowledgment, the updates and the status
 answers off; the main session's tools stay.

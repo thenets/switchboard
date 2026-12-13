@@ -22,6 +22,20 @@ On the iPhone, paired with the real server. Design: `docs/design/chat.md`
 - [ ] Scroll up: a round glass ↓ appears at the bottom right; tap it to go
   back down. New messages while at the bottom appear at once, no slide.
 
+## Screen and speech match (TN-492)
+
+- [ ] In a voice call, ask main something that goes to two channels ("what's
+      the latest commit on vita and atreonova?"). While they work: no
+      bubble from main, no "waiting on…" said aloud, only the line
+      "Waiting on #vita and #atreonova" at the end of the chat.
+- [ ] Each channel's answer appears as a card under its tag, written form
+      (`26dce8a`, `sb/vita`, never "twenty-six-d-c-e…"). The latest card is
+      open; it folds to one line as soon as main's reply appears below it.
+- [ ] Main's bubble is word for word what you heard (commits and paths
+      written, spoken as letters and "slash"). Nothing else main says is
+      on screen that you didn't hear.
+- [ ] Tap a folded card: it opens and stays open.
+
 ## The main session's requests, by voice
 
 Needs the rebuilt main image, the restarted server and the new app.

@@ -64,7 +64,13 @@ replies into its one answer (docs/voice-call.md, "Barge-in").
 
 ## Replies
 
-The agent replies by running `<abs path>/switchboard speak "<short line>"`.
+The agent replies by running `<abs path>/switchboard speak "<short line>"
+[--spoken "<the same, as said aloud>"]`. The quoted line is the reply as
+the screen shows it, in written form (26dce8a, sb/vita, src/app.ts);
+`--spoken`, given only when that reads badly aloud, is the same reply as
+read ("two six d c e eight a", "sb slash vita"). The task keeps both
+(`reply`, `spoken`); the `speak` event carries the spoken form, so speech
+uses it and the screen never shows it (TN-492).
 It reads `SWITCHBOARD_SESSION`, `SWITCHBOARD_URL`, `SWITCHBOARD_PIN` and
 `SWITCHBOARD_TOKEN`, set in the terminal's environment; the token may speak
 for that session only. The absolute path is used because agents' shells often rebuild
@@ -75,7 +81,8 @@ the agent goes idle after working without speaking, the task finishes after a
 few seconds with a note instead of a reply.
 
 A container session gets no server address and its network cannot reach
-the server: `switchboard speak` in the image appends `{"text": ...}` to
+the server: `switchboard speak` in the image appends `{"text": ...}`
+(with `"spoken"` when given) to
 `/switchboard/outbox.jsonl`, a per-session folder the server reads each
 tick.
 
@@ -85,8 +92,12 @@ tools; also on `POST /speak`): `"details"` is kept on the task
 `{"later": true, "text": note}` ends the running task with nothing said
 (note `result follows: <note>`, event `voice.later` first) when that task
 was acknowledged aloud, and the result is spoken later as a line of its
-own; on a task nobody acknowledged it is said like a reply ("Voice
-pacing" below). A line `{"heard_as": {"heard": "tail scale", "meant":
+own. The note is the main session's note to itself and is never said or
+shown (TN-492): on a task nobody acknowledged he hears the fixed line
+"I'll tell you when it's done."; with no task of his running (a
+`[switchboard event]` turn, or a second `wait_for_result` in one turn)
+nothing happens but a `voice.later` event without a task, for the log
+(`srv.voice.later` in `switchboard diag`) ("Voice pacing" below). A line `{"heard_as": {"heard": "tail scale", "meant":
 "Tailscale"}}` (the main session's `heard_as` tool) says nothing and
 touches no task: it saves a mishearing for the main session's project,
 swapped from its next spoken message on (docs/vocab.md).
