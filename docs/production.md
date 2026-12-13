@@ -1165,6 +1165,24 @@ and from a container through 192.168.5.2; 413 for a 400 KB body.
 5. Add the Headscale ACL above.
 6. Rollback: install the previous build. Nothing on disk changed.
 
+### Encryption, pairing and any-address mode (TN-494)
+
+Every client connection is TLS with the server's own pinned key, and every
+route but claiming a pairing code (and `/health` from loopback) needs a
+paired device's token; the internal clients (this Mac's CLI, the main
+session, host agents) use the same TLS path. `switchboard cert rotate`
+gives the server a new key (devices pair again), and `serve/install
+--any-address` listens on every address with a loud warning, still with
+TLS and pairing only. Secrets are redacted from `server.log` and the diag
+files. All of it, with the tests and the manual packet-capture check:
+`docs/security.md`.
+
+Rollout: `make build`, then `bin/switchboard install --lan` (a server
+reinstall: the rotate route, the redaction and the any-address flag are in
+the new binary; nothing on disk changes and no device re-pairs). The
+iPhone's "certificate changed" screen needs an app install. Rotating is
+the owner's call: it unpairs the iPhone.
+
 ## Step 6: releases on dist.thenets.org
 
 Server releases are published to https://dist.thenets.org with the `dist`

@@ -10,6 +10,7 @@ docs (docs/design/); these files say how to check them by hand.
 - [Tasks and Make](tasks.md)
 - [Sessions, New session sheet, native session view](sessions.md)
 - [Remote machines: the Machines page, adding, warnings, removing](machines.md)
+- [Encrypted connections: capture, refusals, certificate rotation](security.md)
 
 Not yet here: Windows machines (docs/machines.md §9), which phase 2 of the
 server still has to support.

@@ -215,3 +215,15 @@ Source: `inbox/ScreenRecording_12-12-2026 04-30-56_1.MP4`. It is being mapped in
 | R10 | Settings `retention_days`, `terminal_log_mb`, `events_mb`, `tasks_archive_mb` in `GET`/`PUT /settings` and `switchboard settings` | Done | `Settings.fillRetention`/`setRetention`; `TestRetentionSettings` |
 | R11 | `switchboard prune --dry-run [--state] [--days]`: reads the state folder, never writes it | Done | `server.DryRunPrune`; `TestDryRunChangesNothing` |
 | R12 | Rolled out on this Mac | Missing | production.md "Step 3: retention", "Rollout" (run the dry run first) |
+
+## Security: encrypted connections (TN-494, `docs/security.md`)
+
+| # | Item | Status | Evidence / gap |
+|---|---|---|---|
+| SEC1 | All client traffic over TLS, no plain-text mode; the internal clients too | Done | `ListenerSet` serves `ServeTLS` only; `TestWireCarriesNoPlainText` (tapped bytes: no request, token, body or answer), `TestPlainHTTPIsRefused` |
+| SEC2 | The server makes its own key and certificate; the phone trusts it by pin from pairing | Done | `internal/tlsx`; the pairing link carries `pin` (`cmd/switchboard/pair.go`); `ServerTrustTests.testPinMatchesGo` |
+| SEC3 | Unpaired devices, wrong tokens and wrong keys are refused | Done | `TestEveryRouteRefusesUnpairedCallers` (every route, 5 kinds of bad caller), `TestWrongKeyIsRefusedBeforeAnyRequest`, `TestKeyMismatchSaysPairAgain` |
+| SEC4 | Rotate the certificate and re-pair | Done (live after a server reinstall and an app install) | `switchboard cert rotate`, `POST /tls/rotate`; `TestRotateCertificate`, `TestRotateServesANewKey`, `TestCertRotate`; the iPhone's `KeyChangedView` |
+| SEC5 | No secret in logs or diagnostics | Done | `internal/redact`; `TestHandlerRedactsSecrets`, `TestStoreRedactsSecrets` |
+| SEC6 | Private addresses by default; `--any-address` only with TLS and pairing, with a warning | Done | `server.CheckAnyAddress`, `ListenerSet.AnyAddress`, `Guard.AnyAddress`; `anyaddr_test.go`; doctor warns |
+| SEC7 | A packet capture shows no readable traffic | Manual | `docs/security.md`, "By hand: a packet capture" (needs sudo) |
