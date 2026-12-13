@@ -6,6 +6,21 @@
 > as a record of what the video shows, not as a spec; if a Make tab comes
 > back, it gets a new design.
 
+> **The Tasks tab was rebuilt for TN-502** (2026-12-13): a task is a plan of
+> steps built by conversation with a channel (`docs/tasks.md`,
+> `ios/Sources/Plans.swift`). The tab now groups tasks as the Sessions tab
+> does, **Needs you, Running, Scheduled** (next run, or paused) and
+> **Finished** (folded, by day), each row with the Sessions channel badge,
+> and "+ New task" (pick a channel, then say what it is). The video's
+> "Important / Suggested / Can wait / Resolved" sections, the document
+> thumbnail, the sample rows (`SB_SAMPLE_TASKS`), the thread page and the
+> detail sheet are gone: a task's page (`TaskPage.swift`) shows the plan
+> (locked steps, the channel's changes with their reason and Undo), the
+> trigger, Run / Cancel, approvals, runs, changes, the log and the task's
+> conversation, over the Chat composer. The sections below describing the
+> old tab, page and sheet are a record of the video, not a spec. UI tests
+> and screenshots use `SB_OFFLINE=1 SB_TASKS_DEMO=1` (`TasksDemo.swift`).
+
 Measured from the reference recording (1206×2622 at 60 fps, 3×: **px ÷ 3 = pt**).
 Screen width is 402 pt. Every size is in pt unless it says px. Colours are
 sampled from flat areas of full-resolution frames. Where a value is a

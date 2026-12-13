@@ -38,7 +38,7 @@ final class VoiceMode {
 
     /// Asks for the permissions and starts the audio: the parts, or why not.
     /// Tests replace it (no microphone, no prompts).
-    var assemble: @MainActor (_ api: API, _ mainID: String, _ language: String) async -> Result<Parts, StartProblem>
+    var assemble: @MainActor (_ api: API, _ target: CallTarget, _ language: String) async -> Result<Parts, StartProblem>
         = VoiceMode.realParts
 
     struct StartProblem: Error { let message: String }
@@ -52,7 +52,14 @@ final class VoiceMode {
     /// it would take the audio session from under it).
     static private(set) var onAir = false
 
+    /// Who the conversation going now is with.
+    private(set) var target: CallTarget?
+
     func start(api: API, mainID: String, language: String) async {
+        await start(api: api, target: .main(mainID), language: language)
+    }
+
+    func start(api: API, target: CallTarget, language: String) async {
         if let call, call.phase != .ended {
             Diag.log("voice.start_ignored", ["reason": "already_running", "phase": "\(call.phase)"])
             return
@@ -69,7 +76,7 @@ final class VoiceMode {
         problem = nil
         Diag.shared.beginConversation(["language": language, "barge_in": BargeIn.isOn()])
         let parts: Parts
-        switch await assemble(api, mainID, language) {
+        switch await assemble(api, target, language) {
         case let .failure(p):
             problem = p.message
             Diag.shared.endConversation("start_failed", ["problem": p.message])
@@ -94,6 +101,7 @@ final class VoiceMode {
         }
         self.audio = audio
         self.call = call
+        self.target = target
         if let audio { bargeIn = BargeIn.watch(call, audio: audio, language: language) }
         measuresInput = audio.map { $0.usesMicrophone || parts.files > 0 } ?? false
         startedAt = Date()
@@ -105,7 +113,7 @@ final class VoiceMode {
     }
 
     /// The phone's parts: permissions, the call's audio, its ear and mouth.
-    static func realParts(api: API, mainID: String, language: String) async -> Result<Parts, StartProblem> {
+    static func realParts(api: API, target: CallTarget, language: String) async -> Result<Parts, StartProblem> {
         let env = ProcessInfo.processInfo.environment
         // Relative paths are in the app's own folder (copied there with
         // `devicectl device copy to --domain-type appDataContainer`).
@@ -135,11 +143,11 @@ final class VoiceMode {
             ear = ScriptEar(script)
         } else {
             let mic = MicEar(audio: audio, language: language)
-            // The main session's word list, from the cache, at each listen.
-            mic.hints = { VocabCache.shared.beginListen(.session(mainID), source: api) }
+            // The main session's (or the task's channel's) word list, from the cache, at each listen.
+            mic.hints = { VocabCache.shared.beginListen(target.vocab, source: api) }
             ear = mic
         }
-        return .success(Parts(ear: ear, mouth: mouth, line: ServerLine(api: api, mainID: mainID),
+        return .success(Parts(ear: ear, mouth: mouth, line: ServerLine(api: api, target: target),
                               audio: audio, files: files.count))
     }
 
@@ -170,6 +178,7 @@ final class VoiceMode {
         audio?.stop()
         audio = nil
         call = nil
+        target = nil
         startedAt = nil
         UIApplication.shared.isIdleTimerDisabled = false
         return lasted

@@ -1,26 +1,62 @@
 import Foundation
 
+/// Who a live conversation is with: the main session, or one task's
+/// conversation in its channel (TN-502; turns go to POST /plans/{id}/messages
+/// with conversation:true, and the channel's replies to them are read aloud).
+enum CallTarget: Hashable, Sendable {
+    case main(String)
+    case task(plan: String, channel: String)
+
+    /// The word list the ear listens with (docs/vocab.md).
+    var vocab: VocabTarget {
+        switch self {
+        case let .main(id): .session(id)
+        case let .task(_, channel): .channel(channel)
+        }
+    }
+}
+
 /// The call's view of the server: the live event stream (`GET /events`),
-/// turned into `LineEvent`s for the main session, with reconnects. After
-/// each (re)connect it reads the task list and sessions once, so nothing said
-/// while the connection was down is lost; the controller drops repeats.
+/// turned into `LineEvent`s for the main session (or a task's conversation),
+/// with reconnects. After each (re)connect it reads the task list and
+/// sessions once, so nothing said while the connection was down is lost; the
+/// controller drops repeats.
 @MainActor
 final class ServerLine: Line {
     let api: API
-    let mainID: String
+    let target: CallTarget
+    /// The main session's id ("" in a task's conversation).
+    var mainID: String {
+        if case let .main(id) = target { return id }
+        return ""
+    }
     /// Replies that existed before the call: history, never read aloud.
     private var history: Set<String>?
+    /// A task's conversation: its messages (the channel's events about them
+    /// carry the message, not the task).
+    private var mine: Set<String> = []
 
-    init(api: API, mainID: String) {
+    init(api: API, target: CallTarget) {
         self.api = api
-        self.mainID = mainID
+        self.target = target
+    }
+
+    convenience init(api: API, mainID: String) {
+        self.init(api: api, target: .main(mainID))
     }
 
     func send(_ text: String, interrupted: Bool) async throws -> String {
         Diag.shared.mark("send")
         do {
-            let id = try await api.sendTask(session: mainID, text: text, voice: true, conversation: true,
+            let id: String
+            switch target {
+            case let .main(mainID):
+                id = try await api.sendTask(session: mainID, text: text, voice: true, conversation: true,
                                             interrupted: interrupted).id
+            case let .task(plan, _):
+                id = try await api.sendPlanMessage(plan, text: text, voice: true, conversation: true).id
+                mine.insert(id)
+            }
             Diag.shared.sent(task: id)
             Diag.log("turn.sent", ["task": id, "interrupted": interrupted, "ms": Diag.shared.elapsed("send")], text: text)
             return id
@@ -73,6 +109,7 @@ final class ServerLine: Line {
     }
 
     private func resync(_ cont: AsyncStream<LineEvent>.Continuation) async {
+        if case let .task(plan, _) = target { return await resyncTask(plan, cont) }
         do {
             async let t = api.tasks(session: mainID)
             async let s = api.sessions()
@@ -101,11 +138,35 @@ final class ServerLine: Line {
         }
     }
 
+    /// A task's conversation: its planning messages stand in for the main
+    /// session's tasks; there is no main session to be busy or start workers.
+    private func resyncTask(_ plan: String, _ cont: AsyncStream<LineEvent>.Continuation) async {
+        do {
+            let tasks = try await api.planMessages(plan).filter(\.isPlanning)
+            mine.formUnion(tasks.map(\.id))
+            let replied = tasks.filter { $0.status == "done" && !($0.reply ?? "").isEmpty }
+            if history == nil { history = Set(replied.map(\.id)) }
+            for t in tasks where t.status == "queued" || t.status == "running" {
+                cont.yield(.taskOpened(task: t.id))
+            }
+            for t in replied where !history!.contains(t.id) {
+                cont.yield(.reply(task: t.id, text: (t.spoken ?? "").isEmpty ? t.reply! : t.spoken!))
+            }
+            cont.yield(.connected(true))
+            Diag.log("line.resync", ["plan": plan, "tasks": tasks.count])
+        } catch {
+            Diag.log("line.resync_failed", Diag.error(error))
+        }
+    }
+
     private func map(_ e: ServerEvent) async -> [LineEvent] {
         if e.type == "vocab" {
             // A word list changed (docs/vocab.md): download it for the next listen.
             VocabCache.shared.changed(project: e.text ?? "")
             return []
+        }
+        if case .task = target {
+            return Self.taskEvents(e, mine: mine)
         }
         if e.session == mainID {
             Diag.log("line.event", ["type": e.type, "task": e.task, "status": e.status, "seq": Int(e.seq),
@@ -158,6 +219,18 @@ final class ServerLine: Line {
             break
         }
         return []
+    }
+
+    /// An event of a task's conversation, as the call sees it: the channel's
+    /// replies to his turns (and their open and close), nothing else.
+    static func taskEvents(_ e: ServerEvent, mine: Set<String>) -> [LineEvent] {
+        guard let task = e.task, mine.contains(task) else { return [] }
+        switch e.type {
+        case "speak", "task.queued", "task.status", "task.done", "task.failed", "task.lost":
+            return mainEvents(e)
+        default:
+            return []
+        }
     }
 
     static func request(_ s: AgentSession) -> StartRequest {

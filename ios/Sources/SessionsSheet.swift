@@ -214,12 +214,7 @@ struct SessionsTab: View {
     }
 
     private func badge(_ s: AgentSession) -> ChannelBadge.Look {
-        let name = SessionBoard.channelName(s, channels: allChannels)
-        if let id = s.channel, let c = allChannels.first(where: { $0.id == id }) {
-            let look = SidebarStore.look(c)
-            return .init(name: name, icon: look.icon, color: Color(sidebarHex: look.color))
-        }
-        return .init(name: name, icon: nil, color: Theme.accent)
+        .of(channel: s.channel, in: allChannels)
     }
 
     private var allChannels: [Channel] {
@@ -271,6 +266,19 @@ struct ChannelBadge: View {
         .fixedSize()
         .accessibilityElement(children: .combine)
         .accessibilityLabel("Channel \(look.name)")
+    }
+}
+
+extension ChannelBadge.Look {
+    /// A channel's badge (by id): its shown name, icon and colour; nil or
+    /// empty is the main session's, Everything (the Sessions and Tasks tabs).
+    static func of(channel id: String?, in channels: [Channel]) -> Self {
+        let name = SessionBoard.channelName(id, channels: channels)
+        if let id, let c = channels.first(where: { $0.id == id }) {
+            let look = SidebarStore.look(c)
+            return .init(name: name, icon: look.icon, color: Color(sidebarHex: look.color))
+        }
+        return .init(name: name, icon: nil, color: Theme.accent)
     }
 }
 

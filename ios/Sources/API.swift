@@ -118,6 +118,9 @@ struct ServerEvent: Decodable, Sendable, Equatable {
     let task: String?
     let status: String?
     let text: String?
+    /// The channel and the task (plan) an event is about, when it is.
+    var channel: String? = nil
+    var plan: String? = nil
 }
 
 /// `GET /sessions/{id}/screen?history=N`.

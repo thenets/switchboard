@@ -8,7 +8,7 @@ import XCTest
 final class NavUITests: XCTestCase {
     func testVoiceRowEverywhereButTheMainChat() throws {
         let app = XCUIApplication()
-        app.launchEnvironment = ["SB_VOICE_ROW": "1", "SB_TAB": "tasks", "SB_SAMPLE_TASKS": "1"]
+        app.launchEnvironment = ["SB_VOICE_ROW": "1", "SB_TAB": "tasks", "SB_TASKS_DEMO": "1"]
         app.launch()
 
         // Tasks: the row above the top bar.
@@ -53,7 +53,7 @@ final class NavUITests: XCTestCase {
     /// at the bottom, in the composer: no voice row at the top.
     func testNoVoiceRowInAChannel() throws {
         let app = XCUIApplication()
-        app.launchEnvironment = ["SB_VOICE_ROW": "1", "SB_SAMPLE_TASKS": "1", "SB_SAMPLE_CHANNELS": "1"]
+        app.launchEnvironment = ["SB_VOICE_ROW": "1", "SB_TASKS_DEMO": "1", "SB_SAMPLE_CHANNELS": "1"]
         app.launch()
         let row = app.buttons["voiceRow"]
         let menu = app.buttons["Channels"].firstMatch

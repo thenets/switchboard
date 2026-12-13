@@ -127,6 +127,16 @@ struct OnLightDisc: ButtonStyle {
     }
 }
 
+/// Who a composer's live conversation is with.
+enum ComposerCall: Equatable {
+    /// The main session (Everything, a channel's chat).
+    case main
+    /// Someone else: a task's conversation (TN-502).
+    case to(CallTarget)
+    /// No conversation from here.
+    case off
+}
+
 struct Composer: View {
     let api: API
     /// The session messages go to (the main session for Everything).
@@ -134,6 +144,11 @@ struct Composer: View {
     /// Or a channel's queue.
     let channelID: String?
     let placeholder: String
+    /// Somewhere else to send to (a task's conversation, a new task's first
+    /// words): text, whether it was dictated, and the draft as heard.
+    var deliver: ((_ text: String, _ voice: Bool, _ heard: String?) async throws -> Void)? = nil
+    /// Who the round button talks to.
+    var call: ComposerCall = .main
     /// Called after something was sent, to refresh the conversation.
     let onSent: () async -> Void
 
@@ -261,7 +276,14 @@ struct Composer: View {
         #if DEBUG
         if demo?.isConversation == true { return true }
         #endif
-        return voiceMode.active && voiceHere
+        return voiceMode.active && talkingHere
+    }
+    /// The conversation going now shows in this composer: in the main chat,
+    /// or where it was started with someone else (a task's page).
+    private var talkingHere: Bool {
+        if voiceHere { return true }
+        if case let .to(target) = call { return voiceMode.target == target }
+        return false
     }
     private var orbMood: OrbMood {
         #if DEBUG
@@ -294,7 +316,11 @@ struct Composer: View {
     private var canTalk: Bool {
         // Not while one is on elsewhere (the voice row shows it): the
         // button would do nothing.
-        (sessionID == nil || agent == "main") && !voiceMode.active
+        switch call {
+        case .main: (sessionID == nil || agent == "main") && !voiceMode.active
+        case .to: !voiceMode.active
+        case .off: false
+        }
     }
 
     // MARK: the panel
@@ -516,7 +542,9 @@ struct Composer: View {
         do {
             let heard = dictated ? heardDraft?.trimmingCharacters(in: .whitespacesAndNewlines) : nil
             let edited = heard.flatMap { $0.isEmpty || $0 == text ? nil : $0 }
-            if let channelID {
+            if let deliver {
+                try await deliver(text, dictated, edited)
+            } else if let channelID {
                 _ = try await api.sendChannel(channelID, text: text, voice: dictated, heard: edited)
             } else {
                 if mainID == nil && sessionID == nil { await resolve() }
@@ -634,6 +662,12 @@ struct Composer: View {
     // MARK: voice conversation
 
     private func startConversation() async {
+        if case let .to(target) = call {
+            voice.stopSpeaking()
+            focused = false
+            await voiceMode.start(api: api, target: target, language: voice.language)
+            return
+        }
         if mainID == nil { await resolve() }
         guard let mainID else {
             error = "No main session to talk to."

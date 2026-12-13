@@ -44,21 +44,6 @@ final class ServerFieldsTests: XCTestCase {
         XCTAssertEqual(s.rowDetail(now: now), "Finished 1 hr ago · y")
     }
 
-    func testResolvedTasksGoToResolved() {
-        func task(_ id: String, _ status: String, resolved: Bool? = nil) -> TabTask {
-            TabTask(id: id, session: "s1", text: "do it", status: status, channel: "c1", resolved: resolved)
-        }
-        let board = TaskBoard.build(tasks: [task("w", "waiting", resolved: true), task("r", "running", resolved: true),
-                                            task("open", "waiting"), task("d", "done", resolved: false)],
-                                    schedules: [], channelNames: ["c1": "infra"], now: now)
-        XCTAssertEqual(board[.important]?.map(\.id), ["open"])
-        XCTAssertEqual(board[.resolved]?.map(\.id), ["w", "r", "d"])
-
-        let json = #"{"id":"t1","session":"s1","text":"x","status":"running","resolved":true}"#
-        let t = try? JSONDecoder().decode(TabTask.self, from: Data(json.utf8))
-        XCTAssertEqual(t?.resolved, true)
-    }
-
     private func channel(_ id: String, instructions: String? = nil, icon: String? = nil, color: String? = nil) -> Channel {
         Channel(id: id, name: "infra", topic: "the topic", repo: "/srv/infra", dir: "/srv/infra", branch: nil,
                 agent: "opencode", pending: nil, archived: nil, status: "idle", summary: nil, queued: 0,

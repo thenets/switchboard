@@ -75,7 +75,12 @@ struct SessionBoard {
     /// The row's badge: the channel that started the session or that it
     /// works for; the main session's own workers belong to Everything.
     static func channelName(_ s: AgentSession, channels: [Channel]) -> String {
-        guard let id = s.channel, !id.isEmpty else { return "Everything" }
+        channelName(s.channel, channels: channels)
+    }
+
+    /// A channel's shown name by id ("Everything" for none).
+    static func channelName(_ id: String?, channels: [Channel]) -> String {
+        guard let id, !id.isEmpty else { return "Everything" }
         guard let c = channels.first(where: { $0.id == id }) else { return "Channel" }
         return SidebarStore.title(c)
     }
