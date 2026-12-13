@@ -48,6 +48,7 @@ struct ActionRequest: Decodable, Identifiable, Hashable, Sendable {
     let detail: String?
     let why: String?
     let asked: String?
+    var isEnrollment: Bool { kind == "machine.enroll" }
 }
 
 enum ActionRequests {
@@ -77,6 +78,7 @@ enum ActionRequests {
         let why = r.why?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         let reason = why.isEmpty ? "The main session asks for this." : why
         let detail = r.detail?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        if r.isEnrollment { return detail }
         return detail.isEmpty ? reason : "\(reason)\n\n\(detail)"
     }
 }

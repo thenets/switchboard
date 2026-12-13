@@ -135,3 +135,8 @@ func verify(line string, req Request, point []byte, now time.Time, fresh bool) (
 	}
 	return time.Unix(end, 0).UTC(), nil
 }
+
+// AccountRule grants this server principal access only as the target account.
+func (b Binding) AccountRule() string {
+	return fmt.Sprintf(`cert-authority,restrict,principals="sb-%s" %s %s`, b.Server, caType, base64.StdEncoding.EncodeToString(caBlob(b.Point)))
+}

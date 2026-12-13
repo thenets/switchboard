@@ -235,6 +235,9 @@ func (s *Server) voiceApproval(ref, text string) (Task, bool) {
 	}
 	s.pruneRequestsLocked()
 	for _, r := range s.reg.Requests {
+		if r.Kind == ActEnrollMachine {
+			continue
+		}
 		pending = append(pending, pendingConfirmation{r.ID, promptAction, r.Label, r.Asked})
 	}
 	// Keep selection and dispatch under the same lock. A tap cannot

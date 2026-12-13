@@ -193,7 +193,7 @@ Channels (docs/channels.md):
 
 Remote machines (docs/machines.md):
   machines suggest                         hosts from this server's SSH config
-  machines add NAME --host HOST --user USER [--port 22] [--key FILE] [--root DIR]...
+  machines add NAME --host HOST --user USER [--port 22] [--root DIR]... (--request | --enroll (--key FILE | --password))
   machines trust NAME                      check and pin its host key, then connect
   machines ls | check NAME | ack NAME W1   state, agents and warnings; probe again
   machines rm NAME [--stop-sessions --uninstall [--delete-logs]]
@@ -407,6 +407,7 @@ func serve(args []string) (err error) {
 	clientCfg := fs.String("client-config", clientConfigPath(), "where to write this Mac's CLI credentials")
 	noSandbox := fs.Bool("no-sandbox", false, "no container agents, and leave the Docker VM's firewall alone (a test server beside the real one)")
 	channelsDir := fs.String("channels-dir", "", "where channels' clones go (default ~/projects/.switchboard-channels)")
+	setupKey := fs.String("ssh-setup-key", "", "absolute owner-selected identity for approved machine setup only")
 	nodeDir := fs.String("sb-node-dir", "", "the sb-node builds for remote machines (default: share/switchboard/sb-node beside the binary)")
 	forceSchema := fs.Bool("force-schema", false, "start even if registry.json, auth.json or machines.json was written by a newer switchboard (newer schema)")
 	logPath := fs.String("log", "", "the server log, rotated (default "+logx.DefaultPath()+"; - for stderr)")
@@ -581,7 +582,7 @@ func serve(args []string) (err error) {
 		slog.Error("machine SSH disabled", "err", err)
 		credentials = nil
 	}
-	mgr, err := machines.New(machines.Config{Credentials: credentials, StateDir: *state, NodeDir: *nodeDir, Agents: agentCmds,
+	mgr, err := machines.New(machines.Config{SetupKey: *setupKey, Credentials: credentials, StateDir: *state, NodeDir: *nodeDir, Agents: agentCmds,
 		Log:         slog.NewLogLogger(slog.Default().Handler().WithAttrs([]slog.Attr{slog.String("part", "machines")}), slog.LevelInfo),
 		ForceSchema: *forceSchema})
 	if err != nil {

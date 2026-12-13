@@ -6,6 +6,7 @@ package server
 // while their machine is away.
 
 import (
+	"errors"
 	"fmt"
 	"log"
 	"os"
@@ -15,6 +16,7 @@ import (
 	"switchboard/internal/agent"
 	"switchboard/internal/machines"
 	"switchboard/internal/node"
+	"switchboard/internal/sshca"
 )
 
 // MachineHub is the remote machines (internal/machines.Manager, through Hub).
@@ -75,6 +77,14 @@ func (s *Server) decorate(sess *Session) {
 	if sess.Machine == "" || s.cfg.Machines == nil || !sess.live() || sess.MachineRemoved {
 		return
 	}
+	if err := s.credentialError(sess.Machine); err != nil {
+		sess.Stale = true
+		sess.SSHError = err.Error()
+		var expired sshca.Expired
+		if errors.As(err, &expired) {
+			sess.ErrorCode = expired.Code()
+		}
+	}
 	st, last := s.cfg.Machines.State(sess.Machine)
 	if st != machines.StateOnline {
 		sess.Stale = true
@@ -91,6 +101,9 @@ func (s *Server) checkMachine(agentName, machine, dir string) (string, error) {
 	}
 	if !s.cfg.Machines.Known(machine) {
 		return "", fmt.Errorf("no machine %q", machine)
+	}
+	if err := s.credentialError(machine); err != nil {
+		return "", err
 	}
 	if !s.cfg.Machines.Online(machine) {
 		st, _ := s.cfg.Machines.State(machine)
@@ -318,6 +331,7 @@ func (s *Server) deliveryLostLocked(d dispatch, err error) {
 		if t.ID != d.task || !t.open() {
 			continue
 		}
+		t.DeliveryUncertain = true
 		if d.text != "" && !d.pasted {
 			t.Status, t.Started = TaskQueued, nil
 			t.Note = "waiting for " + d.machine
@@ -334,7 +348,7 @@ func (s *Server) deliveryLostLocked(d dispatch, err error) {
 			}
 			s.emit(Event{Type: "task.waiting", Session: t.Session, Task: t.ID, Status: t.Status, Text: t.Note})
 		} else {
-			t.lastSubmit, t.submitLost = time.Time{}, true
+			t.lastSubmit, t.SubmitLost = time.Time{}, true
 		}
 		log.Printf("switchboard: task %s on %s: delivery cut short, it waits: %v", t.ID, d.machine, err)
 		return

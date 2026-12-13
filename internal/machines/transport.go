@@ -48,6 +48,7 @@ type SSH struct {
 	Name, Host, User, Key   string
 	Certificate, Generation string
 	check                   func() error
+	independent             bool
 	Port                    int
 	KnownHosts              string // the server's own file of pinned keys
 	ControlDir              string // where the ControlMaster socket lives
@@ -62,6 +63,10 @@ func (s SSH) opts() []string {
 	if s.Generation != "" {
 		sum := sha256.Sum256([]byte(s.Name + "/" + s.Generation))
 		socket = fmt.Sprintf("%x", sum[:16])
+	}
+	master, path, persist := "auto", filepath.Join(s.ControlDir, socket), "60"
+	if s.independent {
+		master, path, persist = "no", "none", "no"
 	}
 	return []string{
 		"-F", "/dev/null",
@@ -82,9 +87,9 @@ func (s SSH) opts() []string {
 		"-o", "StrictHostKeyChecking=yes",
 		"-o", "UpdateHostKeys=no",
 		"-o", "HostKeyAlias=" + Alias(s.Name),
-		"-o", "ControlMaster=auto",
-		"-o", "ControlPath=" + filepath.Join(s.ControlDir, socket),
-		"-o", "ControlPersist=60",
+		"-o", "ControlMaster=" + master,
+		"-o", "ControlPath=" + path,
+		"-o", "ControlPersist=" + persist,
 		"-o", "ServerAliveInterval=5",
 		"-o", "ServerAliveCountMax=3",
 		"-o", "ConnectTimeout=10",
@@ -278,6 +283,7 @@ func (k HostKey) Fingerprint() string {
 // Keyscan fetches a machine's host key, preferring ed25519.
 func Keyscan(ctx context.Context, host string, port int) (HostKey, error) {
 	c := exec.CommandContext(ctx, "ssh-keyscan", "-T", "5", "-p", strconv.Itoa(port), "-t", "ed25519,ecdsa,rsa", "--", host)
+	c.Env = sshEnv()
 	var out, errb bytes.Buffer
 	c.Stdout, c.Stderr = &out, &errb
 	_ = c.Run()

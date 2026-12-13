@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"switchboard/internal/auth"
+	"switchboard/internal/machines"
 )
 
 // Action requests: what the main session may ask Luiz to let it do
@@ -23,6 +24,7 @@ import (
 
 // Action kinds.
 const (
+	ActEnrollMachine  = "machine.enroll"
 	ActArchiveChannel = "channel.archive" // close a channel (it can be re-opened)
 	ActDeleteChannel  = "channel.delete"  // archive it, then delete it
 	ActStopChannel    = "channel.stop"    // stop a channel's session
@@ -45,9 +47,10 @@ const noteCancelled = "cancelled by Luiz"
 
 // ActionRequest is one request waiting for Luiz.
 type ActionRequest struct {
-	ID     string `json:"id"`
-	Kind   string `json:"kind"`
-	Target string `json:"target"` // the channel's, task's, schedule's or session's id
+	Enrollment *machines.Enrollment `json:"enrollment,omitempty"`
+	ID         string               `json:"id"`
+	Kind       string               `json:"kind"`
+	Target     string               `json:"target"` // the channel's, task's, schedule's or session's id
 	// Label names the target for people ("#docs", "a task on vita");
 	// Title is the card's question ("Close #docs?") and Detail what
 	// approving does.
@@ -61,6 +64,8 @@ type ActionRequest struct {
 // verb is what approving it does, as a spoken phrase: "closing #docs".
 func (r *ActionRequest) verb() string {
 	switch r.Kind {
+	case ActEnrollMachine:
+		return "enrolling"
 	case ActArchiveChannel, ActStopSession:
 		return "closing"
 	case ActDeleteChannel:
@@ -277,6 +282,10 @@ func (s *Server) Requests() []ActionRequest {
 func (s *Server) pruneRequestsLocked() {
 	var keep []*ActionRequest
 	for _, r := range s.reg.Requests {
+		if r.Kind == ActEnrollMachine && r.Enrollment != nil {
+			keep = append(keep, r)
+			continue
+		}
 		if _, err := s.actionTargetLocked(r.Kind, r.Target); err != nil {
 			s.emit(Event{Type: "request.dropped", Request: r.ID, Status: r.Kind,
 				Text: "The request \"" + r.Title + "\" no longer applies: " + err.Error()})
@@ -305,6 +314,9 @@ func (s *Server) takeRequestLocked(id string) (*ActionRequest, error) {
 // is still gone and the error says why. A stop request ("stop-<id>") is
 // answered as POST /sessions/{id}/approve?prompt=stop does.
 func (s *Server) AnswerAction(id string, allow, voice bool) (ActionRequest, error) {
+	return s.answerAction(id, allow, voice, "")
+}
+func (s *Server) answerAction(id string, allow, voice bool, device string) (ActionRequest, error) {
 	if sid, ok := strings.CutPrefix(id, stopRequestPrefix); ok {
 		s.mu.Lock()
 		sess, err := s.findLocked(sid)
@@ -318,6 +330,12 @@ func (s *Server) AnswerAction(id string, allow, voice bool) (ActionRequest, erro
 		return r, err
 	}
 	s.mu.Lock()
+	for _, r := range s.reg.Requests {
+		if r.ID == id && r.Kind == ActEnrollMachine {
+			defer s.mu.Unlock()
+			return s.answerEnrollmentLocked(r, allow, device)
+		}
+	}
 	r, err := s.takeRequestLocked(id)
 	if err != nil {
 		s.mu.Unlock()

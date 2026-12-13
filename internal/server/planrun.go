@@ -26,6 +26,7 @@ const (
 	RSPending  = "pending"
 	RSRunning  = "running"
 	RSDone     = "done" // locked for the rest of the run
+	RSNeedsSSH = "needs_ssh"
 	RSWaiting  = "waiting"
 	RSRedone   = "redone" // done, then sent back to be done again
 	RSFailed   = "failed"
@@ -53,6 +54,7 @@ type Run struct {
 
 // RunStep is one step's state in a run.
 type RunStep struct {
+	Machine string     `json:"machine,omitempty"`
 	Step    string     `json:"step"`
 	State   string     `json:"state"`
 	Task    string     `json:"task,omitempty"`    // the message that ran it last
@@ -201,6 +203,9 @@ func (s *Server) RunPlan(id, origin string) (Plan, error) {
 	if err != nil {
 		return Plan{}, err
 	}
+	if p.SSHHold != "" {
+		return Plan{}, errors.New("schedule waiting for SSH renewal")
+	}
 	if r := p.activeRun(); r != nil {
 		return Plan{}, fmt.Errorf("run %d is still %s", r.N, r.Status)
 	}
@@ -229,6 +234,13 @@ func (s *Server) CancelRun(id string) (Plan, error) {
 		return Plan{}, err
 	}
 	run := p.activeRun()
+	if run == nil && p.SSHHold != "" {
+		p.SSHHold = ""
+		s.planLogLocked(p, "cancel", "", "", noteCancelled)
+		s.saveLocked()
+		s.mu.Unlock()
+		return s.GetPlan(id)
+	}
 	if run == nil {
 		s.mu.Unlock()
 		return Plan{}, errors.New("no run is going")
@@ -270,6 +282,10 @@ func (p *Plan) stepReady(run *Run, st *Step) (ready, never bool) {
 // keep going. With nothing left to send, the run waits or ends.
 func (s *Server) advanceRunLocked(p *Plan, run *Run) {
 	if !run.open() {
+		return
+	}
+	if run.sshStep() != nil {
+		s.runStatusLocked(p, run, RunWaiting)
 		return
 	}
 	// Skips can cascade: go round until nothing changes.
@@ -383,6 +399,7 @@ func (s *Server) skipStepLocked(p *Plan, run *Run, rs *RunStep, why string) {
 		s.dropRequestLocked(rs.Request)
 		rs.Request = ""
 	}
+	rs.Machine = ""
 	rs.State, rs.Result, rs.Ended = RSSkipped, why, &now
 }
 
@@ -396,7 +413,7 @@ func (s *Server) endRunLocked(p *Plan, run *Run, status, note string) {
 	now := time.Now()
 	for _, rs := range run.Steps {
 		switch rs.State {
-		case RSPending, RSWaiting, RSApproved, RSRedone, RSRunning:
+		case RSPending, RSWaiting, RSApproved, RSRedone, RSRunning, RSNeedsSSH:
 			s.skipStepLocked(p, run, rs, firstNonEmpty(note, "the run ended"))
 		}
 	}
@@ -448,6 +465,10 @@ func (s *Server) stepEndedLocked(t *Task) {
 	case t.Note == noteStopped || t.Note == noteArchived || t.Note == noteDenied || t.Note == noteCancelled:
 		s.endRunLocked(p, run, RunCancelled, t.Note)
 		return
+	case t.ErrorCode == "ssh_cert_expired" && rs.State == RSRunning:
+		rs.State, rs.Machine, rs.Result = RSNeedsSSH, t.SSHMachine, sshWait
+		s.planLogLocked(p, "failed", run.ID, rs.Step, t.ID+": "+t.Note)
+		s.emit(Event{Type: "plan.step", Plan: p.ID, Channel: p.Channel, Task: t.ID, Status: RSNeedsSSH, Text: sshWait})
 	case rs.Attempt < p.MaxRetries && !p.Paused && rs.State == RSRunning:
 		rs.Attempt++
 		r := s.retryTaskLocked(p, t, rs.Attempt)

@@ -20,14 +20,16 @@ import (
 // Machine is one remote machine's configuration, kept in machines.json.
 // It holds no secret: the key is a path to a file on the server.
 type Machine struct {
-	Name      string   `json:"name"`
-	Host      string   `json:"host"`
-	Port      int      `json:"port"`
-	User      string   `json:"user"`
-	Key       string   `json:"key"` // legacy setup only
-	SSHServer string   `json:"ssh_server,omitempty"`
-	SSHCA     string   `json:"ssh_ca,omitempty"`
-	Roots     []string `json:"roots"`
+	EnrollmentID string   `json:"enrollment_id,omitempty"`
+	OwnRule      bool     `json:"own_rule,omitempty"`
+	Name         string   `json:"name"`
+	Host         string   `json:"host"`
+	Port         int      `json:"port"`
+	User         string   `json:"user"`
+	Key          string   `json:"key"` // legacy setup only
+	SSHServer    string   `json:"ssh_server,omitempty"`
+	SSHCA        string   `json:"ssh_ca,omitempty"`
+	Roots        []string `json:"roots"`
 	// KeyDefault: the key is the server user's default key (W11).
 	KeyDefault bool `json:"key_default,omitempty"`
 	// Pinned host key (also written to the server's own known_hosts).
@@ -192,9 +194,16 @@ func (s store) save(all map[string]*Machine) error {
 	if err != nil {
 		return err
 	}
-	if err := fsutil.WriteStateFile(s.path, b); err != nil {
+	// Publish the derived file first. machines.json is the commit point.
+	old, readErr := os.ReadFile(s.knownHosts)
+	if readErr != nil && !os.IsNotExist(readErr) {
+		return readErr
+	}
+	if err := fsutil.WriteFileAtomic(s.knownHosts, []byte(kh.String())); err != nil {
 		return err
 	}
-	// Derived from machines.json, so no last good copy of its own.
-	return fsutil.WriteFileAtomic(s.knownHosts, []byte(kh.String()))
+	if err := fsutil.WriteStateFile(s.path, b); err != nil {
+		return errors.Join(err, fsutil.WriteFileAtomic(s.knownHosts, old))
+	}
+	return nil
 }

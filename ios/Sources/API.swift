@@ -57,6 +57,7 @@ struct AgentSession: Decodable, Identifiable, Hashable, Sendable {
     var machine: String? = nil
     /// Its machine can't be reached now: stale, not failed (§7).
     var stale: Bool? = nil
+    var ssh_error: String? = nil
     /// When its machine was last heard from, RFC 3339.
     var last_heard: String? = nil
     var machine_removed: Bool? = nil

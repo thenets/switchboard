@@ -509,3 +509,37 @@ func audit(dir string, now time.Time, b Binding, event string, g *generation) {
 	}
 	_ = json.NewEncoder(f).Encode(entry)
 }
+
+// Now uses the same clock for enrollment deadlines and certificate validity.
+func (s *Store) Now() time.Time { return s.now().UTC() }
+
+func (s *Store) Signer(device string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.authorized(device)
+}
+
+// RecordMachine records identifiers only. Callers supply fixed decisions,
+// never command output, errors or signing material.
+func (s *Store) RecordMachine(decision, actor, id, name, account, hostFP, setupFP string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	path := filepath.Join(s.dir, "audit.jsonl")
+	if _, err := os.Lstat(path); !os.IsNotExist(err) && !secure(path, 0600) {
+		return errors.New("unsafe SSH audit log")
+	}
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0600)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	entry := map[string]any{"time": s.Now(), "decision": decision, "device": actor, "request": id, "machine": name, "account": account, "host_key": hostFP, "setup_key": setupFP, "ca": s.binding.Fingerprint, "server": s.binding.Server}
+	if g := s.state.Active; g != nil {
+		entry["serial"] = g.Serial
+		entry["expiry"] = g.Expiry
+	}
+	if err = json.NewEncoder(f).Encode(entry); err != nil {
+		return err
+	}
+	return f.Sync()
+}

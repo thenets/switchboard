@@ -19,6 +19,7 @@ import (
 
 // Schedule queues Text on Channel every Every, or on an event.
 type Schedule struct {
+	SSHHold string `json:"ssh_hold,omitempty"`
 	ID      string `json:"id"`
 	Channel string `json:"channel"`
 	Text    string `json:"text"`
@@ -90,7 +91,7 @@ func (s *Server) AddSchedule(in ScheduleSpec, caller auth.Caller) (Schedule, err
 // schedule is a plan in the old schedule shape: its steps' texts are its
 // text.
 func (p *Plan) schedule() Schedule {
-	sch := Schedule{ID: p.ID, Channel: p.Channel, Text: p.text(), NextRun: p.Trigger.NextRun, LastRun: p.LastRun,
+	sch := Schedule{SSHHold: p.heldSSH(), ID: p.ID, Channel: p.Channel, Text: p.text(), NextRun: p.Trigger.NextRun, LastRun: p.LastRun,
 		LastTask: p.LastTask, Failures: p.Failures, Paused: p.Paused, PausedWhy: p.PausedWhy,
 		MaxRetries: p.MaxRetries, LimitMin: p.LimitMin, CreatedBy: p.CreatedBy, Created: p.Created}
 	switch p.Trigger.Kind {
@@ -179,6 +180,9 @@ func (s *Server) DeleteSchedule(id string) error { return s.DeletePlan(id) }
 // overdue one runs once: NextRun moves on from now, no catch-up.
 func (s *Server) plansLocked(now time.Time) {
 	for _, p := range s.reg.Plans {
+		if s.resumeSSHLocked(p, now) {
+			continue
+		}
 		tr := &p.Trigger
 		if p.Paused || tr.NextRun == nil || now.Before(*tr.NextRun) {
 			continue
@@ -203,6 +207,9 @@ func (s *Server) plansLocked(now time.Time) {
 // fireLocked starts one run of a plan, unless the last is still going:
 // then the skip is noted on the task (decision 5: a note, no alert).
 func (s *Server) fireLocked(p *Plan, origin string, now time.Time) *Run {
+	if p.heldSSH() != "" {
+		return nil
+	}
 	if r := p.activeRun(); r != nil {
 		why := "the previous run is still " + r.Status
 		s.planLogLocked(p, "skip", r.ID, "", "Skipped a run: "+why+".")
@@ -262,6 +269,13 @@ func (s *Server) taskEndedLocked(t *Task) {
 	case t.Plan != "":
 		return // the task's planning conversation
 	case t.Schedule != "":
+		if t.ErrorCode == "ssh_cert_expired" {
+			if p, err := s.findPlanLocked(t.Schedule); err == nil && p.LastTask == t.ID {
+				p.SSHHold = t.ID
+				s.planLogLocked(p, "failed", "", "", t.ID+": "+t.Note)
+			}
+			return
+		}
 		s.legacyRunEndedLocked(t)
 	}
 	s.triggersLocked(t)
@@ -302,9 +316,15 @@ func (s *Server) retryTaskLocked(p *Plan, t *Task, n int) *Task {
 	text := fmt.Sprintf("Retry %d of a scheduled task. The last attempt failed: %s. "+
 		"First check what it already did (commits, pushes, messages, files) and don't repeat any of it.\n\n%s",
 		n, t.Note, body)
-	r := &Task{ID: newID("t"), Channel: t.Channel, Text: text, Status: TaskQueued, Created: time.Now(),
+	r := s.copyAttemptLocked(p, t)
+	r.Text, r.Attempt, r.RetryAt = text, n, &at
+	return r
+}
+
+func (s *Server) copyAttemptLocked(p *Plan, t *Task) *Task {
+	r := &Task{ID: newID("t"), Channel: t.Channel, Text: t.Text, Status: TaskQueued, Created: time.Now(),
 		Origin: t.Origin, Fresh: t.Fresh, Continues: t.Continues, Schedule: t.Schedule, Plan: t.Plan, Run: t.Run,
-		Step: t.Step, Attempt: n, RetryAt: &at, LimitMin: t.LimitMin}
+		Step: t.Step, Attempt: t.Attempt, LimitMin: t.LimitMin}
 	p.LastTask = r.ID
 	return r
 }

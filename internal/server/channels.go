@@ -622,6 +622,14 @@ func (s *Server) removeChannelLocked(id string) {
 }
 
 func (s *Server) failChannelTasksLocked(id, note string) {
+	for _, p := range s.reg.Plans {
+		if p.Channel == id && p.heldSSH() != "" {
+			p.SSHHold = ""
+			if r := p.activeRun(); r != nil {
+				s.endRunLocked(p, r, RunCancelled, note)
+			}
+		}
+	}
 	for _, t := range s.reg.Tasks {
 		if t.Channel == id && t.open() {
 			s.finishLocked(t, TaskFailed, "", note)
@@ -664,6 +672,13 @@ func (s *Server) dispatchLocked(now time.Time) []*Session {
 	for _, ch := range s.reg.Channels {
 		if ch.Archived || ch.Pending {
 			continue
+		}
+		if err := s.credentialError(ch.Machine); err != nil {
+			for _, t := range s.reg.Tasks {
+				if t.Channel == ch.ID && t.Status == TaskQueued && (t.RetryAt == nil || !now.Before(*t.RetryAt)) {
+					s.failExpiredLocked(t, ch.Machine, err)
+				}
+			}
 		}
 		if !s.machineOnline(ch.Machine) {
 			// Its tasks wait for the machine, however long (§7).
@@ -839,6 +854,9 @@ func (s *Server) launchChannel(sess *Session) {
 		now := time.Now()
 		for _, t := range s.reg.Tasks {
 			if t.Session != sess.ID || !t.open() {
+				continue
+			}
+			if s.failExpiredLocked(t, sess.Machine, err) {
 				continue
 			}
 			if errors.Is(err, errNoRoom) {

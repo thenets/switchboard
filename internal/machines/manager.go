@@ -23,6 +23,7 @@ import (
 
 // Config sets up a Manager.
 type Config struct {
+	SetupKey string // explicit owner selection for main-session enrollment only
 	// Credentials resolves an enrolled machine's pinned server and CA.
 	Credentials *sshca.Store
 	StateDir    string // machines.json, known_hosts, the ControlMaster sockets
@@ -49,14 +50,17 @@ type Config struct {
 
 // Manager holds the machines and their connections.
 type Manager struct {
-	cfg   Config
-	st    store
-	env   env
-	mu    sync.Mutex
-	all   map[string]*Machine
-	conns map[string]*conn
-	sink  Sink
-	ctl   string
+	enrollmentMu sync.Mutex
+	staged       map[string]Enrollment
+	applying     map[string]Enrollment // guarded by mu, one edit per target account
+	cfg          Config
+	st           store
+	env          env
+	mu           sync.Mutex
+	all          map[string]*Machine
+	conns        map[string]*conn
+	sink         Sink
+	ctl          string
 }
 
 // New loads machines.json. Nothing connects before Start.
@@ -127,6 +131,7 @@ func (m *Manager) Start(sink Sink) {
 		names = append(names, n)
 	}
 	m.mu.Unlock()
+	m.reportInterrupted()
 	for _, n := range names {
 		m.connect(n)
 	}
@@ -230,7 +235,7 @@ func (m *Manager) transport(mm Machine) (Transport, error) {
 			return err
 		}
 		if current != pair {
-			return errors.New("SSH certificate replaced")
+			return fmt.Errorf("SSH certificate replaced: %w", errLost)
 		}
 		return nil
 	}
@@ -270,6 +275,7 @@ func (m *Manager) harnessCommand(name string) string {
 
 // View is a machine as the owner's clients see it.
 type View struct {
+	ErrorCode          string        `json:"error_code,omitempty"`
 	Name               string        `json:"name"`
 	Host               string        `json:"host"`
 	Port               int           `json:"port"`
@@ -346,8 +352,12 @@ func (m *Manager) view(mm *Machine) View {
 		}
 	}
 	if m.cfg.Credentials != nil {
-		if mm.needsSetup() {
-			v.State, v.Reason = StateError, errNeedsSetup.Error()
+		if err := m.credentialError(*mm); err != nil {
+			v.State, v.Reason = StateError, err.Error()
+			var exp sshca.Expired
+			if errors.As(err, &exp) {
+				v.ErrorCode = exp.Code()
+			}
 		}
 		return v
 	}
@@ -509,6 +519,9 @@ func (m *Manager) Edit(name string, req EditRequest) (View, error) {
 		return View{}, fmt.Errorf("no machine %q", name)
 	}
 	next := cur
+	if !cur.needsSetup() && ((req.Host != nil && *req.Host != cur.Host) || (req.User != nil && *req.User != cur.User) || (req.Port != nil && *req.Port != cur.Port)) {
+		return View{}, errors.New("a different SSH account requires new enrollment")
+	}
 	if req.Host != nil {
 		next.Host = strings.TrimSpace(*req.Host)
 	}
@@ -733,9 +746,18 @@ func (m *Manager) Remove(name string, uninstall, deleteLogs bool) error {
 	delete(m.conns, name)
 	delete(m.all, name)
 	err := m.st.save(m.all)
+	if err != nil {
+		m.all[name] = &mm
+	}
 	m.mu.Unlock()
-	_ = mm
-	return err
+	if err != nil {
+		m.connect(name)
+		return err
+	}
+	if mm.OwnRule && mm.EnrollmentID != "" {
+		m.removeTrust(mm)
+	}
+	return nil
 }
 
 // Suggestions are the server's SSH config hosts (§2.1).
@@ -743,13 +765,36 @@ func (m *Manager) Suggestions() []Suggestion { return Suggest(m.cfg.SSHConfig, m
 
 // ---- what the server's sessions need ----
 
+func (m *Manager) credentialError(mm Machine) error {
+	if m.cfg.Credentials == nil {
+		return nil
+	}
+	if mm.needsSetup() {
+		return errNeedsSetup
+	}
+	_, err := m.cfg.Credentials.Current(mm.SSHServer, mm.SSHCA)
+	return err
+}
+func (m *Manager) CredentialError(name string) error {
+	mm, ok := m.machineCopy(name)
+	if !ok {
+		return nil
+	}
+	return m.credentialError(mm)
+}
+
 // Online says whether the machine is attached now.
 func (m *Manager) Online(name string) bool {
 	c := m.conn(name)
 	if c == nil {
 		return false
 	}
-	st, _, _, _ := c.snapshot()
+	c.mu.Lock()
+	st, tr := c.state, c.tr
+	c.mu.Unlock()
+	if ssh, ok := tr.(SSH); ok && ssh.valid() != nil {
+		return false
+	}
 	return st == StateOnline
 }
 

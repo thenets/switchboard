@@ -233,6 +233,15 @@ struct TaskPage: View {
                     .typeStyle(Typography.footnote)
                     .foregroundStyle(Theme.warningSalmon)
             }
+            if let held = p.openRun?.steps.first(where: { $0.state == "needs_ssh" }),
+               let task = held.task {
+                Text(PlanText.stepState(held.state))
+                    .typeStyle(Typography.footnote).foregroundStyle(Theme.warningSalmon)
+                pill("Skip step and dependents", icon: "forward.end", id: "skipSSH", light: false) {
+                    Task { await op("skip-ssh/\(task)") }
+                }
+                .disabled(busy)
+            }
             HStack(spacing: 10) {
                 if p.openRun != nil {
                     pill("Cancel run", icon: "stop.fill", id: "cancelRun", light: false) { Task { await op("cancel") } }
@@ -415,7 +424,7 @@ struct TaskPage: View {
                     } label: {
                         HStack(spacing: 6) {
                             Text("Run \(r.n)").typeStyle(Typography.bodyStrong).foregroundStyle(Theme.textPrimary)
-                            Text("· " + PlanText.runStatus(r.status)).typeStyle(Typography.footnote)
+                            Text("· " + (r.steps.contains { $0.state == "needs_ssh" } ? "Waiting for SSH renewal" : PlanText.runStatus(r.status))).typeStyle(Typography.footnote)
                                 .foregroundStyle(runColor(r.status))
                             Spacer()
                             if let at = ServerTime.parse(r.ended ?? r.started) {
@@ -431,7 +440,7 @@ struct TaskPage: View {
                                 VStack(alignment: .leading, spacing: 2) {
                                     Text(p.step(st.step)?.text ?? st.text ?? st.step)
                                         .typeStyle(Typography.footnote).foregroundStyle(Theme.textPrimary)
-                                    Text(PlanText.stepState(st.state) + (st.result.map { ": " + $0 } ?? ""))
+                                    Text(PlanText.stepState(st.state) + (st.state == "needs_ssh" ? "" : st.result.map { ": " + $0 } ?? ""))
                                         .typeStyle(Typography.caption).foregroundStyle(Theme.textSecondary)
                                 }
                             }

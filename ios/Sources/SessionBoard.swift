@@ -140,6 +140,7 @@ extension AgentSession {
 
     /// Where it runs: the place, or the lost machine's line (sessions.md §6d).
     func placeLine(now: Date = Date()) -> String {
+        if isStale, let ssh_error { return ssh_error }
         if isStale, let machine {
             let heard = ServerTime.parse(last_heard).map { " · last heard \(Ago.text($0, now: now))" } ?? ""
             return "\(machine): connection lost\(heard) · \(folder)"

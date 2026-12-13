@@ -1338,6 +1338,7 @@ func (s *Server) Tick() {
 	s.mu.Lock()
 	now := time.Now()
 	before := s.reg.Seq
+	s.enrollmentsLocked()
 	s.plansLocked(now)
 	launches := s.dispatchLocked(now)
 	if s.reg.Seq != before || s.dirty {
@@ -1438,7 +1439,20 @@ func (s *Server) Tick() {
 		}
 		if err != nil {
 			s.mu.Lock()
-			if d.machine != "" && errors.Is(err, machines.ErrUnreachable) {
+			if d.machine != "" && !d.pasted && d.text != "" && s.failExpiredLocked(s.findTaskLocked(d.task), d.machine, err) {
+				if sess := s.machineSessionLocked(d.machine, d.terminal); sess != nil {
+					if d.primed {
+						sess.Primed = false
+					}
+					if sess.Status == SessBusy {
+						sess.Status = SessIdle
+					}
+				}
+				s.saveLocked()
+				s.mu.Unlock()
+				continue
+			}
+			if d.machine != "" && (errors.Is(err, machines.ErrUnreachable) || s.credentialError(d.machine) != nil) {
 				// The machine went away mid-delivery: the task waits (§7).
 				s.deliveryLostLocked(d, err)
 				s.saveLocked()
@@ -1508,11 +1522,11 @@ func (s *Server) observeLocked(sess *Session, screen string) *dispatch {
 			t.Status = want
 			s.emit(Event{Type: "task.status", Session: sess.ID, Task: t.ID, Status: want})
 		}
-		if t.submitLost {
+		if t.SubmitLost {
 			// The machine went away between the text and the submit key.
 			// The agent hasn't started: press it now that the machine
 			// answers. Started (busy on screen): the key got there.
-			t.submitLost = false
+			t.SubmitLost = false
 			if r.State != agent.Busy && r.State != agent.Waiting {
 				t.lastSubmit = time.Now()
 				s.emit(Event{Type: "task.resubmitted", Session: sess.ID, Task: t.ID})

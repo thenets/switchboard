@@ -70,6 +70,14 @@ final class ActionRequestsTests: XCTestCase {
         XCTAssertEqual(ActionRequests.pending(all).map(\.id), ["a", "b", "c", "d"])
     }
 
+    func testEnrollmentShowsVerbatimServerDecision() {
+        let detail = "dev@192.0.2.2\ncert-authority,restrict,principals=\"sb-example\""
+        let r = request("r", kind: "machine.enroll", asked: nil, why: "untrusted formatting", detail: detail)
+        XCTAssertTrue(r.isEnrollment)
+        XCTAssertEqual(ActionRequests.pending([r]), [r])
+        XCTAssertEqual(ActionRequests.card(r), detail)
+    }
+
     func testStopRequestsAreLeftToTheirOwnCards() {
         let all = [request("stop-s1", kind: "session.stop", asked: "2026-12-12T10:00:00Z"),
                    request("r1", kind: "channel.stop", asked: "2026-12-12T10:00:01Z")]

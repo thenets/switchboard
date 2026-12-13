@@ -403,6 +403,7 @@ enum PlanText {
         case "pending": "Not started"
         case "running": "Running"
         case "done": "Done"
+        case "needs_ssh": "Attempt failed · waiting for SSH renewal"
         case "waiting": "Waits for your yes"
         case "redone": "Sent back"
         case "failed": "Failed"
@@ -502,6 +503,7 @@ struct TaskBoard {
     /// when it runs next, or how it ended.
     static func detail(_ p: Plan, channelName: (String) -> String, now: Date = Date()) -> String {
         if let run = p.openRun {
+            if run.steps.contains(where: { $0.state == "needs_ssh" }) { return PlanText.stepState("needs_ssh") }
             if let w = run.steps.first(where: \.awaitsApproval) {
                 return "Approve step \(stepNumber(w.step, in: p)): " + (p.step(w.step)?.text ?? w.text ?? w.step)
             }

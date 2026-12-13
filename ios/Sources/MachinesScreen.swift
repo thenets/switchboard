@@ -161,6 +161,7 @@ struct MachineSeparator: View {
 
 /// Every machine, its state, agents and warnings; + adds one.
 struct MachinesPage: View {
+    @Environment(\.scenePhase) private var scenePhase
     let api: API
     @Environment(\.dismiss) private var dismiss
     @State private var model: MachinesModel
@@ -193,7 +194,12 @@ struct MachinesPage: View {
         .tint(Theme.textPrimary)
         .preferredColorScheme(.dark)
         .presentationBackground(Theme.bg)
-        .task { await poll(every: 5) { await model.load() } }
+        .task(id: scenePhase) {
+            guard scenePhase == .active else { return }
+            await followEvents(api, live: !model.sample, when: { $0.type.hasPrefix("machine.") }) {
+                await model.load()
+            }
+        }
         .sheet(isPresented: $adding) {
             MachineAddSheet(model: model) { name in
                 path = [name]

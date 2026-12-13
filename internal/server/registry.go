@@ -39,8 +39,10 @@ const (
 
 // Session is one agent running in a terminal held by the host.
 type Session struct {
-	ID   string `json:"id"`
-	Name string `json:"name,omitempty"`
+	SSHError  string `json:"ssh_error,omitempty"`
+	ErrorCode string `json:"error_code,omitempty"`
+	ID        string `json:"id"`
+	Name      string `json:"name,omitempty"`
 	// Title is a short human name written by a model from the session's
 	// work (titles.go); TitledAt is how many tasks had finished when it
 	// was last checked.
@@ -123,15 +125,19 @@ func (s *Session) live() bool { return s.Status != SessExited && s.Status != Ses
 
 // Task is one message sent to a session and the answer it got.
 type Task struct {
-	ID      string     `json:"id"`
-	Session string     `json:"session"`
-	Text    string     `json:"text"`
-	Status  string     `json:"status"`
-	Reply   string     `json:"reply,omitempty"`
-	Note    string     `json:"note,omitempty"`
-	Created time.Time  `json:"created"`
-	Started *time.Time `json:"started,omitempty"`
-	Ended   *time.Time `json:"ended,omitempty"`
+	ErrorCode         string     `json:"error_code,omitempty"`
+	SSHAgent          string     `json:"ssh_agent,omitempty"`
+	SSHMachine        string     `json:"ssh_machine,omitempty"`
+	DeliveryUncertain bool       `json:"delivery_uncertain,omitempty"`
+	ID                string     `json:"id"`
+	Session           string     `json:"session"`
+	Text              string     `json:"text"`
+	Status            string     `json:"status"`
+	Reply             string     `json:"reply,omitempty"`
+	Note              string     `json:"note,omitempty"`
+	Created           time.Time  `json:"created"`
+	Started           *time.Time `json:"started,omitempty"`
+	Ended             *time.Time `json:"ended,omitempty"`
 
 	// Channel tasks (channels.go). A channel task waits in its channel's
 	// queue without a session until the dispatcher gives it one.
@@ -181,9 +187,9 @@ type Task struct {
 	sawBusy    bool      // the session was seen working on it
 	resubmits  int       // times its submit key was pressed again
 	lastSubmit time.Time // the last time it was
-	// submitLost: its text reached a machine's session but the submit
+	// SubmitLost: its text reached a machine's session but the submit
 	// key may not have; pressed once the machine answers again.
-	submitLost bool
+	SubmitLost bool      `json:"submit_lost,omitempty"`
 	idleSince  time.Time // when the session went idle while it ran
 	// ending: the main session ended the conversation on this turn
 	// (end_call); the goodbye line is its reply.
@@ -232,8 +238,10 @@ type registry struct {
 	Schedules []*Schedule `json:"schedules,omitempty"`
 	// Plans are the Tasks tab's tasks (plans.go), schedules included.
 	Plans []*Plan `json:"plans,omitempty"`
-	// Requests are the main session's action requests waiting for Luiz
-	// (actions.go).
+	// Enrollments have already been approved and wait for a valid pair.
+	Enrollments []*ActionRequest `json:"enrollments,omitempty"`
+	// Requests are the main session's action requests waiting for Luiz.
+
 	Requests []*ActionRequest `json:"requests,omitempty"`
 
 	// extras are the fields a newer binary wrote that this one does not

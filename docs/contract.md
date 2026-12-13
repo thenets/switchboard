@@ -350,7 +350,7 @@ one: he does these things himself.
 | Rotating the TLS key | `POST /tls/rotate` | owner only | Unpairs every other owner device (docs/security.md). |
 | Settings (`main_starts_workers`, session policy, voice cleanup, retention) | `PUT /settings` | owner only | Main must not widen its own rights. |
 | Profile | `POST /profile` | owner only (main reads it) | His. |
-| Machines: add, change, trust, remove, check, ack | `/machines…` | owner only (main reads names and states) | Security. |
+| Machines: add, change, trust, remove, check, ack | `/machines…` | Main can request `machine.enroll`. Only the signing phone can approve it. | Main reads names and states. |
 | Recent files (was the Make tab's, removed in TN-501; no app caller now) | `GET /files/recent` | owner only | Paths of his files. |
 | **End the voice conversation** | none | **main can, only the conversation its turn came from** (`end_call`, an outbox line, no route) | When Luiz asks to end the call in words the goodbye rule misses ("Voice goodbye", "end_call"). |
 | **Teach a mishearing** | `POST /vocab/fixes` / `vocab fix` | **main can, its own project only** (`heard_as`, an outbox line, no route) | A pair (heard, meant) swapped in his later spoken messages to it; he can see and drop them (`vocab`, `vocab forget`). Read or drop a list: owner only (docs/vocab.md). |
@@ -375,6 +375,39 @@ app shows one card per request in the main chat (`ActionRequests` in
 Not now as a stop request. The CLI: `switchboard request KIND TARGET
 [--why W]`, `request withdraw ID`, `requests`, `approve|deny ID --request`
 (or `requests approve|deny ID`).
+
+#### Machine enrollment
+
+`switchboard machines add lab --host 192.0.2.2 --user dev --request`
+uses `POST /requests` with `kind` set to `machine.enroll`, `target` set to
+`lab` and a `machine` object with `name`, `host`, `user`, optional `port` and
+`roots`. The server owner selects the setup identity with
+`serve --ssh-setup-key FILE`. Main cannot select a key or supply a password.
+
+The signing iPhone answers through the usual approve and deny routes.
+Voice and CLI approvals are excluded. An approval lasts ten minutes,
+including any wait for renewal and the independent certificate login.
+`request.answered` with `allow` records approval. Watch for `machine.added`
+on success or `request.answered` with `failed` if setup fails or expires.
+
+For owner setup, use `machines add` with `--enroll --key /absolute/path`
+or `--enroll --password` on the server host. Use the same name, account,
+host and port to migrate a legacy record. Verify the host fingerprint
+independently. The CLI stages the account at `POST /machine-enrollments`.
+The owner-only `POST /machine-enrollments/{id}/{operation}` supports
+`confirm`, `apply`, `commit`, `resolve` and `rollback`. Resolve checks for a
+commit and fences any late commit before the CLI undoes its marked rule.
+A recovery notice under `<state>/ssh/enrollments/` identifies the account
+and marker if cleanup cannot be confirmed. See [SSH](ssh.md).
+
+#### Scheduled work waiting for SSH
+
+An undelivered attempt fails with `error_code` set to `ssh_cert_expired`.
+The run remains `waiting` with the step in `needs_ssh`. `GET /schedules`
+includes the failed task ID in `ssh_hold` while blocked. After renewal and
+journal replay only the interrupted work resumes. The owner can skip that
+step with `POST /plans/{id}/skip-ssh/{task}`, which returns the updated
+plan. Dependent steps follow normal skip rules.
 
 **Deleting never touches the project folder.** What `DELETE
 /channels/{id}` does, checked for this: it removes the channel, its tasks

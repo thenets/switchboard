@@ -312,6 +312,11 @@ func planPrune(reg *registry, agents map[string]*agent.Def, stateDir string, day
 	for _, r := range reg.Requests {
 		requested[r.Target] = true
 	}
+	for _, p := range reg.Plans {
+		if id := p.heldSSH(); id != "" {
+			requested[id] = true
+		}
+	}
 	tasksOf := map[string][]*Task{}
 	for _, t := range reg.Tasks {
 		tasksOf[t.Session] = append(tasksOf[t.Session], t)

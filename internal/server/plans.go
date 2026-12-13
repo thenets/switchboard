@@ -26,6 +26,7 @@ import (
 
 // Plan is a task of the Tasks tab.
 type Plan struct {
+	SSHHold string `json:"ssh_hold,omitempty"`
 	ID      string `json:"id"`
 	Channel string `json:"channel"`
 	Title   string `json:"title"`
@@ -476,6 +477,9 @@ func (s *Server) editPlanLocked(id string, e PlanEdit, author string) (EditResul
 	}
 	now := time.Now()
 	run := p.activeRun()
+	if held := run.sshStep(); held != nil && held.Step == e.Step && (e.Op == RevEdit || e.Op == RevRemove) {
+		return EditResult{}, errors.New("skip or cancel the step waiting for SSH before changing it")
+	}
 	runID := ""
 	if run != nil {
 		runID = run.ID
@@ -684,6 +688,9 @@ func (s *Server) undoPlanLocked(id string, n int, author, why string) (EditResul
 	r := p.Revs[n-1]
 	now := time.Now()
 	run := p.activeRun()
+	if held := run.sshStep(); held != nil && held.Step == r.Step {
+		return EditResult{}, errors.New("skip or cancel the step waiting for SSH before undoing its revision")
+	}
 	runID := ""
 	if run != nil {
 		runID = run.ID

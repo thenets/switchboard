@@ -237,17 +237,20 @@ func (c *conn) session(changed <-chan struct{}) error {
 		c.setState(StateUntrusted, "trust its host key first (switchboard machines trust "+m.Name+")")
 		return errors.New("not trusted")
 	}
-	st, _, _, _ := c.snapshot()
-	if st != StateReconnecting {
-		c.setState(StateConnecting, "")
-	}
 	tr, err := c.m.transport(m)
 	if err != nil {
 		return c.fail(err)
 	}
+	if st, _, _, _ := c.snapshot(); st != StateReconnecting {
+		c.setState(StateConnecting, "")
+	}
 	c.mu.Lock()
 	c.tr = tr
 	c.mu.Unlock()
+	if c.m.cfg.Credentials != nil {
+		defer tr.Close()
+		defer c.closeLinks()
+	}
 
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	out, err := tr.Shell(ctx, `uname -sm && printf '%s\n' "$HOME"`)
@@ -315,8 +318,13 @@ func (c *conn) session(changed <-chan struct{}) error {
 		}
 		old := path.Join(home, ".switchboard", "bin", d.Version, "sb-node")
 		if _, err := c.attach(tr, old, seqs, false); err != nil {
-			c.m.logf("machine %s: attaching sb-node %s: %v", c.name, d.Version, err)
+			return c.fail(fmt.Errorf("attaching sb-node %s: %w", d.Version, err))
 		}
+	}
+	select {
+	case <-changed:
+		return c.fail(errLost)
+	default:
 	}
 	c.reportGone(seqs)
 
@@ -472,7 +480,6 @@ func (c *conn) follow(cur *link, tr Transport, bin string, seqs map[string]uint6
 		case <-c.stop:
 			return nil
 		case <-changed:
-			tr.Close()
 			return c.fail(errLost)
 		case <-cur.dead:
 			return c.fail(errLost)
@@ -588,6 +595,12 @@ type ingestBatch struct {
 }
 
 func (c *conn) attach(tr Transport, bin string, seqs map[string]uint64, current bool) (*link, error) {
+	// Rotation or expiry also invalidates streams still waiting for a
+	// welcome or journal catch-up, before follow has taken over.
+	var changed <-chan struct{}
+	if store := c.m.cfg.Credentials; store != nil {
+		changed = store.Changed()
+	}
 	st, err := tr.Stream([]string{bin, "attach"})
 	if err != nil {
 		return nil, err
@@ -619,6 +632,12 @@ func (c *conn) attach(tr Transport, bin string, seqs map[string]uint64, current 
 			return nil, fmt.Errorf("attaching to sb-node: %w", r.err)
 		}
 		w = r.m
+	case <-changed:
+		st.Close()
+		return nil, errLost
+	case <-c.stop:
+		st.Close()
+		return nil, errLost
 	case <-time.After(30 * time.Second):
 		st.Close()
 		return nil, errors.New("attaching to sb-node: no answer")
@@ -635,9 +654,26 @@ func (c *conn) attach(tr Transport, bin string, seqs map[string]uint64, current 
 		c.owner[s.ID] = l
 	}
 	c.mu.Unlock()
-	go l.ingestLoop()
+	pending := map[string]uint64{}
+	for _, info := range w.Sessions {
+		if info.LastSeq > seqs[info.ID] {
+			pending[info.ID] = info.LastSeq
+		}
+	}
+	ready := make(chan struct{})
+	go l.ingestLoop(pending, ready)
 	go l.readLoop(br)
-	return l, nil
+	select {
+	case <-ready:
+		return l, nil
+	case <-l.dead:
+		return nil, errLost
+	case <-c.stop:
+	case <-changed:
+	case <-time.After(60 * time.Second):
+	}
+	l.close()
+	return nil, errLost
 }
 
 func (l *link) lastFrame() time.Time {
@@ -708,13 +744,22 @@ func (l *link) readLoop(br *bufio.Reader) {
 
 // ingestLoop hands records to the server off the read loop, so answers
 // keep flowing while the server is busy, then acknowledges them.
-func (l *link) ingestLoop() {
+func (l *link) ingestLoop(pending map[string]uint64, ready chan struct{}) {
+	if len(pending) == 0 {
+		close(ready)
+	}
 	for b := range l.ingest {
 		sink := l.c.m.sinkOf()
 		if sink == nil {
 			continue
 		}
 		seq := sink.MachineRecords(l.c.name, b.session, b.recs)
+		if target, ok := pending[b.session]; ok && seq >= target {
+			delete(pending, b.session)
+			if len(pending) == 0 {
+				close(ready)
+			}
+		}
 		if seq > 0 {
 			l.wmu.Lock()
 			_ = node.WriteMsg(l.st, &node.Msg{T: node.TAck, Session: b.session, Seq: seq})

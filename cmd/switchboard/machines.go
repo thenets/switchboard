@@ -2,11 +2,13 @@ package main
 
 import (
 	"bufio"
+	"context"
 	"errors"
 	"flag"
 	"fmt"
 	"net/url"
 	"os"
+	"path/filepath"
 	"strings"
 	"text/tabwriter"
 	"time"
@@ -16,8 +18,8 @@ import (
 
 const machinesUsage = `usage: switchboard machines suggest|add|trust|ls|check|ack|default|isolation|rm ...
   suggest                                hosts from this server's SSH config
-  add NAME --host HOST --user USER [--port 22] [--key FILE] [--root DIR]...
-                                         add a machine (key: the server user's default)
+  add NAME --host HOST --user USER [--port 22] [--root DIR]...
+                                         --request or --enroll (--key FILE | --password)
   trust NAME [--yes]                     show its host key's fingerprint, ask, pin it
   ls                                     name, address, state, agents, warnings
   check NAME                             connect, update sb-node, probe again
@@ -142,29 +144,72 @@ func machinesAdd(args []string) error {
 	host := fs.String("host", "", "address of the machine")
 	user := fs.String("user", "", "SSH user")
 	port := fs.Int("port", 22, "SSH port")
-	key := fs.String("key", "", "private key on this server (default: the server user's default key)")
+	key := fs.String("key", "", "absolute existing identity for setup only")
+	enroll := fs.Bool("enroll", false, "enroll or migrate this account")
+	request := fs.Bool("request", false, "request enrollment from the signing phone")
+	password := fs.Bool("password", false, "let ssh prompt on this terminal for setup")
 	capMiB := fs.Int64("journal-cap-mib", 0, "sb-node's journal cap on the machine, MiB (default 500)")
 	var roots multiFlag
 	fs.Var(&roots, "root", "a folder root on the machine sessions may use (repeatable)")
 	pos := parse(fs, args)
-	if len(pos) < 1 || *host == "" || *user == "" {
-		return errors.New("usage: switchboard machines add NAME --host HOST --user USER [--port 22] [--key FILE] [--root DIR]")
+	if len(pos) != 1 || *host == "" || *user == "" || *enroll == *request {
+		return errors.New("usage: switchboard machines add NAME --host HOST --user USER [--port 22] [--root DIR]... (--request | --enroll (--key FILE | --password))")
 	}
-	req := machines.AddRequest{Name: pos[0], Host: *host, User: *user, Port: *port, Key: *key, Roots: roots, JournalCap: *capMiB << 20}
-	var v machines.View
-	if err := api().Do("POST", "/machines", req, &v); err != nil {
+	req := machines.AddRequest{Name: pos[0], Host: *host, User: *user, Port: *port, Roots: roots, JournalCap: *capMiB << 20}
+	if *request {
+		if *password || *key != "" || *capMiB != 0 {
+			return errors.New("a request accepts only the account, port and roots")
+		}
+		var out struct{ Request struct{ ID string } }
+		if err := api().Do("POST", "/requests", map[string]any{"kind": "machine.enroll", "target": req.Name, "machine": req}, &out); err != nil {
+			return err
+		}
+		fmt.Println("Waiting for the signing iPhone to approve", out.Request.ID)
+		return nil
+	}
+	if (*key != "") == *password || (*key != "" && !filepath.IsAbs(*key)) {
+		return errors.New("choose --password or --key with an absolute path")
+	}
+	c := api()
+	var e machines.Enrollment
+	if err := c.Do("POST", "/machine-enrollments", req, &e); err != nil {
 		return err
 	}
-	fmt.Printf("added %s (%s@%s:%d), key %s\n", v.Name, v.User, v.Host, v.Port, v.Key)
-	for _, w := range v.Warnings {
-		printWarning(w)
+	fmt.Printf("Enroll %s as %s@%s (%s), port %d, roots %q\nPhone CA %s\n%s switchboard-%s\nHost fingerprint %s\nCompare with the target console, then type the host fingerprint to confirm: ", e.Name, e.User, e.Host, e.Address, e.Port, e.Roots, e.CA, e.Rule, e.ID, e.Fingerprint)
+	line, err := bufio.NewReader(os.Stdin).ReadString('\n')
+	if err != nil || strings.TrimSpace(line) != e.Fingerprint {
+		return errors.New("host fingerprint not confirmed")
 	}
-	fmt.Printf("\nAdd this line to %s for %s on %s (if it isn't there already):\n\n%s\n\n", v.AuthorizedKeys, v.User, v.Host, v.PublicKey)
-	if v.PendingFingerprint != "" {
-		fmt.Printf("Its host key's fingerprint is %s.\nThen trust it: switchboard machines trust %s\n", v.PendingFingerprint, v.Name)
-	} else {
-		fmt.Printf("Its host key could not be fetched yet. When it's reachable: switchboard machines trust %s\n", v.Name)
+	path := "/machine-enrollments/" + e.ID + "/"
+	if err = c.Do("POST", path+"confirm", map[string]string{"fingerprint": e.Fingerprint}, nil); err != nil {
+		return err
 	}
+	ctx, cancel := context.WithTimeout(context.Background(), machines.EnrollmentWindow+time.Minute)
+	defer cancel()
+	err = e.Setup(ctx, *key, func() error { return c.Do("POST", path+"apply", struct{}{}, nil) }, func(added bool) error {
+		var receipt struct{ Committed bool }
+		err := c.Do("POST", path+"commit", map[string]bool{"added": added}, &receipt)
+		if err == nil && receipt.Committed {
+			return nil
+		}
+		if resolveErr := c.Do("POST", path+"resolve", struct{}{}, &receipt); resolveErr != nil {
+			return machines.ErrUnknownCommit
+		}
+		if receipt.Committed {
+			return nil
+		}
+		if err == nil {
+			return errors.New("enrollment was not committed")
+		}
+		return err
+	})
+	if err != nil {
+		if !errors.Is(err, machines.ErrTrustUncertain) {
+			_ = c.Do("POST", path+"rollback", struct{}{}, nil)
+		}
+		return err
+	}
+	fmt.Println("Enrolled", e.Name, "using the phone CA. Check node and harness status with switchboard machines check", e.Name)
 	return nil
 }
 

@@ -162,6 +162,7 @@ struct NewSessionSheet: View {
     /// GET /harnesses; nil: the server can't say (GET /agents instead).
     @State private var harnesses: [MachineHarnesses]?
     @State private var machines: [MachineInfo] = []
+    @Environment(\.scenePhase) private var scenePhase
     /// nil: this server.
     @State private var machine: String?
     @State private var starting = false
@@ -225,7 +226,8 @@ struct NewSessionSheet: View {
         .onChange(of: path) { _, p in
             if !p.isEmpty { withAnimation(Motion.morph.animation) { detent = .large } }
         }
-        .task {
+        .task(id: scenePhase) {
+            guard scenePhase == .active else { return }
             await followEvents(api, live: !sample && !MachineSamples.enabled, when: HarnessRules.refreshes) {
                 await load()
             }

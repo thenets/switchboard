@@ -663,6 +663,15 @@ func (s *Server) Handler() http.Handler {
 		p, err := s.RunPlan(r.PathValue("id"), OriginLuiz)
 		reply(w, p, err)
 	})
+	handle("POST /plans/{id}/skip-ssh/{task}", owner, func(w http.ResponseWriter, r *http.Request) {
+		id := r.PathValue("id")
+		if err := s.SkipSSH(id, r.PathValue("task")); err != nil {
+			reply(w, nil, err)
+			return
+		}
+		p, err := s.GetPlan(id)
+		reply(w, p, err)
+	})
 	handle("POST /plans/{id}/cancel", owner, func(w http.ResponseWriter, r *http.Request) {
 		p, err := s.CancelRun(r.PathValue("id"))
 		reply(w, p, err)
@@ -681,6 +690,13 @@ func (s *Server) Handler() http.Handler {
 	// Action requests (actions.go): the main session asks, Luiz answers.
 	handle("GET /requests", read, func(w http.ResponseWriter, r *http.Request) {
 		all := s.Requests()
+		caller := callerOf(r)
+		all = slices.DeleteFunc(all, func(q ActionRequest) bool {
+			return q.Kind == ActEnrollMachine && caller.Role == auth.Owner && (q.Enrollment == nil || q.Enrollment.Signer != caller.Device)
+		})
+		for i := range all {
+			all[i].Enrollment = nil
+		}
 		if callerOf(r).Role != auth.Owner {
 			// A task's step approvals are about a channel's work: Luiz's.
 			all = slices.DeleteFunc(all, func(q ActionRequest) bool { return q.Kind == ActApproveStep })
@@ -688,16 +704,28 @@ func (s *Server) Handler() http.Handler {
 		reply(w, all, nil)
 	})
 	handle("POST /requests", drive, func(w http.ResponseWriter, r *http.Request) {
-		var in struct{ Kind, Target, Why string }
+		var in struct {
+			Kind, Target, Why string
+			Machine           machines.AddRequest
+		}
 		if !decode(w, r, &in) {
 			return
 		}
-		req, filed, err := s.RequestAction(in.Kind, in.Target, in.Why, callerOf(r))
+		var req ActionRequest
+		var filed bool
+		var err error
+		if in.Kind == ActEnrollMachine {
+			req, filed, err = s.requestEnrollment(r.Context(), callerOf(r), in.Target, in.Machine, in.Why)
+		} else {
+			req, filed, err = s.RequestAction(in.Kind, in.Target, in.Why, callerOf(r))
+		}
+		req.Enrollment = nil
 		reply(w, map[string]any{"request": req, "filed": filed}, err)
 	})
 	answerRequest := func(allow bool) http.HandlerFunc {
 		return func(w http.ResponseWriter, r *http.Request) {
-			req, err := s.AnswerAction(r.PathValue("id"), allow, false)
+			req, err := s.answerAction(r.PathValue("id"), allow, false, callerOf(r).Device)
+			req.Enrollment = nil
 			reply(w, req, err)
 		}
 	}
@@ -705,6 +733,7 @@ func (s *Server) Handler() http.Handler {
 	handle("POST /requests/{id}/deny", owner, answerRequest(false))
 	handle("POST /requests/{id}/withdraw", drive, func(w http.ResponseWriter, r *http.Request) {
 		req, err := s.WithdrawAction(r.PathValue("id"), callerOf(r))
+		req.Enrollment = nil
 		reply(w, req, err)
 	})
 	handle("GET /files/recent", owner, s.serveRecentFiles)
@@ -741,6 +770,7 @@ func (s *Server) Handler() http.Handler {
 		return s.cfg.Machines
 	}
 	s.sshRoutes(handle)
+	s.enrollmentRoutes(handle)
 	handle("GET /machines", read, func(w http.ResponseWriter, r *http.Request) {
 		if h := hub(w); h != nil {
 			if callerOf(r).Role == auth.Owner {
@@ -1203,7 +1233,12 @@ func reply(w http.ResponseWriter, v any, err error) {
 			code = http.StatusNotFound
 		}
 		w.WriteHeader(code)
-		_ = json.NewEncoder(w).Encode(map[string]string{"error": err.Error()})
+		body := map[string]string{"error": err.Error()}
+		var typed interface{ Code() string }
+		if errors.As(err, &typed) {
+			body["error_code"] = typed.Code()
+		}
+		_ = json.NewEncoder(w).Encode(body)
 		return
 	}
 	_ = json.NewEncoder(w).Encode(v)
