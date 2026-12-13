@@ -517,6 +517,22 @@ private struct NoTopEdgeEffect: ViewModifier {
     }
 }
 
+extension View {
+    /// A tab page's scroll view: its content runs up under the top bar
+    /// (hidden there by `scrimTop`) but is cut at the view's bottom edge, so
+    /// no row shows under the composer or the tab bar (TN-498:
+    /// `.scrollClipDisabled()` alone let rows below the visible area draw
+    /// there). The mask reaches far above and to the sides, not below.
+    func scrollsUnderTopBarOnly() -> some View {
+        scrollClipDisabled()
+            .mask {
+                Rectangle()
+                    .padding(.top, -4000)
+                    .padding(.horizontal, -400)
+            }
+    }
+}
+
 /// The system TabView's tabs: the three pages and the Sessions circle (a page too).
 private enum ShellTab: Hashable {
     case chat, tasks, make, sessions

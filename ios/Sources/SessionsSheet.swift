@@ -100,6 +100,7 @@ struct SessionsTab: View {
             .padding(.bottom, Theme.space20)
         }
         .scrollIndicators(.hidden)
+        .scrollsUnderTopBarOnly()
         .refreshable { await load() }
         .task { await poll(every: 3) { await load() } }
         .sheet(isPresented: $showNew, onDismiss: openStarted) {

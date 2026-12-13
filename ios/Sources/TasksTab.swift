@@ -394,7 +394,7 @@ struct TasksTab: View {
                 }
             }
             .scrollIndicators(.hidden)
-            .scrollClipDisabled()
+            .scrollsUnderTopBarOnly()
             .scrollDismissesKeyboard(.immediately)
             addBar
         }

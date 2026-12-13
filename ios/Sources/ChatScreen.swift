@@ -466,7 +466,7 @@ struct ChatScreen: View {
                     }
                     if now.bottom != atBottom { withAnimation(Motion.fade) { atBottom = now.bottom } }
                 }
-                .scrollClipDisabled()
+                .scrollsUnderTopBarOnly()
                 .onChange(of: lines.count) {
                     // New lines appear in one frame while pinned (chat.md §6.8).
                     if atBottom { withAnimation(Motion.instant) { proxy.scrollTo("bottom", anchor: .bottom) } }
@@ -1386,6 +1386,7 @@ extension ChatDemo {
     /// SB_MAIN_DEMO=waiting|answers|summary|newer: the main chat of the
     /// 2026-12-13 08:15 call (TN-492), at each step: both channels working;
     /// both answers in; main's spoken summary; a newer message of his.
+    /// SB_MAIN_DEMO=long: a chat longer than the screen (TN-498).
     static let answersStage: String? = {
         #if DEBUG
         ProcessInfo.processInfo.environment["SB_MAIN_DEMO"].flatMap { $0.isEmpty ? nil : $0 }
@@ -1397,6 +1398,15 @@ extension ChatDemo {
     static func answers(_ stage: String) -> [ChatLine] {
         let now = Date()
         func at(_ s: Double) -> String { ISO8601DateFormatter().string(from: now.addingTimeInterval(s - 120)) }
+        if stage == "long" {
+            // TN-498: a chat longer than the screen, to scroll up in.
+            let tasks = (0..<14).map { i in
+                ChatTask(id: "l\(i)", session: "main", text: "Message \(i): what is the state of the build on vita?",
+                         status: "done", reply: "Reply \(i): the build on vita is green, and the tests passed on the simulator.",
+                         created: at(Double(i) * 5), voice: true)
+            }
+            return ChatBuilder.main(tasks: tasks, routed: [], channels: [:], sessions: [:])
+        }
         let answered = stage != "waiting"
         var tasks = [
             ChatTask(id: "m1", session: "main", text: "OK, I would like to know what the latest commit is on vita and atreonova.",
