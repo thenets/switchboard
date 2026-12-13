@@ -459,4 +459,4 @@ enum Motion {
 }
 
 /// Which bottom tab is showing.
-enum DuetTab: Hashable { case chat, tasks, make }
+enum DuetTab: Hashable { case chat, tasks, make, sessions }

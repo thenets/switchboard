@@ -27,7 +27,6 @@ struct AppShell: View {
     @State private var sidebarDrag: CGFloat = 0
     /// The finger pulling the closed sidebar open from the left edge (≥ 0).
     @State private var edgeDrag: CGFloat = 0
-    @State private var showSessions = false
     /// The access page, and the top-bar button it zooms out of.
     @State private var access: AccessZoom?
     @State private var keyboardUp = false
@@ -35,8 +34,6 @@ struct AppShell: View {
     @State private var page: PageID?
     /// A session's page with no source to zoom from: it slides up.
     @State private var slidePage: PageID?
-    /// The session tapped in Sessions: its page opens once the cover is gone.
-    @State private var afterSessions: String?
     @State private var path: NavigationPath
     /// The hands-free conversation: here, so it outlives the chat.
     @State private var voice = VoiceMode()
@@ -61,8 +58,9 @@ struct AppShell: View {
         }
         _path = State(initialValue: p)
         _slidePage = State(initialValue: first)
-        // SB_TAB=tasks|make: start on that tab; SB_SIDEBAR=1: with the sidebar open (screenshots).
-        _tab = State(initialValue: env["SB_TAB"] == "tasks" ? .tasks : env["SB_TAB"] == "make" ? .make : .chat)
+        // SB_TAB=tasks|make|sessions: start on that tab; SB_SIDEBAR=1: with the sidebar open (screenshots).
+        let start: [String: DuetTab] = ["tasks": .tasks, "make": .make, "sessions": .sessions]
+        _tab = State(initialValue: start[env["SB_TAB"] ?? ""] ?? .chat)
         _showSidebar = State(initialValue: env["SB_SIDEBAR"] == "1")
         // SB_ACCESS=1: with the access page open.
         _access = State(initialValue: env["SB_ACCESS"] == "1" ? AccessZoom(source: ChromeZoom.logo) : nil)
@@ -99,7 +97,6 @@ struct AppShell: View {
         page = nil
         slidePage = nil
         access = nil
-        showSessions = false
         path = NavigationPath()
         withAnimation(Motion.panel.animation) {
             showSidebar = false
@@ -117,21 +114,6 @@ struct AppShell: View {
         }
         .background(Theme.bg.ignoresSafeArea())
         .environment(voice)
-        // Sessions slides up on `motion.cover` over `scrimCover`; the tapped
-        // session's page opens once the cover has slid away.
-        .sessionsCover(isPresented: $showSessions, onDismissed: {
-            if let id = afterSessions {
-                afterSessions = nil
-                slidePage = PageID(id: id)
-            }
-        }) {
-            voiceRow(SessionsSheet(api: api) { s in
-                afterSessions = s.id
-                showSessions = false
-            }, shown: voiceActive)
-            .environment(voice)
-            .environment(\.voiceInComposer, false)
-        }
         .fullScreenCover(item: $access) { a in
             voiceRow(AccessSheet(api: api, pairing: pairing), shown: voiceActive)
                 .environment(voice)
@@ -280,7 +262,7 @@ struct AppShell: View {
         // The floating card is the session page's zoom source, and tucks
         // into its strip while another screen is over the chat.
         .environment(\.floatZoom, zoom)
-        .environment(\.floatAutoTuck, access != nil || showSessions || page != nil || slidePage != nil)
+        .environment(\.floatAutoTuck, access != nil || page != nil || slidePage != nil)
         .environment(\.voiceInComposer, false)
     }
 
@@ -340,9 +322,9 @@ struct AppShell: View {
     }
 
     /// iOS 26: the system TabView, its Liquid Glass bar, the Sessions
-    /// circle as the search-role tab, and the bar minimising on scroll down
-    /// on Tasks and Make (navigation.md §6.3, §6.6; the chat never
-    /// minimises: §8, decided).
+    /// circle as the search-role tab (a page like the others, TN-499), and
+    /// the bar minimising on scroll down on Tasks, Make and Sessions
+    /// (navigation.md §6.3, §6.6; the chat never minimises: §8, decided).
     @available(iOS 26, *)
     private var systemTabs: some View {
         TabView(selection: Binding(get: { ShellTab(tab) }, set: select)) {
@@ -366,7 +348,7 @@ struct AppShell: View {
                     .environment(\.symbolVariants, .none)
             }
             Tab("Sessions", systemImage: "laptopcomputer", value: ShellTab.sessions, role: .search) {
-                Theme.bg
+                tabPage(.sessions) { sessionsTab }
             }
         }
         .tabBarMinimizeBehavior(tab == .chat ? .never : .onScrollDown)
@@ -374,12 +356,7 @@ struct AppShell: View {
     }
 
     private func select(_ t: ShellTab) {
-        guard let d = t.page else {
-            // The laptop circle opens the Sessions cover; the tab stays.
-            showSessions = true
-            return
-        }
-        tab = d
+        tab = t.page
     }
 
     /// Before iOS 26: the pages slide as one strip (`motion.panel`) above
@@ -391,13 +368,13 @@ struct AppShell: View {
                 case .chat: tabPage(.chat) { chatScreen }
                 case .tasks: tabPage(.tasks) { TasksTab(api: api) }
                 case .make: tabPage(.make) { MakeTab(api: api) }
+                case .sessions: tabPage(.sessions) { sessionsTab }
                 }
             }
             .frame(maxHeight: .infinity)
             .clipped()
             if !keyboardUp {
-                TabBar(tab: Binding(get: { tab }, set: { t in withAnimation(Motion.panel.animation) { tab = t } }),
-                       onSessions: { showSessions = true })
+                TabBar(tab: Binding(get: { tab }, set: { t in withAnimation(Motion.panel.animation) { tab = t } }))
             }
         }
     }
@@ -419,6 +396,12 @@ struct AppShell: View {
                 }
             }
             .modifier(PageIn(page: t, current: tab))
+    }
+
+    /// Sessions: a page like Tasks under the same top bar and over the
+    /// same tab bar; a row opens its session's page sliding up.
+    private var sessionsTab: some View {
+        SessionsTab(api: api) { s in slidePage = PageID(id: s.id) }
     }
 
     private var chatScreen: some View {
@@ -452,7 +435,7 @@ struct AppShell: View {
             // From the chat, the floating card is the source (`floatZoom`,
             // the session's id): the page zooms out of it. Elsewhere, and
             // from message Details (`openPageSliding`), it slides up.
-            if tab == .chat && path.isEmpty && access == nil && !showSessions {
+            if tab == .chat && path.isEmpty && access == nil {
                 page = PageID(id: r.id, zoom: true)
             } else {
                 slidePage = PageID(id: r.id)
@@ -517,6 +500,7 @@ private struct PageIn: ViewModifier {
         case .chat: 0
         case .tasks: 1
         case .make: 2
+        case .sessions: 3
         }
     }
 }
@@ -533,7 +517,7 @@ private struct NoTopEdgeEffect: ViewModifier {
     }
 }
 
-/// The system TabView's tabs: the three pages and the Sessions circle.
+/// The system TabView's tabs: the three pages and the Sessions circle (a page too).
 private enum ShellTab: Hashable {
     case chat, tasks, make, sessions
 
@@ -542,15 +526,16 @@ private enum ShellTab: Hashable {
         case .chat: self = .chat
         case .tasks: self = .tasks
         case .make: self = .make
+        case .sessions: self = .sessions
         }
     }
 
-    var page: DuetTab? {
+    var page: DuetTab {
         switch self {
         case .chat: .chat
         case .tasks: .tasks
         case .make: .make
-        case .sessions: nil
+        case .sessions: .sessions
         }
     }
 }

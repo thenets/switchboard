@@ -165,6 +165,10 @@ final class MachinesUITests: XCTestCase {
         let sessions = app.buttons["Sessions"].firstMatch
         XCTAssertTrue(sessions.waitForExistence(timeout: 15))
         sessions.tap()
+        // Idle: under Finished, folded by default (TN-499).
+        let finished = app.buttons["sessions-finished"]
+        XCTAssertTrue(finished.waitForExistence(timeout: 10))
+        finished.tap()
         let stale = app.buttons["session-sample-m2"]
         XCTAssertTrue(stale.waitForExistence(timeout: 10))
         XCTAssertTrue(stale.label.contains("w2: connection lost · last heard 4 min ago"), stale.label)
@@ -175,7 +179,8 @@ final class MachinesUITests: XCTestCase {
         shot("m-14-new-session")
         app.buttons["newSessionCancel"].tap()
         XCTAssertTrue(app.buttons["newSessionCancel"].waitForNonExistence(timeout: 5))
-        app.buttons["Close"].tap()
+        // Sessions is a tab (TN-499): back to Chat from the tab bar.
+        app.buttons["Chat"].firstMatch.tap()
 
         // The New channel sheet has it too.
         let menu = app.buttons["Channels"].firstMatch

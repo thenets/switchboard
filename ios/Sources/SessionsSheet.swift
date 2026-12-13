@@ -53,79 +53,61 @@ private struct RowPress: ButtonStyle {
     }
 }
 
-// MARK: - The Sessions cover
+// MARK: - The Sessions tab
 
-/// One row of the sheet: a real session, or a sample from the recording.
-private struct SessionRowItem: Identifiable {
-    let id: String
-    let title: String
-    let detail: String
-    var unread = false
-    /// Needs input, or something new since he last looked: a bold title.
-    var strong = false
-    var session: AgentSession?
-    /// Its machine is lost: dimmed, "lab: connection lost" (sessions.md §6d).
-    var stale = false
-}
-
-struct SessionsSheet: View {
+/// The Sessions tab (TN-499): a page under the top bar, over the tab bar,
+/// like Tasks. "+ New session", then Needs you (each row names the ask),
+/// Running, and Finished, folded, by day. Each row carries its channel.
+struct SessionsTab: View {
     let api: API
     let open: (AgentSession) -> Void
 
-    @Environment(\.dismiss) private var dismiss
-    @Environment(\.closeCover) private var closeCover
     @State private var sessions: [AgentSession] = []
+    @State private var channels: [Channel] = []
     @State private var loaded = false
     @State private var error: String?
-    @State private var spin = 0.0
     @State private var showNew = false
+    @State private var showFinished = false
     /// The session the New session sheet started: opened once the sheet is down.
     @State private var startedSession: AgentSession?
 
     var body: some View {
-        VStack(spacing: 0) {
-            header
-            ScrollView {
-                VStack(alignment: .leading, spacing: 0) {
-                    newSession
-                        .padding(.top, 44.5)
-                    if !loaded && !sampleSessions {
-                        ProgressView()
-                            .tint(Theme.textSecondary)
-                            .frame(maxWidth: .infinity)
-                            .padding(.top, 45)
-                            .accessibilityIdentifier("sessionsLoading")
-                    }
-                    if let error {
-                        Text(error)
-                            .typeStyle(Typography.callout)
-                            .foregroundStyle(Theme.textSecondary)
-                            .padding(.horizontal, 21).padding(.top, Theme.space20)
-                    }
-                    section("Needs input", needsInput, first: true)
-                    section("Your turn", yourTurn, first: needsInput.isEmpty)
-                    section("Working", working, first: needsInput.isEmpty && yourTurn.isEmpty)
+        let board = SessionBoard.build(sessions + (sampleSessions ? SampleSessions.all() : []), now: Date())
+        ScrollView {
+            VStack(alignment: .leading, spacing: 0) {
+                newSession
+                    .padding(.top, Theme.space12)
+                if !loaded && !sampleSessions {
+                    ProgressView()
+                        .tint(Theme.textSecondary)
+                        .frame(maxWidth: .infinity)
+                        .padding(.top, 45)
+                        .accessibilityIdentifier("sessionsLoading")
                 }
-                .padding(.horizontal, Theme.marginScreen)
-                .padding(.bottom, Theme.space20)
+                if let error {
+                    Text(error)
+                        .typeStyle(Typography.callout)
+                        .foregroundStyle(Theme.textSecondary)
+                        .padding(.horizontal, 21).padding(.top, Theme.space20)
+                }
+                if loaded || sampleSessions {
+                    group("Needs you", id: "needsYou", board.needsYou, empty: "Nothing is waiting on you.", strong: true)
+                    group("Running", id: "running", board.running, empty: "Nothing is running.")
+                    finished(board)
+                }
             }
-            .scrollIndicators(.hidden)
-            .refreshable { await load() }
+            .padding(.horizontal, Theme.marginScreen)
+            .padding(.bottom, Theme.space20)
         }
-        .background(Theme.bg.ignoresSafeArea())
-        .presentationBackground(Theme.bg)
-        .presentationDragIndicator(.hidden)
-        .preferredColorScheme(.dark)
+        .scrollIndicators(.hidden)
+        .refreshable { await load() }
         .task { await poll(every: 3) { await load() } }
         .sheet(isPresented: $showNew, onDismiss: openStarted) {
-            NewSessionSheet(api: api, live: workers.filter(\.isLive).compactMap(\.name), sample: sampleSessions) { s in
+            NewSessionSheet(api: api, live: sessions.filter { $0.agent != "main" && $0.isLive }.compactMap(\.name),
+                            sample: sampleSessions) { s in
                 startedSession = s
             }
         }
-    }
-
-    private func close() {
-        if let closeCover { closeCover() } else { dismiss() }
     }
 
     private func openStarted() {
@@ -133,30 +115,6 @@ struct SessionsSheet: View {
         startedSession = nil
         Task { await load() }
         open(s)
-    }
-
-    private var header: some View {
-        ZStack {
-            Text("Sessions")
-                .typeStyle(Typography.headline)
-                .foregroundStyle(Theme.textOnSheetTitle)
-            HStack {
-                Button { close() } label: { GlassCircle(systemName: "xmark") }
-                    .buttonStyle(GlassPress())
-                    .accessibilityLabel("Close")
-                Spacer()
-                Button {
-                    withAnimation(.easeInOut(duration: 0.6)) { spin += 360 }
-                    Task { await load() }
-                } label: {
-                    GlassCircle(systemName: "arrow.clockwise").rotationEffect(.degrees(spin))
-                }
-                .buttonStyle(GlassPress())
-                .accessibilityLabel("Refresh")
-            }
-        }
-        .padding(.horizontal, Theme.marginScreen)
-        .padding(.top, 0.5)
     }
 
     /// "+ New session": a 52 pt `cardSystem` capsule; "+" light `iconSecondary`
@@ -182,63 +140,97 @@ struct SessionsSheet: View {
         .accessibilityIdentifier("newSession")
     }
 
+    private func header(_ title: String) -> some View {
+        Text(title)
+            .typeStyle(Typography.bodyLarge)
+            .foregroundStyle(Theme.textSystemSecondary)
+            .padding(.leading, 21)
+            .padding(.top, 27)
+            .padding(.bottom, 9)
+            .accessibilityAddTraits(.isHeader)
+    }
+
+    /// A group's title, then its rows in one card; a quiet line when empty.
     @ViewBuilder
-    private func section(_ title: String, _ rows: [SessionRowItem], first: Bool) -> some View {
-        if !rows.isEmpty {
-            Text(title)
+    private func group(_ title: String, id: String, _ rows: [AgentSession], empty: String, strong: Bool = false) -> some View {
+        header(title).accessibilityIdentifier("sessions-\(id)")
+        if rows.isEmpty {
+            Text(empty)
+                .typeStyle(Typography.footnote)
+                .foregroundStyle(Theme.textTertiary)
+                .padding(.leading, 21)
+        } else {
+            card(rows, strong: strong)
+        }
+    }
+
+    private func card(_ rows: [AgentSession], strong: Bool = false) -> some View {
+        VStack(spacing: 0) {
+            ForEach(Array(rows.enumerated()), id: \.element.id) { i, s in
+                SessionSheetRow(session: s, channel: badge(s), strong: strong, last: i == rows.count - 1) { open(s) }
+            }
+        }
+        .background(Theme.cardSystem, in: RoundedRectangle(cornerRadius: Theme.radiusGroup, style: .continuous))
+        .clipShape(RoundedRectangle(cornerRadius: Theme.radiusGroup, style: .continuous))
+    }
+
+    /// Finished (N) ›, folded by default; opened, a card per day.
+    @ViewBuilder
+    private func finished(_ board: SessionBoard) -> some View {
+        if !board.finished.isEmpty {
+            Button {
+                withAnimation(Motion.list.animation) { showFinished.toggle() }
+            } label: {
+                HStack(spacing: 7) {
+                    Text("Finished (\(board.finishedCount))")
+                    Image(systemName: showFinished ? "chevron.down" : "chevron.right")
+                        .font(.system(size: 12, weight: .semibold))
+                    Spacer()
+                }
                 .typeStyle(Typography.bodyLarge)
                 .foregroundStyle(Theme.textSystemSecondary)
                 .padding(.leading, 21)
-                .padding(.top, first ? 25 : 27)
+                .padding(.top, 27)
                 .padding(.bottom, 9)
-            VStack(spacing: 0) {
-                ForEach(Array(rows.enumerated()), id: \.element.id) { i, row in
-                    SessionSheetRow(item: row, last: i == rows.count - 1) {
-                        if let s = row.session { open(s) }
-                    }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityIdentifier("sessions-finished")
+            .accessibilityValue(showFinished ? "open" : "folded")
+            if showFinished {
+                ForEach(board.finished) { day in
+                    Text(day.title)
+                        .typeStyle(Typography.footnoteEmphasis)
+                        .foregroundStyle(Theme.textTertiary)
+                        .padding(.leading, 21)
+                        .padding(.top, Theme.space12)
+                        .padding(.bottom, 6)
+                        .accessibilityIdentifier("sessions-day-\(day.title)")
+                    card(day.sessions)
                 }
             }
-            .background(Theme.cardSystem, in: RoundedRectangle(cornerRadius: Theme.radiusGroup, style: .continuous))
-            .clipShape(RoundedRectangle(cornerRadius: Theme.radiusGroup, style: .continuous))
         }
     }
 
-    // Workers only: the main session is the chat itself.
-    private var workers: [AgentSession] { sessions.filter { $0.agent != "main" } }
-
-    private var needsInput: [SessionRowItem] {
-        let real = workers.filter { $0.status == "waiting" }.map { s in
-            SessionRowItem(id: s.id, title: s.label, detail: s.isStale ? s.sheetDetail() : s.place, strong: true, session: s,
-                           stale: s.isStale)
+    private func badge(_ s: AgentSession) -> ChannelBadge.Look {
+        let name = SessionBoard.channelName(s, channels: allChannels)
+        if let id = s.channel, let c = allChannels.first(where: { $0.id == id }) {
+            let look = SidebarStore.look(c)
+            return .init(name: name, icon: look.icon, color: Color(sidebarHex: look.color))
         }
-        return pad(real, with: SampleSessions.needs)
+        return .init(name: name, icon: nil, color: Theme.accent)
     }
 
-    private var yourTurn: [SessionRowItem] {
-        let real = workers.filter { ["idle", "done", "exited", "lost"].contains($0.status) }
-            .sorted { $0.isLive && !$1.isLive }
-            .map { s in
-                SessionRowItem(id: s.id, title: s.label,
-                               detail: s.sheetDetail(),
-                               unread: s.isLive, strong: s.isLive, session: s, stale: s.isStale)
-            }
-        return pad(real, with: SampleSessions.turn)
-    }
-
-    private var working: [SessionRowItem] {
-        workers.filter { !["waiting", "idle", "done", "exited", "lost"].contains($0.status) }.map { s in
-            SessionRowItem(id: s.id, title: s.label, detail: s.sheetDetail(), session: s, stale: s.isStale)
-        }
-    }
-
-    private func pad(_ real: [SessionRowItem], with samples: [SessionRowItem]) -> [SessionRowItem] {
-        guard sampleSessions, real.count < samples.count else { return real }
-        return real + samples.prefix(samples.count - real.count)
+    private var allChannels: [Channel] {
+        sampleSessions ? channels + SidebarView.sampleChannels : channels
     }
 
     private func load() async {
         do {
-            sessions = try await api.sessions()
+            async let s = api.sessions()
+            async let c = api.channels()
+            sessions = try await s
+            channels = (try? await c) ?? channels
             error = nil
         } catch {
             if !sampleSessions && !MachineSamples.enabled { self.error = "Can't reach the server: \(error.localizedDescription)" }
@@ -248,6 +240,36 @@ struct SessionsSheet: View {
             sessions += MachineSamples.sessions()
         }
         loaded = true
+    }
+}
+
+/// The channel's name in a small capsule tinted with its colour, with its
+/// icon when it has one: which channel started the session, or Everything.
+struct ChannelBadge: View {
+    struct Look: Equatable {
+        let name: String
+        let icon: String?
+        let color: Color
+    }
+    let look: Look
+
+    var body: some View {
+        HStack(spacing: 4) {
+            if let icon = look.icon {
+                SidebarGlyph(icon: icon, color: look.color, size: 10)
+                    .frame(width: 11, height: 11)
+            }
+            Text(look.name)
+                .typeStyle(Typography.caption)
+                .foregroundStyle(look.color)
+                .lineLimit(1)
+        }
+        .padding(.horizontal, 7)
+        .frame(height: 20)
+        .background(look.color.opacity(Theme.channelTintDuotone - 0.07), in: Capsule())
+        .fixedSize()
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel("Channel \(look.name)")
     }
 }
 
@@ -274,29 +296,50 @@ private struct CodeTile: View {
 }
 
 /// A row: the tile top-aligned 15 pt down, the title `bodyLarge` (or
-/// `headline` when unread or waiting) at x 82.7, the subtitle `footnote`,
-/// the chevron 27 pt from the card's edge (sessions.md §1).
+/// `headline` when it needs him), then its channel's badge and the line
+/// under it (the ask, Working, Finished...), the chevron 27 pt from the
+/// card's edge (sessions.md §1, TN-499).
 private struct SessionSheetRow: View {
-    let item: SessionRowItem
+    let session: AgentSession
+    let channel: ChannelBadge.Look
+    var strong = false
     let last: Bool
     let tap: () -> Void
 
     var body: some View {
         Button(action: tap) {
             HStack(alignment: .top, spacing: 10.7) {
-                CodeTile(unread: item.unread)
+                CodeTile(unread: strong)
                     .padding(.top, 15)
-                VStack(alignment: .leading, spacing: 1) {
-                    Text(item.title)
-                        .typeStyle(item.strong ? Typography.headline : Typography.bodyLarge)
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(session.label)
+                        .typeStyle(strong ? Typography.headline : Typography.bodyLarge)
                         .lineSpacing(Typography.bodyLarge.lineSpacing)
                         .foregroundStyle(Theme.textPrimary)
                         .multilineTextAlignment(.leading)
                         .fixedSize(horizontal: false, vertical: true)
-                    Text(item.detail)
-                        .typeStyle(Typography.footnote)
-                        .foregroundStyle(Theme.textSecondary)
-                        .lineLimit(item.stale ? 2 : 1)
+                    if let ask = session.ask {
+                        // Needs you: the ask in full beside the badge, where it runs under it.
+                        HStack(alignment: .firstTextBaseline, spacing: 6) {
+                            ChannelBadge(look: channel)
+                            Text(ask)
+                                .typeStyle(Typography.footnoteEmphasis)
+                                .foregroundStyle(Theme.accentBright)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                        Text(session.placeLine())
+                            .typeStyle(Typography.footnote)
+                            .foregroundStyle(Theme.textSecondary)
+                            .lineLimit(session.isStale ? 2 : 1)
+                    } else {
+                        HStack(spacing: 6) {
+                            ChannelBadge(look: channel)
+                            Text(session.rowDetail())
+                                .typeStyle(Typography.footnote)
+                                .foregroundStyle(Theme.textSecondary)
+                                .lineLimit(session.isStale ? 2 : 1)
+                        }
+                    }
                 }
                 .padding(.vertical, 13)
                 Spacer(minLength: 8)
@@ -305,7 +348,7 @@ private struct SessionSheetRow: View {
                     .foregroundStyle(Theme.iconTertiary)
                     .frame(maxHeight: .infinity)
             }
-            .opacity(item.stale ? Theme.staleOpacity : 1)
+            .opacity(session.isStale ? Theme.staleOpacity : 1)
             .padding(.leading, Theme.space20)
             .padding(.trailing, 27)
             .frame(minHeight: 68.7)
@@ -317,7 +360,7 @@ private struct SessionSheetRow: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(RowPress())
-        .accessibilityIdentifier("session-\(item.id)")
+        .accessibilityIdentifier("session-\(session.id)")
     }
 }
 
@@ -373,8 +416,7 @@ struct SessionPage: View {
     @State private var showAdd = false
 
     #if DEBUG
-    private enum DemoCover: String, Identifiable { case sessions, new; var id: String { rawValue } }
-    @State private var demoCover: DemoCover?
+    @State private var demoNew = false
     #endif
 
     init(api: API, sessionID: String) {
@@ -454,10 +496,7 @@ struct SessionPage: View {
         }
         .sheet(isPresented: $showAdd) { AddToChatSheet() }
         #if DEBUG
-        .sessionsCover(isPresented: Binding(get: { demoCover == .sessions }, set: { if !$0 { demoCover = nil } })) {
-            SessionsSheet(api: api) { _ in demoCover = nil }
-        }
-        .sheet(isPresented: Binding(get: { demoCover == .new }, set: { if !$0 { demoCover = nil } })) {
+        .sheet(isPresented: $demoNew) {
             NewSessionSheet(api: api, live: [], sample: true) { _ in }
         }
         #endif
@@ -965,8 +1004,7 @@ struct SessionPage: View {
             case "failed": toolItem = items.first { $0.id == "t5" }
             case "commands": commandList = CommandList(members: items.filter { $0.id == "t3" || $0.id == "t4" })
             case "host": showHost = true
-            case "sessions": demoCover = .sessions
-            case "new": demoCover = .new
+            case "new": demoNew = true
             default: break
             }
         }
@@ -1050,34 +1088,37 @@ private struct TranscriptTurn: View {
     }
 }
 
-/// SB_SAMPLE_SESSIONS=1: the rows from the recording. Each opens a page
+/// SB_SAMPLE_SESSIONS=1: sessions in every group of the Sessions tab,
+/// on the sample channels (SidebarView.sampleChannels). Each opens a page
 /// (id sample-N, also for SB_OPEN) with the recording's reply.
-private enum SampleSessions {
-    static let needs = [
-        row(1, "DedForge hosted MCP server", "sandbox", strong: true),
-        row(2, "DedNets-mono MCP web conversion", "sandbox", strong: true),
-    ]
-    static let turn = [
-        row(3, "Switchboard server foundation", "Stopped 12 min ago · mymac", folder: "mymac", unread: true),
-        row(4, "Kasm container migration and storage cleanup", "Stopped 4 hr ago · sandbox"),
-        row(5, "Stalwart v1 cleanup (TN-445)", "Stopped 18 hr ago · sandbox", unread: true),
-        row(6, "Herdr-voice project research", "Stopped 21 hr ago · sandbox"),
-        row(7, "Vita project migration to dist", "Stopped 21 hr ago · sandbox"),
-    ]
-
-    static func row(_ n: Int, _ title: String, _ detail: String, folder: String = "sandbox",
-                    unread: Bool = false, strong: Bool = false) -> SessionRowItem {
-        SessionRowItem(id: "sample-\(n)", title: title, detail: detail, unread: unread,
-                       strong: strong || unread, session: session(n, title, folder))
+enum SampleSessions {
+    static func all(now: Date = Date()) -> [AgentSession] {
+        func at(_ minutes: Double) -> String {
+            ISO8601DateFormatter().string(from: now.addingTimeInterval(-minutes * 60))
+        }
+        return [
+            s(1, "DedForge hosted MCP server", "waiting", prompt: "edit", channel: "sample-dednets", at: at(2)),
+            s(2, "DedNets-mono MCP web conversion", "waiting", prompt: "askuserquestion", at: at(9)),
+            s(3, "Release runner for the GitHub workflow", "waiting", prompt: "start", at: at(14), pending: true),
+            s(4, "Switchboard server foundation", "busy", channel: "sample-switchboard", at: at(1)),
+            s(5, "Kasm container migration and storage cleanup", "busy", channel: "sample-infra", at: at(4)),
+            s(6, "Stalwart v1 cleanup (TN-445)", "idle", channel: "sample-infra", at: at(40)),
+            s(7, "Herdr-voice project research", "exited", at: at(26 * 60)),
+            s(8, "Vita project migration to dist", "exited", channel: "sample-dednets", at: at(3 * 24 * 60)),
+        ]
     }
 
-    static func session(_ n: Int, _ title: String, _ folder: String) -> AgentSession {
-        AgentSession(id: "sample-\(n)", name: nil, agent: "opencode", dir: "/home/luiz/\(folder)",
-                     status: n <= 2 ? "waiting" : "idle", prompt: nil, prompt_text: nil, title: title)
+    private static func s(_ n: Int, _ title: String, _ status: String, prompt: String? = nil, channel: String? = nil,
+                          at: String, pending: Bool = false) -> AgentSession {
+        var s = AgentSession(id: "sample-\(n)", name: nil, agent: "opencode", dir: "/home/luiz/sandbox",
+                             status: status, prompt: prompt, prompt_text: nil, channel: channel, title: title,
+                             active_at: at)
+        if pending { s.pending_start = true; s.started_by = "main" }
+        return s
     }
 
     static func session(id: String) -> AgentSession? {
-        (needs + turn).first { $0.id == id }?.session
+        all().first { $0.id == id }
     }
 }
 

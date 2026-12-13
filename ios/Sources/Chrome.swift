@@ -297,7 +297,7 @@ struct TopBar: View {
             .offset(y: 2)
             .transition(.opacity.combined(with: .scale(scale: 0.8)))
         } else {
-            Text(tab == .tasks ? "Tasks" : "Make")
+            Text(tab == .tasks ? "Tasks" : tab == .make ? "Make" : "Sessions")
                 .typeStyle(Typography.pageTitle)
                 .foregroundStyle(Theme.textPrimary)
                 .accessibilityAddTraits(.isHeader)
@@ -541,10 +541,10 @@ struct VoiceRowSlot: View {
 /// The bottom tab bar drawn by hand, for iOS 18–25 (iOS 26 uses the
 /// system `TabView`): a `sizeTabBar` glass capsule with chat / tasks /
 /// make and a sliding `tabSelected` capsule, and the `sizeLaptopButton`
-/// circle `gapTabBarCircle` to its right (navigation.md §3.2).
+/// circle `gapTabBarCircle` to its right (navigation.md §3.2): the
+/// Sessions tab (TN-499).
 struct TabBar: View {
     @Binding var tab: DuetTab
-    let onSessions: () -> Void
     @Namespace private var selection
 
     var body: some View {
@@ -571,14 +571,18 @@ struct TabBar: View {
             .frame(width: Theme.sizeTabBar.width, height: Theme.sizeTabBar.height)
             .chromeGlass(Capsule(), interactive: false)
 
-            Button(action: onSessions) {
+            Button {
+                withAnimation(Motion.tab.animation) { tab = .sessions }
+            } label: {
                 LaptopGlyph()
-                    .foregroundStyle(Theme.iconSecondary)
+                    .foregroundStyle(tab == .sessions ? Theme.iconPrimary : Theme.iconSecondary)
                     .frame(width: Theme.sizeLaptopButton, height: Theme.sizeLaptopButton)
+                    .background { if tab == .sessions { Circle().fill(Theme.tabSelected) } }
                     .chromeGlass(Circle())
             }
             .buttonStyle(ChromePress())
             .accessibilityLabel("Sessions")
+            .accessibilityAddTraits(tab == .sessions ? .isSelected : [])
         }
         .padding(.horizontal, Theme.marginScreen)
     }

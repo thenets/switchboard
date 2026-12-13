@@ -1,18 +1,16 @@
 import SwiftUI
 
-// The two presentations the system cover can't give with the measured
-// curves (sessions.md §1 Motion, §2 Motion; video2-motion.md §6.3):
+// The presentation the system cover can't give with the measured curves
+// (sessions.md §2 Motion; video2-motion.md §6.3):
 //
-// - `sessionsCover`: the Sessions list slides up full width on
-//   `motion.cover` (0.5/0.15, a visible settle) over `scrimCover` (0.24),
-//   and down on the same spring; the page behind is not scaled.
 // - `sessionPageSlideUp`: the session page with no source card slides up
 //   on `motion.slideUp` over a 0.33 black scrim, no backdrop scale, its top
 //   corners `radiusDisplay` while it moves, the page grabber at y 66.
 //   Pulled down, it follows the finger and goes back down.
 //
-// Both present a clear full-screen cover without the system animation and
-// move their content by hand. Inside, `closeCover` (not `dismiss`) runs
+// It presents a clear full-screen cover without the system animation and
+// moves its content by hand. (Sessions itself is a tab page since TN-499,
+// not a cover.) Inside, `closeCover` (not `dismiss`) runs
 // the animated close. AppShell owns where these are attached.
 
 extension EnvironmentValues {
@@ -21,14 +19,6 @@ extension EnvironmentValues {
 }
 
 extension View {
-    /// The Sessions list as a full-screen cover on `motion.cover` over `scrimCover`.
-    /// `onDismissed` runs once it is gone (present the next screen then).
-    func sessionsCover<C: View>(isPresented: Binding<Bool>, onDismissed: (() -> Void)? = nil,
-                                @ViewBuilder content: @escaping () -> C) -> some View {
-        modifier(HandCover(isPresented: isPresented, spring: Motion.cover, scrim: Theme.scrimCover,
-                           rounded: true, grabber: false, onDismissed: onDismissed, cover: content))
-    }
-
     /// The session page sliding up from the bottom when there is no source
     /// card to zoom from (`motion.slideUp`, scrim 0.33, no scale).
     func sessionPageSlideUp<Item: Identifiable, C: View>(item: Binding<Item?>, onDismissed: (() -> Void)? = nil,

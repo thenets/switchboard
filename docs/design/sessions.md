@@ -55,6 +55,19 @@ session-page status dot (`#1B661B`), the Customize icon grid and swatch geometry
 
 ## 1. Sessions sheet
 
+> **Superseded by TN-499 (2026-12-13).** Sessions is now a tab page, not a
+> cover: the top bar (title "Sessions") and the tab bar stay, no × or ⟳
+> (pull to refresh). Under "+ New session" come three groups, from the
+> server's own state (`ios/Sources/SessionBoard.swift`): **Needs you**
+> (a prompt, a structured approval, a question, a pending start, or a close
+> the main session asked for; each row names the ask: "Approve a file
+> change", "Approve a command", "Trust this folder", "Answer a question",
+> "Approve starting this session"), **Running** (busy, starting), and
+> **Finished** (idle, exited, lost), folded by default and grouped by day.
+> Every row carries a badge with its channel's name, or Everything for the
+> main session's own workers. The measurements below still hold for the
+> rows and the New session capsule.
+
 ### Purpose
 This sheet lists the worker sessions, grouped by what they need from the user. It
 opens from the fourth tab-bar button (the laptop icon) at 124.4 s and is closed with ×

@@ -25,23 +25,23 @@ final class ServerFieldsTests: XCTestCase {
                      prompt: nil, prompt_text: nil, active_at: activeAt)
     }
 
-    func testSessionsSheetDetail() {
-        XCTAssertEqual(session("waiting").sheetDetail(now: now), "Needs input · mymac")
-        XCTAssertEqual(session("busy").sheetDetail(now: now), "Working · mymac")
-        XCTAssertEqual(session("starting").sheetDetail(now: now), "Working · mymac")
-        XCTAssertEqual(session("idle", activeAt: "2026-12-12T11:47:59.5Z").sheetDetail(now: now),
-                       "Stopped 12 min ago · mymac")
-        XCTAssertEqual(session("exited", activeAt: "2026-12-12T08:00:00Z").sheetDetail(now: now),
+    func testSessionsRowDetail() {
+        XCTAssertEqual(session("waiting").rowDetail(now: now), "Answer a question · mymac")
+        XCTAssertEqual(session("busy").rowDetail(now: now), "Working · mymac")
+        XCTAssertEqual(session("starting").rowDetail(now: now), "Working · mymac")
+        XCTAssertEqual(session("idle", activeAt: "2026-12-12T11:47:59.5Z").rowDetail(now: now),
+                       "Finished 12 min ago · mymac")
+        XCTAssertEqual(session("exited", activeAt: "2026-12-12T08:00:00Z").rowDetail(now: now),
                        "Stopped 4 hr ago · mymac")
         // An older server sends no active_at.
-        XCTAssertEqual(session("idle").sheetDetail(now: now), "Idle · mymac")
-        XCTAssertEqual(session("lost").sheetDetail(now: now), "Stopped · mymac")
+        XCTAssertEqual(session("idle").rowDetail(now: now), "Finished · mymac")
+        XCTAssertEqual(session("lost").rowDetail(now: now), "Stopped · mymac")
     }
 
     func testDecodesActiveAt() throws {
         let json = #"{"id":"s1","agent":"fake","dir":"/x/y","status":"idle","active_at":"2026-12-12T11:00:00Z"}"#
         let s = try JSONDecoder().decode(AgentSession.self, from: Data(json.utf8))
-        XCTAssertEqual(s.sheetDetail(now: now), "Stopped 1 hr ago · y")
+        XCTAssertEqual(s.rowDetail(now: now), "Finished 1 hr ago · y")
     }
 
     func testResolvedTasksGoToResolved() {

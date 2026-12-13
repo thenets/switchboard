@@ -150,11 +150,11 @@ final class MachinesTests: XCTestCase {
         XCTAssertEqual(s.place, "api")
         s.machine = "lab"
         XCTAssertEqual(s.place, "lab · api")
-        XCTAssertEqual(s.sheetDetail(now: now), "Working · lab · api")
+        XCTAssertEqual(s.rowDetail(now: now), "Working · lab · api")
         s.stale = true
         s.last_heard = ISO8601DateFormatter().string(from: now.addingTimeInterval(-240))
         XCTAssertTrue(s.isStale)
-        XCTAssertEqual(s.sheetDetail(now: now), "lab: connection lost · last heard 4 min ago · api")
+        XCTAssertEqual(s.rowDetail(now: now), "lab: connection lost · last heard 4 min ago · api")
         var ended = AgentSession(id: "s1", name: nil, agent: "opencode", dir: "/home/dev/api", status: "exited", prompt: nil, prompt_text: nil)
         ended.machine = "lab"; ended.stale = true
         XCTAssertFalse(ended.isStale, "an ended session isn't stale")

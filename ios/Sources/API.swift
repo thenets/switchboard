@@ -16,6 +16,11 @@ struct AgentSession: Decodable, Identifiable, Hashable, Sendable {
     var channel: String? = nil
     /// The server is still starting it: no terminal yet.
     var launching: Bool? = nil
+    /// The main session asked to start it and Luiz hasn't answered: no
+    /// terminal yet (its prompt is "start"). `started_by`: who asked
+    /// ("main", or "channel" for a channel's dispatcher).
+    var pending_start: Bool? = nil
+    var started_by: String? = nil
 
     /// A short human name a cheap model wrote from its work (the server
     /// refreshes it as the work moves on).
@@ -59,26 +64,6 @@ struct AgentSession: Decodable, Identifiable, Hashable, Sendable {
     }
     var isStale: Bool { stale == true && isLive }
     var isLive: Bool { status != "exited" && status != "lost" }
-
-    /// The Sessions sheet's line under the title, as the recording has it:
-    /// "Needs input · folder", "Working · folder", "Stopped 12 min ago · folder".
-    func sheetDetail(now: Date = Date()) -> String {
-        if isStale, let machine {
-            let heard = ServerTime.parse(last_heard).map { " · last heard \(Ago.text($0, now: now))" } ?? ""
-            return "\(machine): connection lost\(heard) · \(folder)"
-        }
-        switch status {
-        case "waiting":
-            return "Needs input · \(place)"
-        case "idle", "done", "exited", "lost":
-            if let at = ServerTime.parse(active_at) {
-                return "Stopped \(Ago.text(at, now: now)) · \(place)"
-            }
-            return "\(isLive ? "Idle" : "Stopped") · \(place)"
-        default:
-            return "Working · \(place)"
-        }
-    }
 }
 
 /// "just now", "12 min ago", "4 hr ago", "2 days ago", "3 wk ago".
