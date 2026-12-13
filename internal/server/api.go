@@ -890,6 +890,14 @@ func (s *Server) serveEvents(w http.ResponseWriter, r *http.Request) {
 			fmt.Fprint(w, ": gap\n\n")
 			fl.Flush()
 		}
+		// A seq ahead of this server's (a client that remembers another
+		// server, or state restored from an older backup) would mute every
+		// live event up to it: say so, and go on from now (TN-472).
+		if cur := s.currentSeq(); last > cur {
+			last = cur
+			fmt.Fprint(w, ": reset\n\n")
+			fl.Flush()
+		}
 	}
 	for {
 		select {

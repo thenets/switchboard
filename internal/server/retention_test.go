@@ -676,3 +676,42 @@ func snapshotDir(t *testing.T, dir string) string {
 	})
 	return b.String()
 }
+
+// ?after= ahead of the server's own seq (a client that remembers another
+// server, or a state restored from an older backup) must not mute the live
+// events below it: the stream says "reset" and goes on from now (TN-472).
+func TestEventsAfterAheadOfTheServerStillGoesLive(t *testing.T) {
+	s := newTestServer(t, t.TempDir(), newFakeHost())
+	s.mu.Lock()
+	s.emit(Event{Type: "test"})
+	ahead := s.reg.Seq + 1000
+	s.mu.Unlock()
+	srv := httptest.NewServer(s.Handler())
+	defer srv.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	req, _ := http.NewRequestWithContext(ctx, "GET", srv.URL+"/events?after="+strconv.FormatInt(ahead, 10), nil)
+	resp, err := srv.Client().Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	sc := bufio.NewScanner(resp.Body)
+	var reset bool
+	for sc.Scan() {
+		line := sc.Text()
+		if line == ": reset" {
+			reset = true
+			s.mu.Lock()
+			s.emit(Event{Type: "live"})
+			s.mu.Unlock()
+		}
+		if strings.HasPrefix(line, "data: ") && strings.Contains(line, `"live"`) {
+			if !reset {
+				t.Fatal("live event before the reset")
+			}
+			return
+		}
+	}
+	t.Fatalf("no reset or no live event: %v", sc.Err())
+}
