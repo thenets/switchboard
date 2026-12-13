@@ -155,6 +155,9 @@ type Task struct {
 	// Details: what the main session put on the screen with its spoken
 	// reply (logs, lists, diffs), never read aloud.
 	Details string `json:"details,omitempty"`
+	// Spoken: the reply as read aloud, when it differs from Reply (the
+	// written form the screen shows).
+	Spoken string `json:"spoken,omitempty"`
 	// Final is a structured session's exact last answer for the task (its
 	// turn's last assistant text), whatever was spoken.
 	Final string `json:"final,omitempty"`

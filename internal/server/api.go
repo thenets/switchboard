@@ -559,7 +559,10 @@ func (s *Server) Handler() http.Handler {
 	handle("POST /speak", speak, func(w http.ResponseWriter, r *http.Request) {
 		var in struct {
 			Session, Text, Details string
-			Later                  bool
+			// Spoken: the reply as read aloud, when it differs from
+			// Text, the written form the screen shows (TN-492).
+			Spoken string
+			Later  bool
 		}
 		if !decode(w, r, &in) {
 			return
@@ -568,7 +571,7 @@ func (s *Server) Handler() http.Handler {
 			fail(w, http.StatusForbidden, errors.New("forbidden: an agent may only speak for its own session"))
 			return
 		}
-		task, err := s.SpeakWith(in.Session, in.Text, in.Details, in.Later)
+		task, err := s.SpeakReply(in.Session, Reply{Text: in.Text, Spoken: in.Spoken, Details: in.Details, Later: in.Later})
 		reply(w, map[string]string{"task": task}, err)
 	})
 	handle("GET /events", read, s.serveEvents)

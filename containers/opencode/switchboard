@@ -2,14 +2,47 @@
 # switchboard, as seen from inside an agent container. Only `speak` exists:
 # it appends the reply to /switchboard/outbox.jsonl (a per-session folder
 # the server watches). The container has no route to the server itself.
+#
+#   switchboard speak "<reply as shown>" [--spoken "<the same, as said aloud>"]
+#
+# The text is what Luiz's screen shows (26dce8a, sb/vita); --spoken, when
+# given, is what is read aloud instead (TN-492).
 set -eu
+usage='usage: switchboard speak "<reply as shown>" [--spoken "<the same, as said aloud>"]'
 if [ "${1:-}" != "speak" ]; then
-  echo "usage: switchboard speak \"short spoken reply\"" >&2
+  echo "$usage" >&2
   exit 2
 fi
 shift
-text="$*"
-[ -n "$text" ] || { echo "switchboard speak: empty reply" >&2; exit 2; }
-# JSON-escape with python (in the image) so quotes and newlines survive.
-python3 -c 'import json,sys,time; print(json.dumps({"text": sys.argv[1], "time": time.time()}))' "$text" >> /switchboard/outbox.jsonl
-echo "said."
+# Parse and JSON-escape with python (in the image) so quotes and newlines
+# survive.
+exec python3 - "${SWITCHBOARD_OUTBOX:-/switchboard/outbox.jsonl}" "$usage" "$@" <<'PY'
+import json, sys, time
+box, usage, args = sys.argv[1], sys.argv[2], sys.argv[3:]
+words, spoken, i = [], "", 0
+while i < len(args):
+    a = args[i]
+    if a == "--":
+        words += args[i + 1:]
+        break
+    if a == "--spoken":
+        if i + 1 >= len(args):
+            sys.exit(usage)
+        spoken = args[i + 1]
+        i += 2
+        continue
+    if a.startswith("--spoken="):
+        spoken = a[len("--spoken="):]
+    else:
+        words.append(a)
+    i += 1
+text = " ".join(words).strip()
+if not text:
+    sys.exit("switchboard speak: empty reply\n" + usage)
+msg = {"text": text, "time": time.time()}
+if spoken.strip():
+    msg["spoken"] = spoken.strip()
+with open(box, "a") as f:
+    f.write(json.dumps(msg) + "\n")
+print("said.")
+PY

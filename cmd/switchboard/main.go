@@ -3,7 +3,7 @@
 //	switchboard serve                 run the server
 //	switchboard start claude --dir .  start an agent session
 //	switchboard send <session> "..." send a message and wait for the reply
-//	switchboard speak "..."           (run by the agent) reply to Luiz
+//	switchboard speak "..." [--spoken "..."] (run by the agent) reply to Luiz
 //
 // Run `switchboard help` for everything.
 package main
@@ -966,16 +966,52 @@ func cmdEvents(args []string) error {
 	return api().Events(ctx, session, func(b []byte) { fmt.Println(string(b)) })
 }
 
-func cmdSpeak(args []string) error {
-	text := strings.TrimSpace(strings.Join(args, " "))
+const speakUsage = `usage: switchboard speak "<reply as shown>" [--spoken "<the same, as said aloud>"]`
+
+// speakArgs splits `speak`'s arguments into the reply as shown (written:
+// 26dce8a, sb/vita) and, with --spoken, as read aloud (TN-492). After
+// "--" everything is text.
+func speakArgs(args []string) (text, spoken string, err error) {
+	var words []string
+	for i := 0; i < len(args); i++ {
+		a := args[i]
+		switch {
+		case a == "--":
+			words = append(words, args[i+1:]...)
+			i = len(args)
+		case a == "--spoken":
+			if i+1 >= len(args) {
+				return "", "", errors.New(speakUsage)
+			}
+			spoken = args[i+1]
+			i++
+		case strings.HasPrefix(a, "--spoken="):
+			spoken = strings.TrimPrefix(a, "--spoken=")
+		default:
+			words = append(words, a)
+		}
+	}
+	text = strings.TrimSpace(strings.Join(words, " "))
 	if text == "" {
-		return errors.New(`usage: switchboard speak "short spoken reply"`)
+		return "", "", errors.New(speakUsage)
+	}
+	return text, strings.TrimSpace(spoken), nil
+}
+
+func cmdSpeak(args []string) error {
+	text, spoken, err := speakArgs(args)
+	if err != nil {
+		return err
 	}
 	session := os.Getenv("SWITCHBOARD_SESSION")
 	if session == "" {
 		return errors.New("SWITCHBOARD_SESSION is not set: speak only works inside a switchboard session")
 	}
-	if err := api().Do("POST", "/speak", map[string]string{"session": session, "text": text}, nil); err != nil {
+	in := map[string]string{"session": session, "text": text}
+	if spoken != "" {
+		in["spoken"] = spoken
+	}
+	if err := api().Do("POST", "/speak", in, nil); err != nil {
 		return err
 	}
 	fmt.Println("said.")

@@ -168,7 +168,7 @@ func (s *Server) MachineRecords(machine, terminal string, recs []node.Record) ui
 			}
 		case node.KindSpeak:
 			if sess.live() {
-				s.speakLocked(sess, r.Text, "")
+				s.speakLocked(sess, Reply{Text: r.Text})
 			}
 		case node.KindExit:
 			sess.NodeDone = true

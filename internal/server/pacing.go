@@ -634,21 +634,30 @@ func (s *Server) jobSpokeLocked(mainID string, running *Task) {
 	}
 }
 
-// laterLocked: the main session ended its turn on the running task with
-// wait_for_result (the outbox's "later"): nothing is said now, the task
-// closes with a note, and the job stays open until the result is spoken.
-// A task nobody acknowledged gets the note said instead, as before.
+// laterLine is said for wait_for_result on a turn nobody acknowledged:
+// Luiz hears something, but never the note.
+const laterLine = "I'll tell you when it's done."
+
+// laterLocked: the main session called wait_for_result (the outbox's
+// "later"). Its note is a note to itself (TN-492): it is never said and
+// never becomes a reply, only a voice.later status for the log.
+//
+//   - On a turn Luiz's acknowledgment opened, nothing is said now: the task
+//     closes with the note, and the job stays open until the result is
+//     spoken.
+//   - On a turn nobody acknowledged, he hears laterLine, so he isn't left
+//     in silence.
+//   - With no task of his running (a [switchboard event] turn, or a second
+//     wait_for_result after the first closed the turn), nothing at all.
 func (s *Server) laterLocked(sess *Session, note string) {
 	t := s.runningTaskLocked(sess.ID)
-	j := (*voiceJob)(nil)
-	if t != nil {
-		j = s.jobOfLocked(t.ID)
+	if t == nil {
+		s.emit(Event{Type: "voice.later", Session: sess.ID, Text: note})
+		return
 	}
+	j := s.jobOfLocked(t.ID)
 	if j == nil {
-		if note == "" {
-			note = "I'll tell you when it's done."
-		}
-		s.speakLocked(sess, note, "")
+		s.speakLocked(sess, Reply{Text: laterLine})
 		return
 	}
 	j.Later = true

@@ -605,19 +605,6 @@ func TestWaitForResultAndDetails(t *testing.T) {
 	}
 }
 
-// wait_for_result on a turn nobody acknowledged says its note, as before.
-func TestWaitForResultWithoutAck(t *testing.T) {
-	s, h, m, _ := pacedMain(t, &fakeLines{ack: []string{"NONE"}})
-	s.SendConversation(m.ID, "build it")
-	s.WaitVoice()
-	h.set(m.Terminal, "> ")
-	s.Tick()
-	s.SpeakWith(m.ID, "I've asked vita to build it.", "", true)
-	if sp, ok := lastOf(t, s, "speak"); !ok || sp.Text != "I've asked vita to build it." {
-		t.Fatalf("speak: %+v", sp)
-	}
-}
-
 // Pacing off: no acknowledgment, no status answer.
 func TestPacingSetting(t *testing.T) {
 	s, _, m, _ := pacedMain(t, &fakeLines{ack: []string{"Sure, on it."}})

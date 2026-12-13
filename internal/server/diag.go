@@ -65,11 +65,14 @@ func (s *Server) isMainLocked(id string) bool {
 }
 
 // diagEventLocked logs the events the voice path turns on: every spoken
-// reply and voice.end, and the main session's tasks and status. s.mu held.
+// reply, wait_for_result's note, voice.end, and the main session's tasks and status. s.mu held.
 func (s *Server) diagEventLocked(e Event) {
 	switch {
 	case e.Type == "speak":
 		s.dlog("srv.speak", diag.With(map[string]any{"session": e.Session, "task": e.Task}, "text", e.Text))
+	case e.Type == "voice.later":
+		// wait_for_result's note: a status, never said (TN-492).
+		s.dlog("srv.voice.later", diag.With(map[string]any{"session": e.Session, "task": e.Task}, "note", e.Text))
 	case e.Type == "voice.end":
 		s.dlog("srv.voice.end", map[string]any{"session": e.Session, "task": e.Task, "status": e.Status})
 	case strings.HasPrefix(e.Type, "task.") || e.Type == "session.status":

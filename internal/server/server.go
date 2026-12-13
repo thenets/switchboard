@@ -37,8 +37,9 @@ import (
 func StandingInstruction(exe string) string {
 	return `[voice] You are being driven by voice through Switchboard. Messages marked [voice] come from Luiz, who is listening, not reading.
 When you finish handling each [voice] message, reply by running this shell command once, as your last step:
-  ` + exe + ` speak "<one or two short spoken sentences>"
-Say only what a listener needs: the outcome, or the one question you need answered. Keep code, tables, paths and long output on screen, never in the spoken line.
+  ` + exe + ` speak "<one or two short sentences>" [--spoken "<the same, as said aloud>"]
+Say only what a listener needs: the outcome, or the one question you need answered. Keep code, tables and long output on screen, never in the reply.
+The quoted text is shown on his screen: write commits, branches, paths and names as they are written (26dce8a, sb/vita, src/app.ts), never spelled out. If it has any of those, add --spoken with the same sentences as they should be read aloud ("two six d c e eight a", "sb slash vita"); otherwise leave --spoken out.
 A line [as heard: ...] under a message is the raw speech-to-text before automatic correction: go by the corrected message, and check the raw line only if something seems off.`
 }
 
@@ -835,31 +836,51 @@ func (s *Server) Speak(sessionID, text string) (string, error) {
 	return s.SpeakWith(sessionID, text, "", false)
 }
 
-// SpeakWith is Speak with details (shown on the screen under the reply,
-// never read aloud) or, with later, the main session's wait_for_result:
-// nothing is said now, the result follows (pacing.go, laterLocked).
-func (s *Server) SpeakWith(sessionID, text, details string, later bool) (string, error) {
+// Reply is what an agent says: Text as the screen shows it (written:
+// 26dce8a, sb/vita), Spoken as it is read aloud when that differs, and
+// Details for the screen only. Later is the main session's wait_for_result.
+type Reply struct {
+	Text, Spoken, Details string
+	Later                 bool
+}
+
+// SpeakReply is the agent's reply in full.
+func (s *Server) SpeakReply(sessionID string, r Reply) (string, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	sess, err := s.findLocked(sessionID)
 	if err != nil {
 		return "", err
 	}
-	if later {
+	if r.Later {
 		t := s.runningTaskLocked(sess.ID)
-		s.laterLocked(sess, strings.TrimSpace(text))
+		s.laterLocked(sess, strings.TrimSpace(r.Text))
 		s.saveLocked()
 		if t == nil {
 			return "", nil
 		}
 		return t.ID, nil
 	}
-	taskID := s.speakLocked(sess, text, details)
+	taskID := s.speakLocked(sess, r)
 	s.saveLocked()
 	return taskID, nil
 }
 
-func (s *Server) speakLocked(sess *Session, text, details string) string {
+// SpeakWith is Speak with details (shown on the screen under the reply,
+// never read aloud) or, with later, the main session's wait_for_result:
+// nothing is said now, the result follows (pacing.go, laterLocked).
+func (s *Server) SpeakWith(sessionID, text, details string, later bool) (string, error) {
+	return s.SpeakReply(sessionID, Reply{Text: text, Details: details, Later: later})
+}
+
+// speakLocked: r.Text is the reply as shown (the task's Reply), r.Spoken
+// as read aloud (the speak event's text) when it differs.
+func (s *Server) speakLocked(sess *Session, r Reply) string {
+	text := strings.TrimSpace(r.Text)
+	spoken := strings.TrimSpace(r.Spoken)
+	if spoken == text {
+		spoken = ""
+	}
 	t := s.runningTaskLocked(sess.ID)
 	taskID := ""
 	if t != nil {
@@ -877,8 +898,9 @@ func (s *Server) speakLocked(sess *Session, text, details string) string {
 		running = nil
 	}
 	taskID = t.ID
-	t.Details = strings.TrimSpace(details)
-	s.emit(Event{Type: "speak", Session: sess.ID, Task: taskID, Text: text})
+	t.Details = strings.TrimSpace(r.Details)
+	t.Spoken = spoken
+	s.emit(Event{Type: "speak", Session: sess.ID, Task: taskID, Text: firstNonEmpty(spoken, text)})
 	s.jobSpokeLocked(sess.ID, running) // a voice job's result (pacing.go)
 	s.finishLocked(t, TaskDone, text, "")
 	return taskID
@@ -904,11 +926,13 @@ func (s *Server) readOutboxLocked(sess *Session) {
 		return // no complete line yet
 	}
 	for _, line := range strings.Split(string(data[:end]), "\n") {
-		// {"text"} is a spoken reply, with optional "details" for the
-		// screen; {"later": true, "text": note} is wait_for_result;
+		// {"text"} is a reply as shown, with optional "spoken" (as read
+		// aloud, when it differs) and "details" (the screen only);
+		// {"later": true, "text": note} is wait_for_result;
 		// {"heard_as": {"heard", "meant"}} is a mishearing it understood.
 		var msg struct {
 			Text    string
+			Spoken  string
 			Details string
 			Later   bool
 			// HeardAs: the main session's heard_as (vocab.go).
@@ -923,7 +947,7 @@ func (s *Server) readOutboxLocked(sess *Session) {
 		case msg.Later:
 			s.laterLocked(sess, strings.TrimSpace(msg.Text))
 		case strings.TrimSpace(msg.Text) != "":
-			s.speakLocked(sess, strings.TrimSpace(msg.Text), msg.Details)
+			s.speakLocked(sess, Reply{Text: msg.Text, Spoken: msg.Spoken, Details: msg.Details})
 		}
 	}
 	sess.OutboxRead += int64(end + 1)
