@@ -1,7 +1,7 @@
 #!/bin/sh
 # Switchboard server installer (docs/install.md).
 #
-#   curl -fsSL https://github.com/CHANGEME/switchboard/releases/latest/download/install.sh | sh
+#   curl -fsSL https://github.com/thenets/switchboard/releases/latest/download/install.sh | sh
 #
 # It detects the system and CPU, downloads that release's tarball from
 # GitHub Releases, checks it against SHA256SUMS (and SHA256SUMS' ed25519
@@ -26,7 +26,7 @@
 # Uninstall: switchboard uninstall (the state stays; --purge deletes it).
 set -eu
 
-REPO=CHANGEME/switchboard
+REPO=thenets/switchboard
 PUBKEY=${SWITCHBOARD_PUBKEY:-FG5kMIDC+tiXCxkFTXstDAQJ3dPLgtPej5C5drvM7z8=}
 DOCS="https://github.com/$REPO/blob/main/docs/install.md"
 
@@ -161,7 +161,8 @@ TMP=$(mktemp -d "${TMPDIR:-/tmp}/switchboard-install.XXXXXX")
 trap 'rm -rf "$TMP"' EXIT INT TERM
 
 fetch() { # fetch NAME
-	curl -fsSL --retry 3 -o "$TMP/$1" "$BASE/$1" || die "could not download $BASE/$1"
+	curl -fsSL --retry 3 -o "$TMP/$1" "$BASE/$1" ||
+		die "could not download $BASE/$1: no release yet, or $REPO's releases are not public (installs download without a token; docs/install.md, \"Private repository\")"
 }
 
 step "Downloading from $BASE"

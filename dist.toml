@@ -8,7 +8,7 @@
 id = "switchboard"
 name = "Switchboard"
 description = "The Switchboard server: runs coding agents in sessions and serves the iPhone app."
-repository = "https://github.com/CHANGEME/switchboard"
+repository = "https://github.com/thenets/switchboard"
 about = "docs/dist-about.md"
 unlisted = true
 appcast = false     # the macOS tarballs are a server, not a Sparkle app

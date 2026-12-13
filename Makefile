@@ -13,14 +13,15 @@ GIT_TAG      := $(shell git describe --tags --exact-match --match 'v[0-9]*' 2>/d
 VERSION ?= $(if $(and $(GIT_TAG),$(if $(findstring -dirty,$(GIT_DESCRIBE)),,clean)),$(patsubst v%,%,$(GIT_TAG)),dev-$(or $(GIT_DESCRIBE),unknown))
 BUILD   ?= $(shell git rev-list --count HEAD 2>/dev/null || echo 0)
 COMMIT  ?= $(shell git rev-parse HEAD 2>/dev/null)
-# RELEASE_REPO: the GitHub repository ("owner/name") releases are published
-# to and installed and updated from (docs/install.md, "For the
-# maintainer"). It is stamped into every build (internal/version.ReleaseRepo);
-# the release workflow uses the repository it runs in and refuses to run
-# while this differs. Until it is set, builds have no release feed. Set it
-# everywhere at once with: make set-release-repo REPO=owner/name
-RELEASE_REPO_PLACEHOLDER = CHANGEME/switchboard
-RELEASE_REPO ?= CHANGEME/switchboard
+# RELEASE_REPO: the GitHub repository ("owner/name") whose releases are
+# installed and updated from, and whose owner's ghcr.io holds the agent
+# images (docs/install.md, "For the maintainer"). Its releases must be
+# public: installs and updates download them without a token. It is
+# stamped into every build (internal/version.ReleaseRepo). The release
+# workflow publishes there: the repository it runs in, or another one (a
+# public releases-only repository) with the RELEASE_REPO_TOKEN secret.
+# Change it everywhere at once with: make set-release-repo REPO=owner/name
+RELEASE_REPO ?= thenets/switchboard
 LDFLAGS = -X switchboard/internal/version.Version=$(VERSION) \
 	-X switchboard/internal/version.build=$(BUILD) \
 	-X switchboard/internal/version.Commit=$(COMMIT) \
@@ -98,15 +99,16 @@ release-sign:
 		-commit "$$(sed -n 's/.*"commit": "\([0-9a-f]*\)".*/\1/p' '$(RELEASE_DIR)/compat.json')" \
 		-url-base 'https://github.com/$(RELEASE_REPO)/releases/download/v$(VERSION)'
 
-# set-release-repo: name the GitHub repository in every file that carries
-# it (this Makefile, install.sh, the dist page, the docs). Once.
-RELEASE_REPO_FILES = Makefile tools/install.sh dist.toml docs/dist-about.md docs/install.md README.md
+# set-release-repo: change the GitHub repository in every file that names
+# it (this Makefile's RELEASE_REPO, install.sh, the dist page, the docs):
+#   make set-release-repo REPO=owner/name
+RELEASE_REPO_FILES = tools/install.sh dist.toml docs/dist-about.md docs/install.md README.md
 .PHONY: set-release-repo
 set-release-repo:
 	@case '$(REPO)' in */*) ;; *) echo "usage: make set-release-repo REPO=owner/name"; exit 1 ;; esac
-	@grep -l '$(RELEASE_REPO_PLACEHOLDER)' $(RELEASE_REPO_FILES) | while read -r f; do \
-		sed 's#$(RELEASE_REPO_PLACEHOLDER)#$(REPO)#g' "$$f" > "$$f.tmp" && mv "$$f.tmp" "$$f" && echo "$$f"; done
-	@sed 's#^RELEASE_REPO_PLACEHOLDER = .*#RELEASE_REPO_PLACEHOLDER = CHANGEME/switchboard#' Makefile > Makefile.tmp && mv Makefile.tmp Makefile
+	@grep -l '$(RELEASE_REPO)' $(RELEASE_REPO_FILES) | while read -r f; do \
+		sed 's#$(RELEASE_REPO)#$(REPO)#g' "$$f" > "$$f.tmp" && mv "$$f.tmp" "$$f" && echo "$$f"; done
+	@sed 's#^RELEASE_REPO ?= .*#RELEASE_REPO ?= $(REPO)#' Makefile > Makefile.tmp && mv Makefile.tmp Makefile && echo Makefile
 
 release-publish:
 	@[ -f '$(RELEASE_DIR)/compat.json' ] || { echo "no $(RELEASE_DIR): make release VERSION=$(VERSION) first"; exit 1; }

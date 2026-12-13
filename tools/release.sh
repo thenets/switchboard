@@ -84,7 +84,7 @@ for t in darwin-arm64 darwin-amd64 linux-amd64 linux-arm64; do
 done
 (cd "$OUT" && shasum -a 256 switchboard-*.tar.gz > SHA256SUMS)
 # The install script, naming this release's repository.
-sed "s#CHANGEME/switchboard#$REPO#g" tools/install.sh > "$OUT/install.sh"
+sed "s#^REPO=.*#REPO=$REPO#" tools/install.sh > "$OUT/install.sh"
 chmod 0755 "$OUT/install.sh"
 rm -rf "$STAGE"
 echo "release $VERSION (build $BUILD, $COMMIT) in $OUT:"

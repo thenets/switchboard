@@ -191,7 +191,11 @@ func printUpdate(st update.Status) {
 		fmt.Println("last check failed:", st.LastError)
 	}
 	if st.NoRelease {
-		fmt.Println("no release on this channel yet")
+		if st.Source == update.SourceGitHub {
+			fmt.Println("no release yet (GitHub answers the same for a repository whose releases are not public)")
+		} else {
+			fmt.Println("no release on this channel yet")
+		}
 	}
 	if a := st.Available; a != nil {
 		fmt.Printf("update available: %s (build %d)\n", a.Version, a.Build)

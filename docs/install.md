@@ -34,7 +34,7 @@ and so can agents on remote machines. The server says so at start
 On the machine that will run the server:
 
 ```sh
-curl -fsSL https://github.com/CHANGEME/switchboard/releases/latest/download/install.sh | sh
+curl -fsSL https://github.com/thenets/switchboard/releases/latest/download/install.sh | sh
 ```
 
 What it does, in order:
@@ -183,6 +183,7 @@ switchboard logs -f     # the server log
 | Agents won't start on Linux | | expected for now: the sandbox is macOS-only (§1) |
 | The phone can't connect | `switchboard health` (listeners) | same network or tailnet; installed with `--lan`; pair again with `switchboard pair` |
 | "no release feed" in `switchboard update` | | a build from source names no release repository: install from a release, or set `"repo"` in update.json |
+| "no release yet" for good, or install.sh "releases are not public" | | the release repository is private: GitHub answers 404 without a token (§8, "Private repository") |
 | An update rolled back | `~/.local/state/switchboard/update/guard.log`, the card's reason | report it with the log; the old version keeps running |
 | Main session says the API key is missing | `ls -l ~/.config/switchboard/anthropic-api-key` | write it: `(umask 077; cat > ~/.config/switchboard/anthropic-api-key)`, paste, Ctrl-D |
 
@@ -214,17 +215,36 @@ every server reads, `install.sh`) and its ghcr.io packages (the agent
 images). Nothing needs the VPN. The GitHub repository is named in one
 place, `RELEASE_REPO` in the Makefile, and stamped into every build.
 
-Once, when the repository exists:
+`RELEASE_REPO` is `thenets/switchboard` (private, for now). To move it:
+`make set-release-repo REPO=<owner>/<name>` rewrites the Makefile,
+`tools/install.sh`, `dist.toml`, `docs/dist-about.md`, this file and the
+README; commit.
 
-1. `make set-release-repo REPO=<owner>/<name>`: writes it into the
-   Makefile, `tools/install.sh`, `dist.toml`, `docs/dist-about.md`, this
-   file and the README. Commit.
-2. On GitHub, the repository's secret `SWITCHBOARD_SIGNING_KEY`: the one
-   line in `~/.config/dist/signing.key` (the site key every server
-   trusts; never a new one). For example `gh secret set
-   SWITCHBOARD_SIGNING_KEY < ~/.config/dist/signing.key`.
-3. Settings > Actions > General > Workflow permissions: read and write
+Once:
+
+1. The repository's secret `SWITCHBOARD_SIGNING_KEY`: the one line in
+   `~/.config/dist/signing.key` (the site key every server trusts; never a
+   new one): `gh secret set SWITCHBOARD_SIGNING_KEY -R <the source repository>
+   < ~/.config/dist/signing.key`.
+2. Settings > Actions > General > Workflow permissions: read and write
    (the workflow asks for `contents: write` and `packages: write`).
+3. Make the releases downloadable without a token (next section).
+
+### Private repository
+
+Installs (`install.sh`, `releases/latest/download/…`), the servers'
+update checks and the image pulls all download **without a token**. While
+`thenets/switchboard` is private, GitHub answers them 404: the install
+script stops ("…releases are not public"), a server says "no release yet",
+and images don't pull. Everything else (the workflow, the signing, the
+tests) works. The ways out, each keeping `RELEASE_REPO` the one value:
+
+| Option | What to do | Trade-off |
+|---|---|---|
+| **A public releases-only repository** (recommended while the source stays private) | Create a public repository `switchboard-releases` under thenets, with one commit (a README). `make set-release-repo REPO=<owner>/switchboard-releases`, commit. Add the secret `RELEASE_REPO_TOKEN` (fine-grained, Contents: read and write on that repository only). Make the ghcr.io packages `switchboard-main`, `-claude` and `-opencode` of thenets public after the first release. | The source stays private; the binaries and images are public (anyone can download them: a licence for the binaries is worth deciding). One more repository and one token to rotate. The workflow already supports it. |
+| **Make thenets/switchboard public** | Change its visibility; make the ghcr.io packages public. | Simplest, no token; the source is public, so it needs the licence decision (and the make-repo-public audit: history, secrets, personal data). |
+| A mirror on dist.thenets.org | `make release-publish` to dist after each GitHub release; servers set `{"source": "dist"}`; installs set `SWITCHBOARD_RELEASE_URL`. | Publishing to dist needs the VPN again (what GitHub Releases removed); two places to keep in step; not the one-value design. |
+| A read token on every machine | Not built: the updater and install.sh would use GitHub's API with a token. | Every installed server holds a token to the private repository: whoever installs gets read access to the source; tokens expire and must be rotated on every machine. Not recommended. |
 
 Each release:
 
@@ -232,7 +252,8 @@ Each release:
 git tag v0.1.0 && git push <the GitHub remote> v0.1.0
 ```
 
-The workflow checks the tag and that the Makefile names this repository,
+The workflow checks the tag and where `RELEASE_REPO` points (this
+repository, or another with `RELEASE_REPO_TOKEN`),
 runs `make ci`, pushes the agent images for amd64 and arm64 (a tag already
 in the registry is skipped: change an image by bumping its tag), builds
 the four tarballs (`make release`), signs them (`tools/release-manifest`,

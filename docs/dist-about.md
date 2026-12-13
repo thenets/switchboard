@@ -11,7 +11,7 @@ network only, with an encrypted connection and per-device pairing.
 On the Mac or Linux machine that will run the server, in a terminal:
 
 ```sh
-curl -fsSL https://github.com/CHANGEME/switchboard/releases/latest/download/install.sh | sh
+curl -fsSL https://github.com/thenets/switchboard/releases/latest/download/install.sh | sh
 ```
 
 The script picks the build for your system and CPU from the latest
@@ -84,7 +84,7 @@ Linux worker machines work today; Windows worker machines are designed
 
 ## Documentation
 
-- [Install, update, uninstall and troubleshooting](https://github.com/CHANGEME/switchboard/blob/main/docs/install.md)
-- [Remote machines, Windows included](https://github.com/CHANGEME/switchboard/blob/main/docs/machines.md)
-- [Security](https://github.com/CHANGEME/switchboard/blob/main/docs/security.md)
-- [Release notes](https://github.com/CHANGEME/switchboard/releases)
+- [Install, update, uninstall and troubleshooting](https://github.com/thenets/switchboard/blob/main/docs/install.md)
+- [Remote machines, Windows included](https://github.com/thenets/switchboard/blob/main/docs/machines.md)
+- [Security](https://github.com/thenets/switchboard/blob/main/docs/security.md)
+- [Release notes](https://github.com/thenets/switchboard/releases)

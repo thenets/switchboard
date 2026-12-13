@@ -13,6 +13,17 @@
 # check its signature with the key compiled into them (update.SiteKey), so
 # the signing key must be dist's site key (~/.config/dist/signing.key).
 #
+# Where it publishes: RELEASE_REPO in the Makefile (the one value; it is
+# also stamped into the binaries, install.sh and the docs). Installs and
+# updates download without a token, so that repository's releases and the
+# ghcr.io/<its owner> packages must be public. Two ways:
+#   - RELEASE_REPO is this repository, and this repository is public;
+#   - RELEASE_REPO is another, public, releases-only repository (e.g.
+#     thenets/switchboard-releases, one commit with a README): the source
+#     stays private here, and the secret RELEASE_REPO_TOKEN (a fine-grained
+#     token with Contents: read and write on that repository) lets this
+#     workflow create its releases.
+#
 # Repository settings this needs (none is in this repository):
 #   - secret SWITCHBOARD_SIGNING_KEY: the contents of
 #     ~/.config/dist/signing.key (one line, base64 of the ed25519 seed).
@@ -50,6 +61,8 @@ jobs:
     runs-on: ubuntu-24.04
     outputs:
       version: ${{ steps.tag.outputs.version }}
+      repo: ${{ steps.repo.outputs.repo }}
+      registry: ${{ steps.repo.outputs.registry }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -69,15 +82,25 @@ jobs:
             exit 1
           fi
           echo "version=$version" >> "$GITHUB_OUTPUT"
-      - name: The Makefile names this repository
+      - name: Where to publish (RELEASE_REPO)
+        id: repo
         shell: bash
+        env:
+          HAS_TOKEN: ${{ secrets.RELEASE_REPO_TOKEN != '' }}
         run: |
           set -euo pipefail
           named="$(make -s print-release-repo)"
-          if [ "$named" != "$GITHUB_REPOSITORY" ]; then
-            echo "::error::RELEASE_REPO in the Makefile is '$named', this repository is '$GITHUB_REPOSITORY': run make set-release-repo REPO=$GITHUB_REPOSITORY, commit, and tag again"
+          case "$named" in
+            */*) ;;
+            *) echo "::error::RELEASE_REPO in the Makefile is '$named': want owner/name (make set-release-repo REPO=owner/name)"; exit 1 ;;
+          esac
+          if [ "$named" != "$GITHUB_REPOSITORY" ] && [ "$HAS_TOKEN" != true ]; then
+            echo "::error::RELEASE_REPO is '$named', not this repository: publishing there needs the RELEASE_REPO_TOKEN secret"
             exit 1
           fi
+          echo "repo=$named" >> "$GITHUB_OUTPUT"
+          owner="${named%%/*}"
+          echo "registry=ghcr.io/${owner,,}" >> "$GITHUB_OUTPUT"
       # tmux and docker are absent: the tests that need them skip, as on
       # the Forgejo runner.
       - run: make ci
@@ -100,12 +123,14 @@ jobs:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
+      # ghcr.io/<RELEASE_REPO's owner>: this workflow's token can push
+      # there when it is this repository's owner too (thenets).
       - name: Build and push
-        shell: bash
-        run: |
-          set -euo pipefail
-          owner="${GITHUB_REPOSITORY_OWNER,,}"
-          make agent-images-push REGISTRY="ghcr.io/$owner" VERSION="${{ needs.check.outputs.version }}" RELEASE_REPO="$GITHUB_REPOSITORY"
+        env:
+          REGISTRY: ${{ needs.check.outputs.registry }}
+          REPO: ${{ needs.check.outputs.repo }}
+          VERSION: ${{ needs.check.outputs.version }}
+        run: make agent-images-push REGISTRY="$REGISTRY" VERSION="$VERSION" RELEASE_REPO="$REPO"
 
   release:
     name: build, sign, publish
@@ -120,32 +145,40 @@ jobs:
         with:
           go-version: ${{ env.GO_VERSION }}
       - name: Build the tarballs
-        run: make release VERSION="${{ needs.check.outputs.version }}" RELEASE_REPO="$GITHUB_REPOSITORY"
+        env:
+          REPO: ${{ needs.check.outputs.repo }}
+          VERSION: ${{ needs.check.outputs.version }}
+        run: make release VERSION="$VERSION" RELEASE_REPO="$REPO"
       - name: Sign (manifest.json, SHA256SUMS)
         env:
           SWITCHBOARD_SIGNING_KEY: ${{ secrets.SWITCHBOARD_SIGNING_KEY }}
           VERSION: ${{ needs.check.outputs.version }}
+          REPO: ${{ needs.check.outputs.repo }}
         shell: bash
         run: |
           set -euo pipefail
           dir="bin/release/$VERSION"
           go run ./tools/release-manifest -dir "$dir" -version "$VERSION" \
             -build "$(git rev-list --count HEAD)" -commit "$(git rev-parse HEAD)" \
-            -url-base "https://github.com/$GITHUB_REPOSITORY/releases/download/$GITHUB_REF_NAME" \
-            -notes-url "https://github.com/$GITHUB_REPOSITORY/releases/tag/$GITHUB_REF_NAME"
+            -url-base "https://github.com/$REPO/releases/download/$GITHUB_REF_NAME" \
+            -notes-url "https://github.com/$REPO/releases/tag/$GITHUB_REF_NAME"
       - name: Publish the release
         env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          # This repository: its own token; another one: RELEASE_REPO_TOKEN.
+          GH_TOKEN: ${{ needs.check.outputs.repo == github.repository && secrets.GITHUB_TOKEN || secrets.RELEASE_REPO_TOKEN }}
           VERSION: ${{ needs.check.outputs.version }}
+          REPO: ${{ needs.check.outputs.repo }}
         shell: bash
         run: |
           set -euo pipefail
           dir="bin/release/$VERSION"
+          verify=--verify-tag
+          [ "$REPO" = "$GITHUB_REPOSITORY" ] || verify=   # the tag is made there, on its default branch
           # A draft first, every asset uploaded, then published: the
           # "latest" manifest never names a tarball that is not there yet.
-          gh release create "$GITHUB_REF_NAME" --draft --verify-tag \
+          gh release create "$GITHUB_REF_NAME" --repo "$REPO" --draft $verify \
             --title "Switchboard $VERSION" \
             --notes "Install or update: see docs/install.md. Servers already installed offer this update on their own; apply it from the app's Server card or with \`switchboard update apply\`." \
             "$dir"/switchboard-*.tar.gz "$dir/SHA256SUMS" "$dir/SHA256SUMS.sig" \
             "$dir/manifest.json" "$dir/manifest.json.sig" "$dir/install.sh" "$dir/compat.json"
-          gh release edit "$GITHUB_REF_NAME" --draft=false --latest
+          gh release edit "$GITHUB_REF_NAME" --repo "$REPO" --draft=false --latest
