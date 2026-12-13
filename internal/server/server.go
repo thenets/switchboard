@@ -1285,7 +1285,7 @@ func (s *Server) Tick() {
 	s.mu.Lock()
 	now := time.Now()
 	before := s.reg.Seq
-	s.schedulesLocked(now)
+	s.plansLocked(now)
 	launches := s.dispatchLocked(now)
 	if s.reg.Seq != before || s.dirty {
 		s.saveLocked()

@@ -610,7 +610,7 @@ func TestScheduleRunsSkipsRetriesAndPauses(t *testing.T) {
 	due := func() {
 		s.mu.Lock()
 		past := time.Now().Add(-time.Second)
-		s.reg.Schedules[0].NextRun = &past
+		s.reg.Plans[0].Trigger.NextRun = &past
 		s.mu.Unlock()
 	}
 	due()
@@ -665,7 +665,7 @@ func TestScheduleRunsSkipsRetriesAndPauses(t *testing.T) {
 	defer cancel()
 	for range 2 {
 		s.mu.Lock()
-		s.reg.Schedules[0].MaxRetries = 0
+		s.reg.Plans[0].MaxRetries = 0
 		s.mu.Unlock()
 		due()
 		tick(s)
@@ -697,7 +697,7 @@ func TestScheduleRunsSkipsRetriesAndPauses(t *testing.T) {
 func scheduleState(s *Server) Schedule {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return *s.reg.Schedules[0]
+	return s.reg.Plans[0].schedule()
 }
 
 func TestScheduleHasNoCatchUpAfterARestart(t *testing.T) {
@@ -709,7 +709,7 @@ func TestScheduleHasNoCatchUpAfterARestart(t *testing.T) {
 	s.AddSchedule(ScheduleSpec{Channel: "ops", Text: "tidy", Every: "10m"}, luiz)
 	s.mu.Lock()
 	long := time.Now().Add(-5 * time.Hour) // 30 runs missed
-	s.reg.Schedules[0].NextRun = &long
+	s.reg.Plans[0].Trigger.NextRun = &long
 	s.saveLocked()
 	s.mu.Unlock()
 
@@ -782,7 +782,7 @@ func TestScheduledRunOverItsTimeLimitIsStopped(t *testing.T) {
 	s.AddSchedule(ScheduleSpec{Channel: "ops", Text: "long job", Every: "1h", LimitMin: 5, MaxRetries: &zero}, luiz)
 	s.mu.Lock()
 	past := time.Now().Add(-time.Second)
-	s.reg.Schedules[0].NextRun = &past
+	s.reg.Plans[0].Trigger.NextRun = &past
 	s.mu.Unlock()
 	tick(s)
 	sess := channelSession(t, s, "ops")

@@ -467,9 +467,9 @@ func (s *Server) ArchiveChannel(ref string) error {
 		}
 	}
 	s.failChannelTasksLocked(ch.ID, noteArchived)
-	for _, sch := range s.reg.Schedules {
-		if sch.Channel == ch.ID && !sch.Paused {
-			sch.Paused, sch.PausedWhy = true, noteArchived
+	for _, p := range s.reg.Plans {
+		if p.Channel == ch.ID && !p.Paused {
+			p.Paused, p.PausedWhy = true, noteArchived
 		}
 	}
 	ch.Archived = true
@@ -491,9 +491,9 @@ func (s *Server) UnarchiveChannel(ref string) error {
 		return fmt.Errorf("channel %s is not archived", ch.Name)
 	}
 	ch.Archived = false
-	for _, sch := range s.reg.Schedules {
-		if sch.Channel == ch.ID && sch.Paused && sch.PausedWhy == noteArchived {
-			sch.Paused, sch.PausedWhy = false, ""
+	for _, p := range s.reg.Plans {
+		if p.Channel == ch.ID && p.Paused && p.PausedWhy == noteArchived {
+			p.Paused, p.PausedWhy = false, ""
 		}
 	}
 	s.emit(Event{Type: "channel.unarchived", Channel: ch.ID, Text: ch.Name})
@@ -596,13 +596,13 @@ func (s *Server) removeChannelLocked(id string) {
 		}
 	}
 	s.reg.Channels = chans
-	var schs []*Schedule
-	for _, sch := range s.reg.Schedules {
-		if sch.Channel != id && sch.onChannel() != id {
-			schs = append(schs, sch)
+	var plans []*Plan
+	for _, p := range s.reg.Plans {
+		if p.Channel != id && p.Trigger.onChannel() != id {
+			plans = append(plans, p)
 		}
 	}
-	s.reg.Schedules = schs
+	s.reg.Plans = plans
 	var tasks []*Task
 	for _, t := range s.reg.Tasks {
 		if t.Channel != id {

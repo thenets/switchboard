@@ -252,9 +252,9 @@ func (s *Server) RemoveMachine(name string, uninstall, deleteLogs bool) error {
 			continue
 		}
 		s.failChannelTasksLocked(ch.ID, "machine removed")
-		for _, sch := range s.reg.Schedules {
-			if sch.Channel == ch.ID && !sch.Paused {
-				sch.Paused, sch.PausedWhy = true, "machine removed"
+		for _, p := range s.reg.Plans {
+			if p.Channel == ch.ID && !p.Paused {
+				p.Paused, p.PausedWhy = true, "machine removed"
 			}
 		}
 		ch.Archived = true

@@ -9,6 +9,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"switchboard/internal/fsutil"
@@ -128,15 +129,21 @@ type Task struct {
 
 	// Channel tasks (channels.go). A channel task waits in its channel's
 	// queue without a session until the dispatcher gives it one.
-	Channel   string     `json:"channel,omitempty"`
-	Origin    string     `json:"origin,omitempty"`    // luiz, main, schedule, event
-	Continues string     `json:"continues,omitempty"` // a session to continue, if still live
-	Fresh     bool       `json:"fresh,omitempty"`     // wants a new session
-	Route     string     `json:"route,omitempty"`     // main's one-line reason for routing it
-	Schedule  string     `json:"schedule,omitempty"`  // the schedule that queued it
-	Attempt   int        `json:"attempt,omitempty"`   // retries before this one
-	RetryAt   *time.Time `json:"retry_at,omitempty"`  // not dispatched before then
-	LimitMin  int        `json:"limit_min,omitempty"` // wall-clock limit once running
+	Channel   string `json:"channel,omitempty"`
+	Origin    string `json:"origin,omitempty"`    // luiz, main, schedule, event
+	Continues string `json:"continues,omitempty"` // a session to continue, if still live
+	Fresh     bool   `json:"fresh,omitempty"`     // wants a new session
+	Route     string `json:"route,omitempty"`     // main's one-line reason for routing it
+	Schedule  string `json:"schedule,omitempty"`  // the schedule (plan) whose run queued it
+	// Plan, Run and Step: the task (plans.go) this message belongs to,
+	// the run and the step it carries out. A message with a Plan and no
+	// Run is part of the task's planning conversation.
+	Plan     string     `json:"plan,omitempty"`
+	Run      string     `json:"run,omitempty"`
+	Step     string     `json:"step,omitempty"`
+	Attempt  int        `json:"attempt,omitempty"`   // retries before this one
+	RetryAt  *time.Time `json:"retry_at,omitempty"`  // not dispatched before then
+	LimitMin int        `json:"limit_min,omitempty"` // wall-clock limit once running
 	// StartTries counts starts refused for lack of room (backoff).
 	StartTries int `json:"start_tries,omitempty"`
 	// Resolved: Luiz marked it resolved (the Tasks tab's Resolved section).
@@ -197,6 +204,8 @@ type Event struct {
 	// tasks; the main role only gets the summary ones (api.go).
 	Channel  string `json:"channel,omitempty"`
 	Schedule string `json:"schedule,omitempty"`
+	// Plan is the task (plans.go) an event is about.
+	Plan string `json:"plan,omitempty"`
 	// Data is structured detail some events carry (a permission's tool).
 	Data map[string]any `json:"data,omitempty"`
 	// Request is the action request an event is about (actions.go).
@@ -206,14 +215,17 @@ type Event struct {
 // registry is what survives a restart.
 type registry struct {
 	// Schema is the shape of registry.json (RegistrySchema, migrations).
-	Schema    int         `json:"schema"`
-	Sessions  []*Session  `json:"sessions"`
-	Tasks     []*Task     `json:"tasks"`
-	Seq       int64       `json:"seq"`
-	Settings  Settings    `json:"settings"`
-	Profile   Profile     `json:"profile,omitempty"`
-	Channels  []*Channel  `json:"channels,omitempty"`
+	Schema   int        `json:"schema"`
+	Sessions []*Session `json:"sessions"`
+	Tasks    []*Task    `json:"tasks"`
+	Seq      int64      `json:"seq"`
+	Settings Settings   `json:"settings"`
+	Profile  Profile    `json:"profile,omitempty"`
+	Channels []*Channel `json:"channels,omitempty"`
+	// Schedules is only read: schema 2 moved them into Plans.
 	Schedules []*Schedule `json:"schedules,omitempty"`
+	// Plans are the Tasks tab's tasks (plans.go), schedules included.
+	Plans []*Plan `json:"plans,omitempty"`
 	// Requests are the main session's action requests waiting for Luiz
 	// (actions.go).
 	Requests []*ActionRequest `json:"requests,omitempty"`
@@ -227,7 +239,7 @@ type registry struct {
 // file with a lower one is migrated on load (registryMigrations); a file
 // with a higher one, written by a newer binary, is refused unless the
 // server is started with --force-schema.
-const RegistrySchema = 1
+const RegistrySchema = 2
 
 // registryMigrations bring a registry from schema i to i+1: entry i runs
 // on a file of schema i. They run in order, once each, on load; the file
@@ -247,6 +259,11 @@ var registryMigrations = []func(r *registry, raw []byte) error{
 		}
 		return nil
 	},
+	// 1 -> 2 (TN-502): schedules become tasks with a plan. Each keeps its
+	// id, channel, timer or event, next and last run, failures, pause,
+	// retries and time limit; its text is the plan's one step, written by
+	// whoever made the schedule. Nothing else in the file changes.
+	migrateSchedulesToPlans,
 }
 
 func loadRegistry(path string) (*registry, error) { return loadRegistryForce(path, false) }
@@ -319,3 +336,47 @@ func newID(prefix string) string {
 }
 
 func ensureDir(path string) error { return os.MkdirAll(filepath.Dir(path), 0o700) }
+
+// migrateSchedulesToPlans is migration 1 -> 2.
+func migrateSchedulesToPlans(r *registry, raw []byte) error {
+	for _, sch := range r.Schedules {
+		if sch == nil {
+			continue
+		}
+		created := sch.Created
+		if created.IsZero() {
+			created = time.Now()
+		}
+		author := sch.CreatedBy
+		if author == "" {
+			author = AuthorLuiz
+		}
+		p := &Plan{ID: sch.ID, Channel: sch.Channel, Title: clip(oneLine(sch.Text), 60),
+			Failures: sch.Failures, Paused: sch.Paused, PausedWhy: sch.PausedWhy,
+			MaxRetries: sch.MaxRetries, LimitMin: sch.LimitMin, LastRun: sch.LastRun, LastTask: sch.LastTask,
+			CreatedBy: sch.CreatedBy, Created: created, Updated: created}
+		if p.Title == "" {
+			p.Title = "(no text)"
+		}
+		switch {
+		case sch.On != "":
+			p.Trigger = Trigger{Kind: TrigEvent, Event: sch.On}
+		default:
+			p.Trigger = Trigger{Kind: TrigEvery, Every: sch.Every, NextRun: sch.NextRun}
+		}
+		p.addRev(&Revision{Author: author, Op: RevCreate, Why: "made from schedule " + sch.ID,
+			TitleAfter: p.Title, TriggerAfter: ptrTo(p.Trigger)}, created)
+		if strings.TrimSpace(sch.Text) != "" {
+			p.StepSeq = 1
+			st := &Step{ID: "s1", Text: sch.Text, Author: author, Rev: 2}
+			p.addRev(&Revision{Author: author, Op: RevAdd, Step: "s1", After: st.clone()}, created)
+			p.Steps = []*Step{st}
+		}
+		p.Updated = created
+		r.Plans = append(r.Plans, p)
+	}
+	r.Schedules = nil
+	// The messages schedules queued stay as they are: their Schedule is
+	// their plan's id.
+	return nil
+}

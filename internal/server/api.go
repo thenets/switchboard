@@ -538,6 +538,53 @@ func (s *Server) Handler() http.Handler {
 	handle("DELETE /schedules/{id}", owner, func(w http.ResponseWriter, r *http.Request) {
 		reply(w, ok(), s.DeleteSchedule(r.PathValue("id")))
 	})
+	// Tasks with plans (plans.go, docs/tasks.md): Luiz's only, like a
+	// channel's conversation. The main session keeps /schedules.
+	handle("GET /plans", owner, func(w http.ResponseWriter, r *http.Request) {
+		ps, err := s.Plans(r.URL.Query().Get("channel"))
+		reply(w, ps, err)
+	})
+	handle("POST /plans", owner, func(w http.ResponseWriter, r *http.Request) {
+		var in PlanSpec
+		if !decode(w, r, &in) {
+			return
+		}
+		p, err := s.CreatePlan(in, callerOf(r))
+		reply(w, p, err)
+	})
+	handle("GET /plans/{id}", owner, func(w http.ResponseWriter, r *http.Request) {
+		p, err := s.GetPlan(r.PathValue("id"))
+		reply(w, p, err)
+	})
+	handle("POST /plans/{id}/edit", owner, func(w http.ResponseWriter, r *http.Request) {
+		var in PlanEdit
+		if !decode(w, r, &in) {
+			return
+		}
+		res, err := s.EditPlan(r.PathValue("id"), in, callerOf(r))
+		reply(w, res, err)
+	})
+	handle("POST /plans/{id}/undo", owner, func(w http.ResponseWriter, r *http.Request) {
+		var in struct {
+			Rev int `json:"rev"`
+		}
+		if !decode(w, r, &in) {
+			return
+		}
+		res, err := s.UndoPlan(r.PathValue("id"), in.Rev, callerOf(r))
+		reply(w, res, err)
+	})
+	handle("POST /plans/{id}/pause", owner, func(w http.ResponseWriter, r *http.Request) {
+		p, err := s.PausePlan(r.PathValue("id"), "paused by Luiz")
+		reply(w, p, err)
+	})
+	handle("POST /plans/{id}/resume", owner, func(w http.ResponseWriter, r *http.Request) {
+		p, err := s.ResumePlan(r.PathValue("id"))
+		reply(w, p, err)
+	})
+	handle("DELETE /plans/{id}", owner, func(w http.ResponseWriter, r *http.Request) {
+		reply(w, ok(), s.DeletePlan(r.PathValue("id")))
+	})
 	// Action requests (actions.go): the main session asks, Luiz answers.
 	handle("GET /requests", read, func(w http.ResponseWriter, r *http.Request) {
 		reply(w, s.Requests(), nil)

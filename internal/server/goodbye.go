@@ -337,13 +337,13 @@ func (s *Server) goodbyeStateLocked(mainID string, now time.Time) GoodbyeState {
 	for _, r := range s.reg.Requests {
 		g.Closes = append(g.Closes, strings.TrimPrefix(r.Label, "#"))
 	}
-	for _, sch := range s.reg.Schedules {
-		if sch.Paused || sch.NextRun == nil {
+	for _, p := range s.reg.Plans {
+		if p.Paused || p.Trigger.NextRun == nil {
 			continue
 		}
-		if d := sch.NextRun.Sub(now); d <= goodbyeDueWithin {
-			g.DueSoon = append(g.DueSoon, DueItem{Channel: firstNonEmpty(chanName[sch.Channel], sch.Channel),
-				Task: fewWords(sch.Text, 6), Minutes: max(0, int(d.Round(time.Minute)/time.Minute))})
+		if d := p.Trigger.NextRun.Sub(now); d <= goodbyeDueWithin {
+			g.DueSoon = append(g.DueSoon, DueItem{Channel: firstNonEmpty(chanName[p.Channel], p.Channel),
+				Task: fewWords(p.text(), 6), Minutes: max(0, int(d.Round(time.Minute)/time.Minute))})
 		}
 	}
 	sort.SliceStable(g.DueSoon, func(i, j int) bool { return g.DueSoon[i].Minutes < g.DueSoon[j].Minutes })

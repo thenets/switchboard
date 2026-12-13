@@ -150,10 +150,10 @@ func TestGoodbyeStateFromLiveState(t *testing.T) {
 	s.mu.Lock()
 	soon, later := time.Now().Add(20*time.Minute), time.Now().Add(3*time.Hour)
 	s.reg.Channels = append(s.reg.Channels, &Channel{ID: "c1", Name: "nightly"}, &Channel{ID: "c2", Name: "ideas", Pending: true})
-	s.reg.Schedules = append(s.reg.Schedules,
-		&Schedule{ID: "sc1", Channel: "c1", Text: "check the backups", Every: "1h", NextRun: &soon},
-		&Schedule{ID: "sc2", Channel: "c1", Text: "much later", Every: "6h", NextRun: &later},
-		&Schedule{ID: "sc3", Channel: "c1", Text: "paused", Every: "1h", NextRun: &soon, Paused: true})
+	s.reg.Plans = append(s.reg.Plans,
+		&Plan{ID: "sc1", Channel: "c1", Steps: []*Step{{ID: "s1", Text: "check the backups"}}, Trigger: Trigger{Kind: TrigEvery, Every: "1h", NextRun: &soon}},
+		&Plan{ID: "sc2", Channel: "c1", Steps: []*Step{{ID: "s1", Text: "much later"}}, Trigger: Trigger{Kind: TrigEvery, Every: "6h", NextRun: &later}},
+		&Plan{ID: "sc3", Channel: "c1", Steps: []*Step{{ID: "s1", Text: "paused"}}, Trigger: Trigger{Kind: TrigEvery, Every: "1h", NextRun: &soon}, Paused: true})
 	s.reg.Tasks = append(s.reg.Tasks, &Task{ID: "tq", Channel: "c1", Text: "queued work", Status: TaskQueued})
 	g := s.goodbyeStateLocked(m.ID, time.Now())
 	s.mu.Unlock()

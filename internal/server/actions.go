@@ -197,17 +197,17 @@ func (s *Server) actionTargetLocked(kind, ref string) (ActionRequest, error) {
 		r.Detail = "\"" + clip(t.Text, 120) + "\" " + state
 		return r, nil
 	case ActDeleteSchedule:
-		sch, err := s.findScheduleLocked(ref)
+		p, err := s.findPlanLocked(ref)
 		if err != nil {
-			return r, err
+			return r, fmt.Errorf("no schedule %q", ref)
 		}
-		ch, err := s.findChannelLocked(sch.Channel)
+		ch, err := s.findChannelLocked(p.Channel)
 		if err != nil || ch.Archived {
 			return r, fmt.Errorf("no schedule %q", ref)
 		}
-		r.Target, r.Label = sch.ID, "the schedule on #"+ch.Name
+		r.Target, r.Label = p.ID, "the schedule on #"+ch.Name
 		r.Title = "Remove a schedule on #" + ch.Name + "?"
-		r.Detail = sch.describe(s) + ". Tasks it already queued stay."
+		r.Detail = p.describe(s) + ". Tasks it already queued stay."
 		return r, nil
 	}
 	return r, fmt.Errorf("unknown action %q", kind)

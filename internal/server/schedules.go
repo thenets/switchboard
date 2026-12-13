@@ -2,6 +2,11 @@ package server
 
 // Schedules: a channel's task queued every so often, or when a task in
 // another channel ends (an event trigger). See docs/channels.md.
+//
+// Since registry schema 2 (TN-502) a schedule is a plan (plans.go) with a
+// timer or an event trigger: Schedule is the old shape, kept as the view
+// /schedules serves (the app builds and the main session that use it) and
+// as what the migration reads.
 
 import (
 	"errors"
@@ -46,17 +51,6 @@ const (
 // retryBackoff is the wait before retry N (1-based).
 var retryBackoff = []time.Duration{time.Minute, 5 * time.Minute, 15 * time.Minute}
 
-func (sch *Schedule) every() time.Duration {
-	d, _ := time.ParseDuration(sch.Every)
-	return d
-}
-
-// onChannel is the channel an event trigger watches ("" for a timer).
-func (sch *Schedule) onChannel() string {
-	_, ch, _ := strings.Cut(sch.On, ":")
-	return ch
-}
-
 // ScheduleSpec is POST /schedules.
 type ScheduleSpec struct {
 	Channel    string `json:"channel"`
@@ -67,9 +61,9 @@ type ScheduleSpec struct {
 	LimitMin   int    `json:"limit_min"`
 }
 
-// AddSchedule creates a schedule. An event trigger may not watch its own
-// channel: with event-started tasks never firing triggers, that rules out
-// loops.
+// AddSchedule creates a schedule: a plan with one step and a timer or
+// event trigger. An event trigger may not watch its own channel: with
+// event-started tasks never firing triggers, that rules out loops.
 func (s *Server) AddSchedule(in ScheduleSpec, caller auth.Caller) (Schedule, error) {
 	in.Text = strings.TrimSpace(in.Text)
 	if in.Text == "" {
@@ -78,118 +72,78 @@ func (s *Server) AddSchedule(in ScheduleSpec, caller auth.Caller) (Schedule, err
 	if (in.Every == "") == (in.On == "") {
 		return Schedule{}, errors.New("give a schedule either every (a duration) or on (done:<channel> or failed:<channel>)")
 	}
-	sch := &Schedule{ID: newID("sc"), Text: in.Text, MaxRetries: defaultMaxRetries, LimitMin: defaultLimitMin,
-		Created: time.Now(), CreatedBy: OriginLuiz}
-	if caller.Role == auth.Main {
-		sch.CreatedBy = OriginMain
-	}
-	if in.MaxRetries != nil {
-		if *in.MaxRetries < 0 || *in.MaxRetries > 5 {
-			return Schedule{}, errors.New("max_retries is 0 to 5")
-		}
-		sch.MaxRetries = *in.MaxRetries
-	}
-	if in.LimitMin != 0 {
-		if in.LimitMin < 1 || in.LimitMin > 24*60 {
-			return Schedule{}, errors.New("limit_min is 1 to 1440 minutes")
-		}
-		sch.LimitMin = in.LimitMin
+	tr := Trigger{Kind: TrigEvery, Every: in.Every}
+	if in.On != "" {
+		tr = Trigger{Kind: TrigEvent, Event: in.On}
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	ch, err := s.findChannelLocked(in.Channel)
+	p, err := s.createPlanLocked(PlanSpec{Channel: in.Channel, Steps: []StepSpec{{Text: in.Text}}, Trigger: &tr,
+		MaxRetries: in.MaxRetries, LimitMin: in.LimitMin}, authorOf(caller), newID("sc"))
 	if err != nil {
 		return Schedule{}, err
 	}
-	if ch.Archived {
-		return Schedule{}, fmt.Errorf("channel %s is archived", ch.Name)
-	}
-	sch.Channel = ch.ID
-	if in.Every != "" {
-		d, err := time.ParseDuration(in.Every)
-		if err != nil || d < minEvery {
-			return Schedule{}, fmt.Errorf("every must be a duration of at least %s (like 30m or 6h), not %q", minEvery, in.Every)
-		}
-		sch.Every = d.String()
-		next := time.Now().Add(d)
-		sch.NextRun = &next
-	} else {
-		kind, ref, _ := strings.Cut(in.On, ":")
-		if kind != "done" && kind != "failed" {
-			return Schedule{}, fmt.Errorf("on must be done:<channel> or failed:<channel>, not %q", in.On)
-		}
-		src, err := s.findChannelLocked(ref)
-		if err != nil {
-			return Schedule{}, err
-		}
-		if src.ID == ch.ID {
-			return Schedule{}, errors.New("an event trigger may not watch its own channel")
-		}
-		sch.On = kind + ":" + src.ID
-	}
-	s.reg.Schedules = append(s.reg.Schedules, sch)
-	s.emit(Event{Type: "schedule.created", Channel: ch.ID, Schedule: sch.ID, Text: sch.describe(s)})
-	s.saveLocked()
-	return *sch, nil
+	s.emit(Event{Type: "schedule.created", Channel: p.Channel, Schedule: p.ID, Plan: p.ID, Text: p.describe(s)})
+	return p.schedule(), nil
 }
 
-// describe says what a schedule does, for events and lists.
-func (sch *Schedule) describe(s *Server) string {
-	name := sch.Channel
-	if ch, err := s.findChannelLocked(sch.Channel); err == nil {
-		name = ch.Name
+// schedule is a plan in the old schedule shape: its steps' texts are its
+// text.
+func (p *Plan) schedule() Schedule {
+	sch := Schedule{ID: p.ID, Channel: p.Channel, Text: p.text(), NextRun: p.Trigger.NextRun, LastRun: p.LastRun,
+		LastTask: p.LastTask, Failures: p.Failures, Paused: p.Paused, PausedWhy: p.PausedWhy,
+		MaxRetries: p.MaxRetries, LimitMin: p.LimitMin, CreatedBy: p.CreatedBy, Created: p.Created}
+	switch p.Trigger.Kind {
+	case TrigEvery:
+		sch.Every = p.Trigger.Every
+	case TrigEvent:
+		sch.On, sch.NextRun = p.Trigger.Event, nil
 	}
-	when := "every " + sch.Every
-	if sch.On != "" {
-		kind, src, _ := strings.Cut(sch.On, ":")
-		if ch, err := s.findChannelLocked(src); err == nil {
-			src = ch.Name
-		}
-		when = "when a task in " + src + " ends " + kind
-	}
-	return fmt.Sprintf("%s, %s: %s", name, when, clip(sch.Text, 80))
+	return sch
 }
 
-// Schedules lists schedules. The main role sees none of archived channels.
+// text is the plan's steps as one message: the step alone, or numbered.
+func (p *Plan) text() string {
+	if len(p.Steps) == 1 {
+		return p.Steps[0].Text
+	}
+	if len(p.Steps) == 0 {
+		return p.Title
+	}
+	var b strings.Builder
+	for i, st := range p.Steps {
+		fmt.Fprintf(&b, "%d. %s\n", i+1, st.Text)
+	}
+	return strings.TrimSpace(b.String())
+}
+
+// scheduled: the plan runs on a timer or an event (a schedule, to /schedules).
+func (p *Plan) scheduled() bool { return p.Trigger.Kind == TrigEvery || p.Trigger.Kind == TrigEvent }
+
+// Schedules lists the schedules: the plans that run on a timer or an
+// event. The main role sees none of archived channels.
 func (s *Server) Schedules(caller auth.Caller) []Schedule {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	out := []Schedule{}
-	for _, sch := range s.reg.Schedules {
+	for _, p := range s.reg.Plans {
+		if !p.scheduled() {
+			continue
+		}
 		if caller.Role == auth.Main {
-			if ch, err := s.findChannelLocked(sch.Channel); err != nil || ch.Archived {
+			if ch, err := s.findChannelLocked(p.Channel); err != nil || ch.Archived {
 				continue
 			}
 		}
-		out = append(out, *sch)
+		out = append(out, p.schedule())
 	}
 	return out
 }
 
-func (s *Server) findScheduleLocked(id string) (*Schedule, error) {
-	for _, sch := range s.reg.Schedules {
-		if sch.ID == id {
-			return sch, nil
-		}
-	}
-	return nil, fmt.Errorf("no schedule %q", id)
-}
-
 // PauseSchedule stops a schedule from running (the main session may).
 func (s *Server) PauseSchedule(id, why string) (Schedule, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	sch, err := s.findScheduleLocked(id)
-	if err != nil {
-		return Schedule{}, err
-	}
-	if why == "" {
-		why = "paused"
-	}
-	sch.Paused, sch.PausedWhy = true, why
-	s.emit(Event{Type: "schedule.paused", Channel: sch.Channel, Schedule: sch.ID, Text: why})
-	s.saveLocked()
-	return *sch, nil
+	p, err := s.PausePlan(id, why)
+	return p.schedule(), err
 }
 
 // whyMainPaused is the PausedWhy of a schedule the main session paused.
@@ -199,12 +153,12 @@ const whyMainPaused = "paused by the main session"
 func (s *Server) pausedByMain(id string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	sch, err := s.findScheduleLocked(id)
+	p, err := s.findPlanLocked(id)
 	if err != nil {
-		return err
+		return fmt.Errorf("no schedule %q", id)
 	}
-	if !sch.Paused || sch.PausedWhy != whyMainPaused {
-		return fmt.Errorf("schedule %s was not paused by the main session: only Luiz resumes it", sch.ID)
+	if !p.Paused || p.PausedWhy != whyMainPaused {
+		return fmt.Errorf("schedule %s was not paused by the main session: only Luiz resumes it", p.ID)
 	}
 	return nil
 }
@@ -212,103 +166,140 @@ func (s *Server) pausedByMain(id string) error {
 // ResumeSchedule runs a paused schedule again (owner only), with its
 // failure count reset. An overdue one runs once, at the next tick.
 func (s *Server) ResumeSchedule(id string) (Schedule, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	sch, err := s.findScheduleLocked(id)
-	if err != nil {
-		return Schedule{}, err
-	}
-	if ch, err := s.findChannelLocked(sch.Channel); err == nil && ch.Archived {
-		return Schedule{}, fmt.Errorf("channel %s is archived", ch.Name)
-	}
-	sch.Paused, sch.PausedWhy, sch.Failures = false, "", 0
-	s.emit(Event{Type: "schedule.resumed", Channel: sch.Channel, Schedule: sch.ID})
-	s.saveLocked()
-	return *sch, nil
+	p, err := s.ResumePlan(id)
+	return p.schedule(), err
 }
 
 // DeleteSchedule removes a schedule (owner only). Its tasks stay.
-func (s *Server) DeleteSchedule(id string) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if _, err := s.findScheduleLocked(id); err != nil {
-		return err
-	}
-	var keep []*Schedule
-	for _, sch := range s.reg.Schedules {
-		if sch.ID != id {
-			keep = append(keep, sch)
-		}
-	}
-	s.reg.Schedules = keep
-	s.emit(Event{Type: "schedule.deleted", Schedule: id})
-	s.saveLocked()
-	return nil
-}
+func (s *Server) DeleteSchedule(id string) error { return s.DeletePlan(id) }
 
 // ---- running them (s.mu held) ----
 
-// schedulesLocked queues the timers that are due. After a restart an
+// plansLocked starts the timed plans that are due. After a restart an
 // overdue one runs once: NextRun moves on from now, no catch-up.
-func (s *Server) schedulesLocked(now time.Time) {
-	for _, sch := range s.reg.Schedules {
-		if sch.Paused || sch.Every == "" || sch.NextRun == nil || now.Before(*sch.NextRun) {
+func (s *Server) plansLocked(now time.Time) {
+	for _, p := range s.reg.Plans {
+		tr := &p.Trigger
+		if p.Paused || tr.NextRun == nil || now.Before(*tr.NextRun) {
 			continue
 		}
-		if ch, err := s.findChannelLocked(sch.Channel); err != nil || ch.Archived || ch.Pending {
+		if tr.Kind != TrigEvery && tr.Kind != TrigOn {
 			continue
 		}
-		next := now.Add(sch.every())
-		sch.NextRun = &next
-		s.fireLocked(sch, OriginSchedule, now)
-	}
-}
-
-// fireLocked queues one run of a schedule, unless the last is still open.
-func (s *Server) fireLocked(sch *Schedule, origin string, now time.Time) {
-	if t := s.findTaskLocked(sch.LastTask); t != nil && t.open() {
-		s.emit(Event{Type: "schedule.skipped", Channel: sch.Channel, Schedule: sch.ID,
-			Text: "the previous run is still " + t.Status})
+		if ch, err := s.findChannelLocked(p.Channel); err != nil || ch.Archived || ch.Pending {
+			continue
+		}
+		if tr.Kind == TrigEvery {
+			next := now.Add(tr.every())
+			tr.NextRun = &next
+		} else {
+			tr.NextRun = nil // once
+		}
 		s.dirty = true
-		return
+		s.fireLocked(p, OriginSchedule, now)
 	}
-	t := &Task{ID: newID("t"), Channel: sch.Channel, Text: sch.Text, Status: TaskQueued, Created: now,
-		Origin: origin, Fresh: true, Schedule: sch.ID, LimitMin: sch.LimitMin}
-	sch.LastRun, sch.LastTask = &now, t.ID
-	s.queueLocked(t)
 }
 
-// scheduledEndLocked applies a schedule's rules to one of its runs that
-// ended: a retry with backoff, or a failure counted (and a pause at 3).
-func (s *Server) scheduledEndLocked(t *Task) {
-	sch, err := s.findScheduleLocked(t.Schedule)
+// fireLocked starts one run of a plan, unless the last is still going:
+// then the skip is noted on the task (decision 5: a note, no alert).
+func (s *Server) fireLocked(p *Plan, origin string, now time.Time) *Run {
+	if r := p.activeRun(); r != nil {
+		why := "the previous run is still " + r.Status
+		s.planLogLocked(p, "skip", r.ID, "", "Skipped a run: "+why+".")
+		s.emit(Event{Type: "schedule.skipped", Channel: p.Channel, Schedule: p.ID, Plan: p.ID, Text: why})
+		return nil
+	}
+	if t := s.findTaskLocked(p.LastTask); t != nil && t.open() {
+		why := "the previous run is still " + t.Status
+		s.planLogLocked(p, "skip", "", "", "Skipped a run: "+why+".")
+		s.emit(Event{Type: "schedule.skipped", Channel: p.Channel, Schedule: p.ID, Plan: p.ID, Text: why})
+		return nil
+	}
+	return s.startRunLocked(p, origin, now)
+}
+
+// startRunLocked starts a run from the plan's latest revision.
+func (s *Server) startRunLocked(p *Plan, origin string, now time.Time) *Run {
+	p.RunSeq++
+	run := &Run{ID: fmt.Sprintf("%s-r%d", p.ID, p.RunSeq), N: p.RunSeq, Status: RunRunning, Origin: origin,
+		Rev: p.rev(), Started: now}
+	for _, st := range p.Steps {
+		run.Steps = append(run.Steps, &RunStep{Step: st.ID, State: RSRunning, Text: st.Text, Started: &now})
+	}
+	p.Runs = append(p.Runs, run)
+	p.LastRun = &now
+	t := &Task{ID: newID("t"), Channel: p.Channel, Text: p.text(), Status: TaskQueued, Created: now,
+		Origin: origin, Fresh: true, Schedule: p.ID, Plan: p.ID, Run: run.ID, LimitMin: p.LimitMin}
+	p.LastTask = t.ID
+	s.emit(Event{Type: "plan.run", Channel: p.Channel, Plan: p.ID, Status: RunRunning, Text: p.describe(s)})
+	s.queueLocked(t)
+	return run
+}
+
+// endRunLocked closes a run.
+func (s *Server) endRunLocked(p *Plan, run *Run, status, note string) {
+	now := time.Now()
+	run.Status, run.Note, run.Ended = status, note, &now
+	for _, st := range run.Steps {
+		if st.State == RSRunning || st.State == RSPending {
+			st.Ended = &now
+			if status == RunDone {
+				st.State = RSDone
+			} else {
+				st.State = RSFailed
+			}
+		}
+	}
+	s.emit(Event{Type: "plan.run", Channel: p.Channel, Plan: p.ID, Status: status, Text: firstNonEmpty(note, p.describe(s))})
+}
+
+// planRunEndedLocked applies a plan's rules to one of its run's messages
+// that ended: the run is done, or a retry with backoff, or a failure
+// counted (and a pause at 3).
+func (s *Server) planRunEndedLocked(t *Task) {
+	p, err := s.findPlanLocked(firstNonEmpty(t.Plan, t.Schedule))
 	if err != nil {
 		return
 	}
+	var run *Run
+	for _, r := range p.Runs {
+		if r.ID == t.Run {
+			run = r
+		}
+	}
 	if t.Status == TaskDone {
-		sch.Failures = 0
+		p.Failures = 0
+		if run != nil && run.open() {
+			s.endRunLocked(p, run, RunDone, "")
+		}
 		return
 	}
 	if t.Note == noteStopped || t.Note == noteArchived || t.Note == noteDenied || t.Note == noteCancelled {
+		if run != nil && run.open() {
+			s.endRunLocked(p, run, RunCancelled, t.Note)
+		}
 		return // Luiz ended it: not a failure, nothing to retry
 	}
-	if t.Attempt < sch.MaxRetries && !sch.Paused {
+	if t.Attempt < p.MaxRetries && !p.Paused {
 		n := t.Attempt + 1
 		at := time.Now().Add(retryBackoff[min(n, len(retryBackoff))-1])
 		text := fmt.Sprintf("Retry %d of a scheduled task. The last attempt failed: %s. "+
 			"First check what it already did (commits, pushes, messages, files) and don't repeat any of it.\n\n%s",
-			n, t.Note, sch.Text)
+			n, t.Note, p.text())
 		r := &Task{ID: newID("t"), Channel: t.Channel, Text: text, Status: TaskQueued, Created: time.Now(),
-			Origin: t.Origin, Fresh: true, Schedule: sch.ID, Attempt: n, RetryAt: &at, LimitMin: t.LimitMin}
-		sch.LastTask = r.ID
+			Origin: t.Origin, Fresh: true, Schedule: p.ID, Plan: p.ID, Run: t.Run, Attempt: n, RetryAt: &at, LimitMin: t.LimitMin}
+		p.LastTask = r.ID
 		s.queueLocked(r)
 		return
 	}
-	sch.Failures++
-	if sch.Failures >= pauseAfter && !sch.Paused {
-		sch.Paused = true
-		sch.PausedWhy = fmt.Sprintf("failed %d times in a row; last: %s", sch.Failures, t.Note)
-		s.emit(Event{Type: "schedule.paused", Channel: sch.Channel, Schedule: sch.ID, Text: sch.describe(s) + " — " + sch.PausedWhy})
+	if run != nil && run.open() {
+		s.endRunLocked(p, run, RunFailed, t.Note)
+	}
+	p.Failures++
+	if p.Failures >= pauseAfter && !p.Paused {
+		p.Paused = true
+		p.PausedWhy = fmt.Sprintf("failed %d times in a row; last: %s", p.Failures, t.Note)
+		s.emit(Event{Type: "schedule.paused", Channel: p.Channel, Schedule: p.ID, Plan: p.ID, Text: p.describe(s) + " — " + p.PausedWhy})
 	}
 }
 
@@ -325,14 +316,14 @@ func (s *Server) triggersLocked(t *Task) {
 	if t.Note == noteArchived || t.Note == noteDenied {
 		return
 	}
-	for _, sch := range s.reg.Schedules {
-		if sch.Paused || sch.On != kind+":"+t.Channel {
+	for _, p := range s.reg.Plans {
+		if p.Paused || p.Trigger.Kind != TrigEvent || p.Trigger.Event != kind+":"+t.Channel {
 			continue
 		}
-		if ch, err := s.findChannelLocked(sch.Channel); err != nil || ch.Archived || ch.Pending {
+		if ch, err := s.findChannelLocked(p.Channel); err != nil || ch.Archived || ch.Pending {
 			continue
 		}
-		s.fireLocked(sch, OriginEvent, time.Now())
+		s.fireLocked(p, OriginEvent, time.Now())
 	}
 }
 
@@ -341,8 +332,8 @@ func (s *Server) taskEndedLocked(t *Task) {
 	if t.Channel == "" {
 		return
 	}
-	if t.Schedule != "" {
-		s.scheduledEndLocked(t)
+	if t.Run != "" || (t.Schedule != "" && t.Plan == "") {
+		s.planRunEndedLocked(t)
 	}
 	s.triggersLocked(t)
 }
