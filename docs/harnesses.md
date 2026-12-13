@@ -43,6 +43,43 @@ one Luiz named can't start, it says the server's one-line reason and stops.
   attached machine uses this server's setting.
 - `switchboard machines default NAME -` clears a machine's default.
 
+### Where local workers run
+
+New installs use `container`. To run new workers directly on this Mac,
+install a build that includes `bin/sb-relay` beside `bin/switchboard`
+(`make build` builds both). As the owner, run
+
+```sh
+switchboard machines isolation this host
+switchboard machines
+switchboard harnesses --machine this
+```
+
+**Use host mode only for trusted work.** The worker and commands it runs
+have the server user's access to all files, including `~/.ssh`, sign-ins,
+and the network. There is no Switchboard container or firewall. Only the
+harness's own approval prompts stand in the way, and it can allow actions
+without asking.
+
+Switch back with `switchboard machines isolation this container`. The
+owner-only `POST /machines/this/isolation` accepts `{"isolation":"host"}`
+or `{"isolation":"container"}`. The setting persists alongside the local
+default harness and applies to new workers without a server restart.
+Existing sessions keep running where they started. Stop any host sessions
+you no longer want, including workers a channel could reuse. Remote
+machines keep their own setup.
+
+Host workers start in the session's project folder as the server user.
+They use the CLI's normal home, configuration and sign-in. There is no
+Switchboard `CODEX_HOME` override or API key helper mount. The separate
+Codex login below is only for containers. No `--allow-host-agents` flag
+is needed. That flag still enables custom terminal agents without a
+`[container]` section.
+
+The main session stays in its container. It is the server's control agent
+with a dedicated token, network and API key. It needs no project folder
+or access to your Mac account.
+
 ### Before sending on iPhone
 
 Chat shows the main session's harness and the default for new work on
@@ -54,7 +91,7 @@ selected machine's default and shows the selected harness as you change it.
 
 The owner-only `GET /harness-preview` returns `worker` and `default` for
 Chat. Add `?channel=ID` for a channel. Each has `name`, `display` and,
-when known, `model`. The owner's `GET /harnesses` also includes known
+when known, `model`. Local entries include `isolation`, shown as **on this Mac** or **in a container**. The owner's `GET /harnesses` also includes known
 models for the New session picker.
 
 The bundled main agent sets `[container].main_model` to the Claude Agent
@@ -87,8 +124,16 @@ Nothing reads a secret's value:
   isn't empty (only its existence and size are checked), `no` otherwise.
   Codex reports signed in when `auth.json` is a regular file in the dedicated
   container home (§4). This check cannot detect expired tokens.
-- **This server, on the host** (`serve --allow-host-agents` and a key file
-  without `[container]`): the binary on PATH and the same status command.
+- **This server, on the host** uses the executable on the server's PATH
+  and its `--version`. For a LaunchAgent with a short PATH, probes and
+  workers also search `~/.local/bin`, `~/.opencode/bin`, `/opt/homebrew/bin`,
+  `/usr/local/bin`, `/usr/bin` and `/bin` in that order. Put other install
+  directories on the service PATH. Switchboard runs
+  [`codex login status`](https://developers.openai.com/codex/cli/reference/),
+  [`claude auth status`](https://code.claude.com/docs/en/cli-reference)
+  or `opencode auth list`. It keeps only the sign-in result for 30 seconds.
+  Unrecognized status is **can't tell**. opencode can use free models
+  even with zero credentials. Switchboard never opens host credential files.
 
 A start that can't work is refused before anything is created, with the line
 that says why:
@@ -118,7 +163,7 @@ or reads the contents of a harness credential.
   chosen by Luiz), set up by hand like the main session's key: machine
   setup, not a Switchboard login.
 
-### Codex CLI on this server
+### Codex CLI in a container on this server
 
 Give Switchboard containers a separate ChatGPT login. Run this once by
 hand on the server host and follow the device-code prompt.
@@ -180,13 +225,12 @@ token. Removing the file signs new sessions out.
 
 ### Options for Claude Code on this server
 
-D is built; the others stay possible. Each changes the isolation or the
-credential rule:
+Host mode and the container key file are both supported.
 
 | Option | How | Cost |
 |---|---|---|
 | A. This Mac as a machine | `switchboard machines add macbook --host 127.0.0.1 --user luiz …`: sessions run through sb-node as luiz, with his Keychain login | No container: the agent has his whole account (W6 warns). Keychain access from an SSH login needs a real test. |
-| B. Host agent | `serve --allow-host-agents` and a user key file `~/.config/switchboard/agents/claude.toml` without `[container]` | No container; terminal mode only |
+| B. Host worker | `switchboard machines isolation this host` | Structured mode with full account access |
 | C. A login volume | Luiz runs `claude /login` by hand inside a throwaway container on a named Docker volume; the claude image mounts that volume | The agent (and anything it runs) can read the token; Switchboard would be passing a credential into containers |
 | D. An API key file (**built**, above) | `~/.config/switchboard/claude-api-key`, mounted read-only at `/run/anthropic/api-key`, like the main session's `anthropic-api-key` | The agent (and anything it runs) can read the key; it bills per token |
 
@@ -227,8 +271,11 @@ switchboard machines default <test-machine> claude
 
 ## 6. Adapters: the same steps, results and approvals
 
-All three harnesses run in structured mode in a container on this server: `sb-relay`
-inside the container talks to the harness and writes `raw.jsonl`; the server
+All three local harnesses use structured mode by default. Host workers
+always use the native relay. Claude uses default permissions and normal
+settings sources, Codex uses its untrusted approval policy, and opencode
+asks about shell commands, edits and web fetches. Both the native and
+container versions of `sb-relay` write `raw.jsonl`. The server
 folds it into the common items (docs/native-sessions.md §3.3) with
 `native.NewAdapter(harness)`. On a remote machine all run in the terminal,
 as before.
@@ -260,7 +307,7 @@ original RPC ID.
 | Interrupt | abort | `control_request interrupt` |
 
 The relay drops Claude's `control_response` lines, so the account details in
-its initialize answer never reach `raw.jsonl`. Without `ask` in the key file
+its initialize answer never reach `raw.jsonl`. In a container with an empty `ask`,
 Claude runs with `--permission-mode bypassPermissions` (the container is the
 boundary, as for opencode).
 

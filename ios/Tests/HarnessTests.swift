@@ -5,6 +5,18 @@ import XCTest
 /// leniently, the machine's default preselected, and a harness that isn't
 /// installed or signed in says why and can't be started.
 final class HarnessTests: XCTestCase {
+    func testPreviewLocations() throws {
+        let data = Data(#"{"worker":{"name":"main","display":"Claude Agent SDK","isolation":"container"},"default":{"name":"codex","display":"Codex CLI","isolation":"host"}}"#.utf8)
+        let preview = try JSONDecoder().decode(HarnessPreview.self, from: data)
+        XCTAssertEqual(preview.caption, "Claude Agent SDK · in a container · Default: Codex CLI · on this Mac")
+    }
+
+    func testLiveWorkerAndNewDefaultCanDifferOnlyInLocation() throws {
+        let data = Data(#"{"worker":{"name":"opencode","isolation":"host"},"default":{"name":"opencode","isolation":"container"}}"#.utf8)
+        let preview = try JSONDecoder().decode(HarnessPreview.self, from: data)
+        XCTAssertEqual(preview.caption, "opencode · on this Mac · Default: opencode · in a container")
+    }
+
     func testPreview() throws {
         let data = Data(#"{"worker":{"name":"main","display":"Claude Agent SDK"},"default":{"name":"codex","display":"Codex CLI","model":"gpt-test"}}"#.utf8)
         let preview = try JSONDecoder().decode(HarnessPreview.self, from: data)

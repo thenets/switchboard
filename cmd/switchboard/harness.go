@@ -36,7 +36,7 @@ func cmdHarnesses(args []string) error {
 
 func printHarnesses(w *os.File, all []server.MachineHarnesses) {
 	tw := tabwriter.NewWriter(w, 0, 0, 2, ' ', 0)
-	fmt.Fprintln(tw, "MACHINE\tHARNESS\tINSTALLED\tSIGNED IN\tREADY\tDEFAULT")
+	fmt.Fprintln(tw, "MACHINE\tISOLATION\tHARNESS\tINSTALLED\tSIGNED IN\tREADY\tDEFAULT")
 	var notes []string
 	for _, m := range all {
 		for _, h := range m.Harnesses {
@@ -54,7 +54,7 @@ func printHarnesses(w *os.File, all []server.MachineHarnesses) {
 			if h.Default {
 				def = "default"
 			}
-			fmt.Fprintf(tw, "%s\t%s (%s)\t%s\t%s\t%s\t%s\n", m.Name, h.Display, h.Name, inst, h.SignedIn, ready, def)
+			fmt.Fprintf(tw, "%s\t%s\t%s (%s)\t%s\t%s\t%s\t%s\n", m.Name, dash(m.Isolation), h.Display, h.Name, inst, h.SignedIn, ready, def)
 			if h.Message != "" {
 				notes = append(notes, fmt.Sprintf("%s, %s: %s", m.Name, h.Display, h.Message))
 			}

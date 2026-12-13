@@ -12,9 +12,16 @@ struct HarnessState: Decodable, Hashable, Sendable, Identifiable {
     /// What Luiz sees and says: Claude Code, Codex CLI, opencode.
     var display: String
     var model: String?
+    var isolation: String?
     var title: String {
-        guard let model, !model.isEmpty else { return display }
-        return "\(display) · \(model)"
+        var parts = [display]
+        if let model, !model.isEmpty { parts.append(model) }
+        switch isolation {
+        case "host": parts.append("on this Mac")
+        case "container": parts.append("in a container")
+        default: break
+        }
+        return parts.joined(separator: " · ")
     }
     var installed: Bool
     var version: String?
@@ -27,7 +34,7 @@ struct HarnessState: Decodable, Hashable, Sendable, Identifiable {
     var id: String { name }
 
     private enum Keys: String, CodingKey {
-        case name, display, model, installed, version, signed_in, ready, message
+        case name, display, model, isolation, installed, version, signed_in, ready, message
         case isDefault = "default"
     }
 
@@ -48,6 +55,7 @@ struct HarnessState: Decodable, Hashable, Sendable, Identifiable {
         let c = try decoder.container(keyedBy: Keys.self)
         name = try c.decode(String.self, forKey: .name)
         display = (try? c.decodeIfPresent(String.self, forKey: .display)) ?? name
+        isolation = try? c.decodeIfPresent(String.self, forKey: .isolation)
         model = try? c.decodeIfPresent(String.self, forKey: .model)
         installed = (try? c.decodeIfPresent(Bool.self, forKey: .installed)) ?? true
         version = try? c.decodeIfPresent(String.self, forKey: .version)
@@ -110,7 +118,7 @@ struct HarnessPreview: Decodable, Sendable {
     }
 
     var caption: String {
-        if worker.name == defaultHarness.name { return worker.title }
+        if worker.name == defaultHarness.name && worker.isolation == defaultHarness.isolation { return worker.title }
         return "\(worker.title) · Default: \(defaultHarness.title)"
     }
 }
@@ -144,7 +152,8 @@ extension API {
 
 enum HarnessRules {
     static func refreshes(on event: ServerEvent) -> Bool {
-        event.type == "settings" || event.type.hasPrefix("machine.")
+        event.type == "settings" || event.type.hasPrefix("machine.") || event.type == "session.started"
+            || (event.type == "session.status" && (event.status == "exited" || event.status == "lost"))
     }
 
     /// The name the server gives itself in /machines/{name}/default-harness.

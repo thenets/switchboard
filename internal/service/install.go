@@ -203,6 +203,11 @@ func PlanInstall(o InstallOptions, sys System) (*Plan, error) {
 		bin = l.CurrentBinary()
 		dst := filepath.Join(vdir, "bin", "switchboard")
 		p.add(fmt.Sprintf("copy %s to %s", src, dst), func() error { return copyFile(src, dst, 0o755) })
+		relay := filepath.Join(filepath.Dir(src), "sb-relay")
+		if st, err := os.Stat(relay); err == nil && st.Mode().IsRegular() && st.Mode().Perm()&0111 != 0 {
+			target := filepath.Join(vdir, "bin", "sb-relay")
+			p.add("copy host relay to "+target, func() error { return copyFile(relay, target, 0755) })
+		}
 		if nodes := NodeDirFor(src); nodes != "" {
 			ndst := filepath.Join(vdir, "share", "switchboard", "sb-node")
 			p.add(fmt.Sprintf("copy the sb-node builds %s to %s", nodes, ndst), func() error { return copyTree(nodes, ndst) })

@@ -98,17 +98,27 @@ func (s *Server) Handler() http.Handler {
 		reply(w, sess, err)
 	})
 	handle("GET /harness-preview", owner, func(w http.ResponseWriter, r *http.Request) {
-		worker, machine := "main", ""
+		worker, machine, session := "main", "", ""
 		if ref := r.URL.Query().Get("channel"); ref != "" {
 			ch, err := s.ChannelInfo(ref, callerOf(r))
 			if err != nil {
 				reply(w, nil, err)
 				return
 			}
-			worker, machine = ch.Agent, ch.Machine
+			worker, machine, session = ch.Agent, ch.Machine, ch.Session
+		}
+		info := s.harnessInfo(worker, machine)
+		// A channel can reuse a worker launched before the isolation changed.
+		if session != "" && machine == "" {
+			if live, err := s.Session(session); err == nil && live.live() && !live.Launching && !live.PendingStart {
+				info.Isolation = isolationHost
+				if live.Container != "" {
+					info.Isolation = isolationContainer
+				}
+			}
 		}
 		reply(w, map[string]harnessInfo{
-			"worker":  s.harnessInfo(worker, machine),
+			"worker":  info,
 			"default": s.harnessInfo(s.DefaultHarnessFor(machine), machine),
 		}, nil)
 	})
@@ -131,6 +141,20 @@ func (s *Server) Handler() http.Handler {
 			}
 		}
 		reply(w, list, nil)
+	})
+	handle("POST /machines/{name}/isolation", owner, func(w http.ResponseWriter, r *http.Request) {
+		var in struct {
+			Isolation string `json:"isolation"`
+		}
+		if !decode(w, r, &in) {
+			return
+		}
+		if r.PathValue("name") != ThisServer || in.Isolation == "" {
+			reply(w, nil, fmt.Errorf("use this with isolation host or container"))
+			return
+		}
+		st, err := s.SetSettings(Settings{Isolation: in.Isolation})
+		reply(w, map[string]string{"machine": ThisServer, "isolation": st.Isolation}, err)
 	})
 	// A machine's default harness ("this": this server): Luiz's only.
 	handle("POST /machines/{name}/default-harness", owner, func(w http.ResponseWriter, r *http.Request) {

@@ -15,7 +15,6 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -40,6 +39,7 @@ const ThisServer = "this"
 
 // HarnessState is one harness on one machine, as GET /harnesses shows it.
 type HarnessState struct {
+	Isolation string `json:"isolation,omitempty"`
 	Model     string `json:"model,omitempty"`
 	Name      string `json:"name"`    // the agent: claude, opencode
 	Display   string `json:"display"` // Claude Code, opencode
@@ -59,6 +59,7 @@ type HarnessState struct {
 
 // MachineHarnesses is one machine's harnesses and its default.
 type MachineHarnesses struct {
+	Isolation string         `json:"isolation,omitempty"`
 	Machine   string         `json:"machine"` // "" for this server
 	Name      string         `json:"name"`    // "this" or the machine's name
 	State     string         `json:"state"`   // online, reconnecting, …
@@ -134,7 +135,7 @@ func (s *Server) pickHarness(said, machine string) (string, error) {
 func known(name string) bool { _, ok := agent.Harness(name); return ok }
 
 // hostProbes caches what a host harness's status command said (it can
-// take seconds): name → answer, for hostProbeTTL.
+// take seconds): executable path → answer, for hostProbeTTL.
 type hostProbe struct {
 	h  node.Harness
 	at time.Time
@@ -150,14 +151,14 @@ var (
 // probeHost runs a host harness's own status check on this machine.
 var probeHost = func(name, command string) node.Harness {
 	hostProbeMu.Lock()
-	if p, ok := hostProbes[name]; ok && time.Since(p.at) < hostProbeTTL {
+	if p, ok := hostProbes[command]; ok && time.Since(p.at) < hostProbeTTL {
 		hostProbeMu.Unlock()
 		return p.h
 	}
 	hostProbeMu.Unlock()
-	h := node.ProbeHarness(name, command)
+	h := probeLocalCLI(name, command)
 	hostProbeMu.Lock()
-	hostProbes[name] = hostProbe{h, time.Now()}
+	hostProbes[command] = hostProbe{h, time.Now()}
 	hostProbeMu.Unlock()
 	return h
 }
@@ -218,12 +219,13 @@ func (s *Server) apiKeyMount(def *agent.Def) string {
 // localHarness is one harness's readiness on this server.
 func (s *Server) localHarness(name string) HarnessState {
 	def := s.cfg.Agents[name]
+	onHost := s.hostWorker(def)
 	st := HarnessState{Name: name, Display: agent.DisplayName(name), SignedIn: SignedCantTell}
 	if h, ok := agent.Harness(name); ok {
 		st.Link = h.Link
 	}
 	switch {
-	case def.Container != nil:
+	case def.Container != nil && !onHost:
 		switch {
 		case s.cfg.Sandbox == nil:
 			st.Message = fmt.Sprintf("This server runs without its container sandbox, so %s can't start here.", st.Display)
@@ -256,7 +258,7 @@ func (s *Server) localHarness(name string) HarnessState {
 				st.Message = noContainerSignIn(st.Display, s.apiKeyFile(def))
 			}
 		}
-	case !s.cfg.AllowHost:
+	case !s.cfg.AllowHost && !onHost:
 		st.Message = fmt.Sprintf("%s runs directly on this Mac only when the server is started with --allow-host-agents.", st.Display)
 	case !known(name):
 		// A key file of Luiz's own: nothing to check it with; starting it
@@ -267,11 +269,15 @@ func (s *Server) localHarness(name string) HarnessState {
 		}
 	default:
 		cmd := def.Command[0]
-		if _, err := exec.LookPath(cmd); err != nil || strings.Contains(cmd, ExePlaceholder) {
+		if onHost {
+			cmd = name
+		}
+		bin := hostBinary(cmd)
+		if bin == "" || strings.Contains(cmd, ExePlaceholder) {
 			st.Message = fmt.Sprintf("%s isn't installed on this server.", st.Display)
 			break
 		}
-		h := probeHost(name, cmd)
+		h := probeHost(name, bin)
 		st.Installed, st.Version = h.Found, h.Version
 		if !h.Found {
 			st.Message = fmt.Sprintf("%s isn't installed on this server.", st.Display)
@@ -279,9 +285,9 @@ func (s *Server) localHarness(name string) HarnessState {
 		if h.LoggedIn != "" {
 			st.SignedIn = h.LoggedIn
 		}
-		if !def.NeedsSignIn() {
+		if !def.NeedsSignIn() && !onHost {
 			st.SignedIn = SignedNotNeeded
-		} else if st.Installed && st.SignedIn == SignedNo {
+		} else if st.Installed && st.SignedIn == SignedNo && def.NeedsSignIn() {
 			if name == "codex" {
 				st.Message = "Codex CLI isn't signed in on this server. Run codex login."
 			} else {
@@ -289,7 +295,12 @@ func (s *Server) localHarness(name string) HarnessState {
 			}
 		}
 	}
-	st.Ready = st.Installed && st.SignedIn != SignedNo && st.Message == ""
+	if onHost && st.Message == "" {
+		if err := s.checkHostRelay(def); err != nil {
+			st.Message = err.Error()
+		}
+	}
+	st.Ready = st.Installed && (st.SignedIn != SignedNo || !def.NeedsSignIn()) && st.Message == ""
 	if st.Ready {
 		st.Message, st.Link = "", ""
 	}
@@ -338,7 +349,8 @@ func (s *Server) remoteHarness(v machines.View, name string) HarnessState {
 // HarnessesOn is one machine's harnesses ("" or "this": this server).
 func (s *Server) HarnessesOn(machine string) (MachineHarnesses, error) {
 	if isThisServer(machine) {
-		out := MachineHarnesses{Name: ThisServer, State: "online", Default: s.DefaultHarnessFor("")}
+		st := s.Settings()
+		out := MachineHarnesses{Isolation: st.Isolation, Name: ThisServer, State: "online", Default: st.DefaultHarness}
 		for _, n := range agent.Workers(s.cfg.Agents) {
 			h := s.localHarness(n)
 			h.Default = n == out.Default
@@ -438,9 +450,10 @@ func (s *Server) SetDefaultHarness(machine, said string) (string, error) {
 // The channel keeps its worker even when the machine default changes.
 // Previews need neither readiness probes nor access to harness files.
 type harnessInfo struct {
-	Name    string `json:"name"`
-	Display string `json:"display"`
-	Model   string `json:"model,omitempty"`
+	Isolation string `json:"isolation,omitempty"`
+	Name      string `json:"name"`
+	Display   string `json:"display"`
+	Model     string `json:"model,omitempty"`
 }
 
 func (s *Server) harnessInfo(name, machine string) harnessInfo {
@@ -448,6 +461,12 @@ func (s *Server) harnessInfo(name, machine string) harnessInfo {
 	def := s.cfg.Agents[name]
 	if def == nil {
 		return info
+	}
+	if isThisServer(machine) {
+		info.Isolation = isolationContainer
+		if def.Container == nil || s.hostWorker(def) {
+			info.Isolation = isolationHost
+		}
 	}
 	if def.IsMain() {
 		info.Model = def.Container.MainModel
@@ -458,7 +477,7 @@ func (s *Server) harnessInfo(name, machine string) harnessInfo {
 	}
 	// A local relay can replace the terminal command. Never advertise
 	// its terminal flags when that command might not run.
-	if isThisServer(machine) && def.StructuredOn() && *s.Settings().StructuredSessions {
+	if isThisServer(machine) && (s.hostWorker(def) || (def.StructuredOn() && *s.Settings().StructuredSessions)) {
 		return info
 	}
 	// A wrapper or custom command may use -m for something unrelated.
@@ -486,6 +505,8 @@ func (s *Server) harnessInfo(name, machine string) harnessInfo {
 
 func (s *Server) addHarnessModels(m MachineHarnesses) {
 	for i, h := range m.Harnesses {
-		m.Harnesses[i].Model = s.harnessInfo(h.Name, m.Machine).Model
+		info := s.harnessInfo(h.Name, m.Machine)
+		m.Harnesses[i].Model = info.Model
+		m.Harnesses[i].Isolation = info.Isolation
 	}
 }

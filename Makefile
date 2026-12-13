@@ -28,6 +28,7 @@ LDFLAGS = -X switchboard/internal/version.Version=$(VERSION) \
 	-X switchboard/internal/version.ReleaseRepo=$(RELEASE_REPO)
 
 build: sb-node
+	go build -ldflags "$(LDFLAGS)" -o bin/sb-relay ./cmd/sb-relay
 	go build -ldflags "$(LDFLAGS)" -o bin/switchboard ./cmd/switchboard
 
 # version: what the next build will be stamped with.

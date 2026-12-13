@@ -4,6 +4,24 @@ Every connection between a client and the server is TLS, at home and away,
 and only paired devices get past it. This page says how, what is tested,
 and what to check by hand.
 
+## Local worker access
+
+Workers use containers by default. Only the owner can select
+`switchboard machines isolation this host`. This applies to new workers
+on this server, including workers started through channels or by main.
+
+**Host workers run as the server user.** The project directory is just
+their starting folder. They can access all files available to that user,
+including `~/.ssh`, sign-ins and private projects, and reach the Mac,
+LAN and internet. There is no Switchboard firewall or container. Only
+the harness's own approval prompts stand between a request and an action.
+The harness may allow actions without a prompt. Use trusted projects only.
+
+Run `switchboard machines isolation this container` to switch back. Stop
+existing host workers separately. The main session stays in its container
+because it controls the server with a dedicated token and needs no access
+to the user's account. Remote machines are unchanged.
+
 ## What protects a connection
 
 - **TLS only.** Every listener serves TLS (`ListenerSet`'s default
@@ -123,7 +141,7 @@ connection, so no stream goes on under the old key. Then:
   and the command rewrites its own).
 - **running main sessions** get the new pin in their client file and keep
   working; no restart.
-- **host agents** (`--allow-host-agents`) started before the rotation keep
+- **host agents** (host isolation or `--allow-host-agents`) started before the rotation keep
   the old pin in their environment until they restart.
 - the **iPhone** shows "Server certificate changed" with **Pair again** and
   **Try again** (`KeyChangedView`), not a network error. The same screen

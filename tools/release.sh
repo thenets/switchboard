@@ -6,6 +6,7 @@
 #
 #   switchboard-VERSION-OS-ARCH.tar.gz
 #     compat.json                       the compatibility numbers (tools/release-compat)
+#     bin/sb-relay                      the host worker relay
 #     bin/switchboard                   the server and CLI, for OS/ARCH
 #     share/switchboard/sb-node/        every sb-node build (6 targets), VERSION, SHA256SUMS
 #
@@ -78,6 +79,7 @@ for t in darwin-arm64 darwin-amd64 linux-amd64 linux-arm64; do
 	cp -R "$STAGE/common/." "$d/"
 	echo "switchboard $t"
 	CGO_ENABLED=0 GOOS=$os GOARCH=$arch go build -trimpath -ldflags "$LDFLAGS" -o "$d/bin/switchboard" ./cmd/switchboard
+	CGO_ENABLED=0 GOOS=$os GOARCH=$arch go build -trimpath -ldflags "$LDFLAGS" -o "$d/bin/sb-relay" ./cmd/sb-relay
 	chmod -R u=rwX,go=rX "$d"
 	# shellcheck disable=SC2086
 	(cd "$d" && tar $TAROPTS -czf "../../switchboard-$VERSION-$t.tar.gz" compat.json bin share)

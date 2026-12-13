@@ -37,6 +37,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"os"
 	"os/exec"
@@ -103,6 +104,16 @@ func splitList(s string) []string {
 }
 
 func (r *relay) run(port int, ask []string, tui bool) error {
+	// Host sessions share loopback. Give each child its own port.
+	if port == 0 {
+		listener, err := net.Listen("tcp4", "127.0.0.1:0")
+		if err != nil {
+			return err
+		}
+		port = listener.Addr().(*net.TCPAddr).Port
+		r.base = "http://" + listener.Addr().String()
+		listener.Close()
+	}
 	b := make([]byte, 24)
 	_, _ = rand.Read(b)
 	r.password = hex.EncodeToString(b)
@@ -113,10 +124,12 @@ func (r *relay) run(port int, ask []string, tui bool) error {
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, syscall.SIGHUP, syscall.SIGINT)
 	defer stop()
 
-	logf, _ := os.Create("/tmp/opencode-serve.log")
 	serve := exec.CommandContext(ctx, "opencode", "serve", "--hostname", "127.0.0.1", "--port", fmt.Sprint(port))
 	serve.Dir = r.dir
-	serve.Stdout, serve.Stderr = logf, logf
+	if os.Getenv("SWITCHBOARD_HOST_WORKER") != "1" {
+		logf, _ := os.Create("/tmp/opencode-serve.log")
+		serve.Stdout, serve.Stderr = logf, logf
+	}
 	if err := serve.Start(); err != nil {
 		return fmt.Errorf("starting opencode serve: %w", err)
 	}

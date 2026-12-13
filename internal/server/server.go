@@ -331,6 +331,8 @@ type Settings struct {
 	// StructuredSessions: new sessions of agents with a [structured] key
 	// file table run structured (structured.go). On unless set false.
 	StructuredSessions *bool `json:"structured_sessions,omitempty"`
+	// Isolation controls new workers on this server only. Defaults to container.
+	Isolation string `json:"isolation,omitempty"`
 	// DefaultHarness: the agent a new session on this server runs when
 	// nobody names one (docs/harnesses.md); agent.DefaultHarness unless
 	// set. Always set in what Settings returns.
@@ -365,6 +367,9 @@ func (s *Server) settingsLocked() Settings {
 	st.VoicePacing = &pacing
 	structured := st.StructuredSessions == nil || *st.StructuredSessions
 	st.StructuredSessions = &structured
+	if st.Isolation != isolationHost {
+		st.Isolation = isolationContainer
+	}
 	if st.DefaultHarness == "" {
 		st.DefaultHarness = s.fallbackHarness()
 	}
@@ -398,6 +403,12 @@ func (s *Server) SetSettings(in Settings) (Settings, error) {
 		on := *in.StructuredSessions
 		st.StructuredSessions = &on
 	}
+	if in.Isolation != "" {
+		if in.Isolation != isolationContainer && in.Isolation != isolationHost {
+			return Settings{}, errors.New("isolation must be container or host")
+		}
+		st.Isolation = in.Isolation
+	}
 	if in.DefaultHarness != "" {
 		name, err := s.resolveHarness(in.DefaultHarness)
 		if err != nil {
@@ -421,7 +432,7 @@ func (s *Server) SetSettings(in Settings) (Settings, error) {
 	if !*st.VoicePacing {
 		pacing = "off"
 	}
-	s.emit(Event{Type: "settings", Text: "main_starts_workers=" + st.MainStartsWorkers + " session_policy=" + st.SessionPolicy + " voice_cleanup=" + cleanup + " voice_pacing=" + pacing + " default_harness=" + st.DefaultHarness + st.retentionText()})
+	s.emit(Event{Type: "settings", Text: "main_starts_workers=" + st.MainStartsWorkers + " session_policy=" + st.SessionPolicy + " voice_cleanup=" + cleanup + " voice_pacing=" + pacing + " default_harness=" + st.DefaultHarness + " isolation=" + st.Isolation + st.retentionText()})
 	s.saveLocked()
 	return st, nil
 }
@@ -547,7 +558,7 @@ func (s *Server) checkWorker(def *agent.Def, machine, dir string) error {
 // checkRoom refuses a container worker while the Docker VM is short of
 // memory (errNoRoom: a channel task waits and tries again).
 func (s *Server) checkRoom(def *agent.Def) error {
-	if def.Container == nil || s.cfg.Sandbox == nil {
+	if def.Container == nil || s.cfg.Sandbox == nil || s.hostWorker(def) {
 		return nil
 	}
 	if err := s.cfg.Sandbox.CheckRoom(); err != nil {
@@ -564,6 +575,9 @@ func (s *Server) checkPlace(def *agent.Def, machine, dir string) error {
 	}
 	if st, err := os.Stat(dir); err != nil || !st.IsDir() || !filepath.IsAbs(dir) {
 		return fmt.Errorf("dir must be an existing absolute directory: %q", dir)
+	}
+	if s.hostWorker(def) {
+		return nil
 	}
 	if def.Container == nil && !s.cfg.AllowHost {
 		return fmt.Errorf("agent %q runs directly on this Mac, not in a container; start the server with --allow-host-agents to allow it", def.Name)
@@ -602,9 +616,16 @@ func (s *Server) launch(sess *Session, def *agent.Def) error {
 	if sess.Machine != "" {
 		return s.launchOnMachine(sess, def)
 	}
-	if def.Container != nil {
+	onHost := s.hostWorker(def)
+	if def.Container != nil && !onHost {
 		if s.cfg.Sandbox == nil {
 			return fmt.Errorf("agent %q needs the container sandbox, which this server has not set up", def.Name)
+		}
+		// Isolation may have changed since the preflight check.
+		if !def.IsMain() {
+			if err := s.cfg.Sandbox.CheckProjectDir(sess.Dir); err != nil {
+				return err
+			}
 		}
 		if err := s.cfg.Sandbox.CheckImage(def.Container.Image); err != nil {
 			return err
@@ -626,6 +647,9 @@ func (s *Server) launch(sess *Session, def *agent.Def) error {
 		for k, v := range s.cfg.AgentEnv(id) {
 			env[k] = v
 		}
+	}
+	if onHost {
+		return s.launchHostWorker(sess, def, env)
 	}
 	s.chooseMode(sess, def)
 	exe := s.cfg.Exe
@@ -1640,7 +1664,7 @@ func (s *Server) agentList() []map[string]any {
 	for _, n := range agent.Names(s.cfg.Agents) {
 		d := s.cfg.Agents[n]
 		a := map[string]any{"name": n, "command": d.Command, "display": agent.DisplayName(n)}
-		if d.Container != nil {
+		if d.Container != nil && !s.hostWorker(d) {
 			a["image"] = d.Container.Image
 			if d.Container.Role != "" {
 				a["role"] = d.Container.Role

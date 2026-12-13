@@ -166,7 +166,7 @@ func (s *Server) CreateChannelOn(name, folder, topic, agentName, machine string,
 	if machine == "" && isGitRepo(folder) {
 		ch.Dir = filepath.Join(s.cfg.channelsDir(), filepath.Base(folder)+"-"+name)
 		ch.Branch = "sb/" + name
-		if def.Container != nil {
+		if def.Container != nil && !s.hostWorker(def) && s.cfg.Sandbox != nil {
 			if err := s.cfg.Sandbox.CheckProjectDir(ch.Dir); err != nil {
 				return Channel{}, fmt.Errorf("the channel's clone %s: %w", ch.Dir, err)
 			}

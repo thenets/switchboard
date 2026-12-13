@@ -14,7 +14,7 @@ import (
 	"switchboard/internal/machines"
 )
 
-const machinesUsage = `usage: switchboard machines suggest|add|trust|ls|check|ack|default|rm ...
+const machinesUsage = `usage: switchboard machines suggest|add|trust|ls|check|ack|default|isolation|rm ...
   suggest                                hosts from this server's SSH config
   add NAME --host HOST --user USER [--port 22] [--key FILE] [--root DIR]...
                                          add a machine (key: the server user's default)
@@ -22,13 +22,14 @@ const machinesUsage = `usage: switchboard machines suggest|add|trust|ls|check|ac
   ls                                     name, address, state, agents, warnings
   check NAME                             connect, update sb-node, probe again
   ack NAME WARNING                       acknowledge a warning (W1...)
+  isolation this host|container          set where local workers run
   default NAME|this [HARNESS|-]          show or set its default harness
   rm NAME [--stop-sessions --uninstall [--delete-logs | --keep-logs]] [--config-only]
                                          remove it; asks when flags are missing`
 
 func cmdMachines(args []string) error {
 	if len(args) == 0 {
-		return errors.New(machinesUsage)
+		args = []string{"ls"}
 	}
 	c := api()
 	c.HTTP.Timeout = 3 * time.Minute // a check connects and probes
@@ -54,11 +55,31 @@ func cmdMachines(args []string) error {
 		return tw.Flush()
 	case "add":
 		return machinesAdd(args[1:])
+	case "isolation":
+		if len(args) != 3 || args[1] != "this" || (args[2] != "host" && args[2] != "container") {
+			return errors.New("usage: switchboard machines isolation this host|container")
+		}
+		var out struct {
+			Isolation string `json:"isolation"`
+		}
+		if err := c.Do("POST", "/machines/this/isolation", map[string]string{"isolation": args[2]}, &out); err != nil {
+			return err
+		}
+		fmt.Println("this: worker isolation", out.Isolation)
+		return nil
 	case "default":
 		return machinesDefault(args[1:])
 	case "trust":
 		return machinesTrust(args[1:])
 	case "ls", "list":
+		var local struct {
+			Isolation string `json:"isolation"`
+			Default   string `json:"default_harness"`
+		}
+		if err := c.Do("GET", "/settings", nil, &local); err != nil {
+			return err
+		}
+		fmt.Printf("this: worker isolation %s, default harness %s\n", dash(local.Isolation), dash(local.Default))
 		var out []machines.View
 		if err := c.Do("GET", "/machines", nil, &out); err != nil {
 			return err

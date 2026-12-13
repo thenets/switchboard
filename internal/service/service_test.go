@@ -300,6 +300,9 @@ func TestInstallDryRunGolden(t *testing.T) {
 
 func TestInstallDarwin(t *testing.T) {
 	f := newFixture(t, "darwin")
+	if err := os.WriteFile(filepath.Join(filepath.Dir(f.opts().Binary), "sb-relay"), []byte("fake"), 0755); err != nil {
+		t.Fatal(err)
+	}
 	f.run.ans["launchctl bootstrap"] = answer{}
 	p, err := PlanInstall(f.opts(), f.sys)
 	if err != nil {
@@ -310,6 +313,9 @@ func TestInstallDarwin(t *testing.T) {
 		t.Fatalf("%v\n%s", err, b.String())
 	}
 	l := f.layout
+	if st, err := os.Stat(filepath.Join(l.Current(), "bin", "sb-relay")); err != nil || st.Mode().Perm() != 0755 {
+		t.Error("host relay not installed")
+	}
 	if got, _ := os.Readlink(l.Current()); got != filepath.Join("versions", "1.4.0") {
 		t.Errorf("current -> %q", got)
 	}

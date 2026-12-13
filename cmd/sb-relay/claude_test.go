@@ -137,3 +137,11 @@ func readRaw(t *testing.T, path string) []map[string]any {
 	}
 	return out
 }
+
+func TestClaudeHostArgs(t *testing.T) {
+	t.Setenv("SWITCHBOARD_HOST_WORKER", "1")
+	args := strings.Join(claudeArgs("s", "", nil), " ")
+	if strings.Contains(args, "setting-sources") || strings.Contains(args, "bypassPermissions") || !strings.Contains(args, "--permission-mode default") {
+		t.Fatal(args)
+	}
+}

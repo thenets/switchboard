@@ -56,12 +56,14 @@ func claudeArgs(session, model string, ask []string) []string {
 		"--input-format", "stream-json", "--output-format", "stream-json",
 		"--verbose", "--include-partial-messages",
 		"--session-id", session,
-		// Only the project's own settings: nothing of a user's setup.
-		"--setting-sources", "project",
 		"--permission-prompt-tool", "stdio"}
 	if model != "" {
 		argv = append(argv, "--model", model)
 	}
+	if os.Getenv("SWITCHBOARD_HOST_WORKER") == "1" {
+		return append(argv, "--permission-mode", "default")
+	}
+	argv = append(argv, "--setting-sources", "project")
 	if len(ask) == 0 {
 		return append(argv, "--permission-mode", "bypassPermissions")
 	}
@@ -130,8 +132,9 @@ func runClaude(r *relay, model string, ask []string) error {
 	if err != nil {
 		return err
 	}
-	logf, _ := os.Create("/tmp/claude-relay.log")
-	cmd.Stderr = logf
+	if os.Getenv("SWITCHBOARD_HOST_WORKER") != "1" {
+		cmd.Stderr, _ = os.Create("/tmp/claude-relay.log")
+	}
 	if err := cmd.Start(); err != nil {
 		return fmt.Errorf("starting claude: %w", err)
 	}

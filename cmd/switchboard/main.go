@@ -195,6 +195,7 @@ Remote machines (docs/machines.md):
   machines trust NAME                      check and pin its host key, then connect
   machines ls | check NAME | ack NAME W1   state, agents and warnings; probe again
   machines rm NAME [--stop-sessions --uninstall [--delete-logs]]
+  machines isolation this host|container  set where local workers run
   machines default NAME|this [HARNESS|-]  show or set the harness a session there
                                            runs when none is named ("this": this
                                            server; "-" clears it)
