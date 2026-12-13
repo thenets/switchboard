@@ -1,18 +1,23 @@
-# dist.toml: the server's releases on dist.thenets.org (docs/production.md,
-# "Step 6"), published with `make release-publish` through the dist tool
-# (~/projects/dist). Unlisted: reachable by URL, never on the site's index.
+# dist.toml: the server's page on dist.thenets.org: the install command
+# and docs (docs/dist-about.md), and optionally its releases (docs/
+# production.md, "Step 6"), published with `make release-publish` through
+# the dist tool (~/projects/dist). Releases themselves are built by the
+# GitHub release workflow and installed from GitHub Releases
+# (docs/install.md); the page is rolled out with `dist regen --app-config
+# dist.toml`. Unlisted: reachable by URL, never on the site's index.
 id = "switchboard"
 name = "Switchboard"
 description = "The Switchboard server: runs coding agents in sessions and serves the iPhone app."
+repository = "https://github.com/CHANGEME/switchboard"
 about = "docs/dist-about.md"
 unlisted = true
 appcast = false     # the macOS tarballs are a server, not a Sparkle app
 
 [platforms.macos]
-description = "A tarball per CPU (Apple silicon, Intel). Installed and updated by the server itself."
+description = "macOS on Apple silicon or Intel, with Colima for the agents' containers. Install with the command above; the server updates itself."
 
 [platforms.linux]
-description = "A tarball per CPU (x86_64, arm64). Installed and updated by the server itself."
+description = "Linux on x86_64 or arm64, with Docker. Install with the command above; the server updates itself. The container sandbox is macOS-only for now."
 
 [[artifact]]
 match = "switchboard-{version}-darwin-arm64.tar.gz"

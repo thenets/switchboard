@@ -8,7 +8,17 @@ CLI, and a main session (Claude) drives the workers for him.
 Design and plans live in OpenLinear, project "Switchboard" (TN-468 to TN-479).
 How the server talks to sessions: [docs/contract.md](docs/contract.md).
 
-## Try it
+## Install
+
+From a release, on macOS or Linux (details, update, uninstall and
+troubleshooting: [docs/install.md](docs/install.md)):
+
+```sh
+curl -fsSL https://github.com/CHANGEME/switchboard/releases/latest/download/install.sh | sh
+switchboard pair    # scan the QR code with the iPhone app
+```
+
+## Try it from source
 
 Needs Go, tmux and Docker (Colima here).
 

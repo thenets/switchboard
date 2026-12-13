@@ -1185,6 +1185,19 @@ the owner's call: it unpairs the iPhone.
 
 ## Step 6: releases on dist.thenets.org
 
+**Since TN-493, releases are built and published by GitHub Actions to
+GitHub Releases** (`.github/workflows/release.yml`; docs/install.md, "For
+the maintainer"), and servers read their feed there by default: the same
+signed dist schema-1 `manifest.json` (and `.sig`), uploaded as an asset of
+the latest release, so `<github>/<repo>/releases/latest/download/manifest.json`
+is a stable URL; the tarballs' URLs are `…/releases/download/v<version>/…`.
+`tools/release-manifest` writes and signs it with the site key (it refuses
+any other), `make release-sign` runs it locally. The repository is
+`RELEASE_REPO` in the Makefile, stamped into every build
+(`version.ReleaseRepo`); a build that names none (the placeholder) has no
+feed. dist stays an optional feed (`update.json`: `"source": "dist"`, the
+only one with `beta`), described below.
+
 Server releases are published to https://dist.thenets.org with the `dist`
 tool (`~/projects/dist`, git.thenets.org/luiz/dist), **unlisted**: the
 files, the signed manifests and a page at `/switchboard/` are there and
@@ -1416,11 +1429,14 @@ again, keep the package line, and run the tests.
 `~/.config/switchboard/update.json`, every field optional, read at start:
 
 ```json
-{"channel": "stable", "policy": "notify", "feed": "https://dist.thenets.org", "interval": "6h", "selftest_serve": true}
+{"policy": "notify", "source": "github", "repo": "<owner>/<name>", "interval": "6h", "selftest_serve": true}
+{"policy": "notify", "source": "dist", "feed": "https://dist.thenets.org", "channel": "beta"}
 ```
 
-`channel` `stable` (default) or `beta`; `policy` `notify` (default), `auto`
-or `off`; `interval` at least `10m`. The public key is compiled in (dist's
+`source` `github` (default: `repo`'s latest release, default the build's
+`RELEASE_REPO`; only `stable`) or `dist` (`feed`; `stable` or `beta`;
+naming `feed` alone means dist); `policy` `notify` (default), `auto` or
+`off`; `interval` at least `10m`. `auto` waits while a session is at work. The public key is compiled in (dist's
 `keys/dist.pub`, `update.SiteKey`); no file changes it.
 
 ### Checking
@@ -1466,7 +1482,10 @@ timeline (`update.check`, `update.download`, `update.staged`,
 
 ### Applying
 
-`POST /update/apply {"confirm", "app_build"}` checks the caller, the token,
+`POST /update/apply {"confirm", "app_build", "restart_anyway"}` first
+refuses with 409 `sessions_busy` and the list while sessions are starting,
+busy or waiting, unless `restart_anyway` (TN-493: the app's "Restart
+anyway", the CLI's second question or `--restart-anyway`). Then it checks the caller, the token,
 that nothing blocks it, the app's build, and that this server can restart
 itself: started by launchd as `org.thenets.switchboard` (`XPC_SERVICE_NAME`)
 or by systemd (`INVOCATION_ID`), and running from the `current` symlink.

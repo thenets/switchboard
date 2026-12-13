@@ -618,12 +618,17 @@ above. A second signal quits at once.
 
 docs/production.md, "Step 7" (internal/update).
 
-- `GET /update` (owner, main): `{"policy", "channel", "current":
+- `GET /update` (owner, main): `{"policy", "channel", "source", "feed", "current":
   {"version", "build", "commit"}, "min_app_build", "checking",
   "last_check", "last_error", "no_release", "available": {"version",
   "build", "commit", "published", "notes", "min_app_build", "api",
   "schema"}, "blocked", "warnings", "staged", "confirm", "apply":
-  {"state", "detail", "from", "to", "from_build", "to_build", "at"}}`.
+  {"state", "detail", "from", "to", "from_build", "to_build", "at"},
+  "busy_sessions": [{"id", "name", "agent", "status"}]}`. `source` is
+  `github` or `dist`, `feed` the manifest's URL (empty: this build names
+  no release repository). `busy_sessions` (owner only, omitted when
+  none) are the sessions starting, busy or waiting: an apply restarts the
+  server under them.
   `available` is a newer **build** on the channel, staged and checked;
   `blocked` says why it can't be applied; `min_app_build` (top level) is
   the running server's oldest supported app build. `confirm` is only in
@@ -632,16 +637,21 @@ docs/production.md, "Step 7" (internal/update).
   `rolled_back` or `failed` with the reason in `detail`.
 - `POST /update/check` (owner): checks the feed now and answers the
   status (a failed check is `last_error`, still 200).
-- `POST /update/apply` (owner only; `{"confirm", "app_build"}`): `202`
-  with the status once the apply has started; `403` for anyone else,
-  `409` with `{"error"}` when the token is stale, the update is blocked,
+- `POST /update/apply` (owner only; `{"confirm", "app_build",
+  "restart_anyway"}`): `202` with the status once the apply has started;
+  `403` for anyone else; `409` with `{"error", "code": "sessions_busy",
+  "busy_sessions"}` while sessions are at work and `restart_anyway` is
+  not true (the app asks "Restart anyway" and sends it again); `409` with
+  `{"error"}` when the token is stale, the update is blocked,
   the app is older than the release's `min_app_build`, an apply is
   already running, or the server was not started by the service. The
   server then restarts; the app polls `GET /update`. There is no action
   request kind for it, so the main session can't ask for it and a spoken
   "allow" can't approve it.
 - CLI: `switchboard update [status|check|apply] [--json] [--yes]
-  [--app-build N]`.
+  [--restart-anyway] [--app-build N]`. With sessions at work, `apply`
+  lists them and asks again (`--yes` does not answer that; without a
+  terminal it refuses unless `--restart-anyway`).
 
 ## Not yet
 
