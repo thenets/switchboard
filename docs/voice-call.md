@@ -511,8 +511,9 @@ read still cuts it, on purpose.
 
 A worker start the main session asks for waits for Luiz (the setting
 `main_starts_workers = ask`). In a call the app says "The main session
-wants to start opencode for <name>, in <folder>. Say approve or deny." and
-takes only the exact words approve / aprovar or deny / negar (bare "yes" is
+wants to start opencode for <name>, in <folder>. Say allow or deny." and
+takes only the exact words allow / approve / permitir / aprovar or deny /
+negar ("allow" is the word the main session tells him too; bare "yes" is
 too easy to pick up from the room). Anything else he says there is his
 turn: it is sent to the main session like any other (TN-495; a task he gave
 with the start used to be dropped), and the server still takes a short
@@ -521,7 +522,9 @@ takes the task too, sent to the new worker as its first message and queued
 until the start is approved (a denied start fails it). The answer goes through the owner API with
 `?prompt=start`: the server refuses it if the session now waits on another
 prompt, so a late "approve" can never answer a worker's own permission
-question. The main session itself still cannot approve anything.
+question. The main session itself still cannot approve anything. A tap on Allow or
+Deny while the call asks ends the question at once: its listen stops and
+nothing more is said about it (TN-497).
 
 The main session's screen also shows these pending starts with Approve /
 Deny (before, they only showed on the new worker's own screen).

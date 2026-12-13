@@ -182,7 +182,7 @@ final class CallTests: XCTestCase {
         call.start()
         await until("listening") { [self] in ear.parkedNow }
         line.push(.startPending(StartRequest(session: "s1", name: "scratch", agent: "opencode", folder: "switchboard-demo")))
-        await until("asked") { [self] in mouth.said.first?.contains("Say approve or deny") == true && ear.parkedNow }
+        await until("asked") { [self] in mouth.said.first?.contains("Say allow or deny") == true && ear.parkedNow }
         ear.say("Approve.")
         await until("approved") { [self] in line.answers.count == 1 }
         XCTAssertEqual(line.answers.first?.0, "s1")
@@ -223,6 +223,33 @@ final class CallTests: XCTestCase {
         await until("waiting for the reply") { [self] in call.phase == .waiting }
     }
 
+    /// TN-497: a tap on Allow while the call asks ends the question: the
+    /// listen stops, nothing more is said about it, and the call goes on.
+    func testATapOnAllowEndsTheQuestion() async {
+        call.start()
+        await until("listening") { [self] in ear.parkedNow }
+        line.push(.startPending(StartRequest(session: "s1", name: "api", agent: "claude", folder: "api")))
+        await until("asked") { [self] in mouth.said.count == 1 && ear.parkedNow && call.phase == .asking }
+        line.push(.startResolved(session: "s1"))
+        await until("a new listen") { [self] in ear.listens == 3 && ear.parkedNow && call.phase == .listening }
+        XCTAssertEqual(mouth.said.count, 1, "nothing more about the start: \(mouth.said)")
+        ear.say("Thanks")
+        await until("sent") { [self] in line.sent == ["Thanks"] }
+        XCTAssertTrue(line.answers.isEmpty)
+    }
+
+    /// TN-497: "allow" is the word the main session tells him to say.
+    func testAllowApprovesAStart() async {
+        call.start()
+        await until("listening") { [self] in ear.parkedNow }
+        line.push(.startPending(StartRequest(session: "s1", name: "api", agent: "claude", folder: "api")))
+        await until("asked") { [self] in mouth.said.count == 1 && ear.parkedNow }
+        ear.say("Allow.")
+        await until("approved") { [self] in line.answers.count == 1 }
+        XCTAssertEqual(line.answers.first?.1, true)
+        XCTAssertEqual(line.sent, [])
+    }
+
     func testEndPhraseEndsTheCall() async {
         ear.script = [.said("Hang up.")]
         call.start()
@@ -255,6 +282,10 @@ final class CallTests: XCTestCase {
     func testWords() {
         XCTAssertEqual(CallController.decision("Aprovar!"), true)
         XCTAssertEqual(CallController.decision("Deny."), false)
+        XCTAssertEqual(CallController.decision("Allow"), true)
+        XCTAssertEqual(CallController.decision("Allowed."), true)
+        XCTAssertEqual(CallController.decision("Permitir"), true)
+        XCTAssertEqual(CallController.decision("permito"), true)
         XCTAssertNil(CallController.decision("yes"))
         XCTAssertNil(CallController.decision("approve the thing"))
         XCTAssertTrue(CallController.isEndPhrase("End call."))

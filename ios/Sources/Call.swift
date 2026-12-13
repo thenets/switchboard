@@ -156,6 +156,8 @@ final class CallController {
     private var mainBusy = false
     private var starts: [StartRequest] = []
     private var askedStarts: Set<String> = []
+    /// The start `ask()` is asking about now.
+    private var askingNow: String?
     private var lastActivity: Date
     private var listenNow = false
     /// He talked over a reply: the next turn is his, at once and whole.
@@ -340,6 +342,12 @@ final class CallController {
             if !starts.contains(where: { $0.session == req.session }) { starts.append(req) }
         case let .startResolved(session):
             starts.removeAll { $0.session == session }
+            // Answered on the screen while the call asks about it (TN-497):
+            // the question is over, stop it and its listen.
+            if phase == .asking, askingNow == session {
+                mouth.stop()
+                ear.stop()
+            }
         case let .connected(up):
             online = up
             problem = up ? nil : "Reconnecting to the server…"
@@ -524,9 +532,11 @@ final class CallController {
     /// still takes a short "allow" there as approval (stop.go).
     private func ask(_ req: StartRequest) async {
         askedStarts.insert(req.session)
+        askingNow = req.session
+        defer { askingNow = nil }
         phase = .asking
         let what = req.name == req.folder ? req.name : "\(req.name), in \(req.folder),"
-        await mouth.say("The main session wants to start \(req.agent) for \(what). Say approve or deny.")
+        await mouth.say("The main session wants to start \(req.agent) for \(what). Say allow or deny.")
         guard phase != .ended, starts.contains(where: { $0.session == req.session }) else { return }
         phase = .asking
         partial = ""
@@ -534,8 +544,11 @@ final class CallController {
         Diag.shared.heard(Diag.kind(heard), ["asking": req.session], text: { if case let .said(t) = heard { t } else { nil } }())
         partial = ""
         guard phase != .ended else { return }
+        // Answered on the screen while he spoke (TN-497): nothing to say
+        // about it; a decision word is moot, anything else is his turn.
+        let open = starts.contains { $0.session == req.session }
         guard case let .said(text) = heard else {
-            if heard == .silence { await mouth.say("I'll leave it on the screen.") }
+            if heard == .silence, open { await mouth.say("I'll leave it on the screen.") }
             return
         }
         lastActivity = now()
@@ -546,6 +559,10 @@ final class CallController {
             return
         }
         if let allow = Self.decision(text) {
+            guard open else {
+                Diag.log("call.decision_moot", ["session": req.session])
+                return
+            }
             do {
                 try await line.answerStart(req.session, allow: allow)
                 starts.removeAll { $0.session == req.session }
@@ -590,11 +607,13 @@ final class CallController {
             .contains(normalized(text))
     }
 
-    /// true approve, false deny, nil anything else. Bare "yes"/"sim" don't
+    /// true allow/approve, false deny, nil anything else. "Allow" is the
+    /// word the main session and the prompt use (TN-497). Bare "yes"/"sim" don't
     /// count: too easy to pick up from the room.
     static func decision(_ text: String) -> Bool? {
         switch normalized(text) {
-        case "approve", "approved", "aprovar", "aprovado", "aprova", "aprovo": true
+        case "allow", "allowed", "approve", "approved", "permitir", "permitido", "permito", "permite",
+             "aprovar", "aprovado", "aprova", "aprovo": true
         case "deny", "denied", "negar", "nega", "negado", "nego": false
         default: nil
         }
