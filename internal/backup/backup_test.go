@@ -623,3 +623,16 @@ func TestServerAnswersPlainListener(t *testing.T) {
 		t.Error("a closed port answered")
 	}
 }
+
+func TestSSHGenerationExcluded(t *testing.T) {
+	s := newScratch(t)
+	write(t, filepath.Join(s.State, "ssh", "generation", "id_ed25519"), "synthetic", 0600)
+	for _, include := range []bool{false, true} {
+		r := s.create(t, func(o *Options) { o.IncludeSecrets = include })
+		for name := range entries(t, r.Path) {
+			if strings.Contains(name, "/ssh/") {
+				t.Fatal(name)
+			}
+		}
+	}
+}

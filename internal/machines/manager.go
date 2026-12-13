@@ -18,13 +18,16 @@ import (
 	"time"
 
 	"switchboard/internal/node"
+	"switchboard/internal/sshca"
 )
 
 // Config sets up a Manager.
 type Config struct {
-	StateDir string // machines.json, known_hosts, the ControlMaster sockets
-	NodeDir  string // the sb-node builds: <os>-<arch>/sb-node, SHA256SUMS, VERSION
-	Home     string // the server user's home (default: $HOME)
+	// Credentials resolves an enrolled machine's pinned server and CA.
+	Credentials *sshca.Store
+	StateDir    string // machines.json, known_hosts, the ControlMaster sockets
+	NodeDir     string // the sb-node builds: <os>-<arch>/sb-node, SHA256SUMS, VERSION
+	Home        string // the server user's home (default: $HOME)
 	// SSHConfig is read for suggestions only (default ~/.ssh/config).
 	SSHConfig string
 	// Agents are the agent commands each machine is probed for, by agent
@@ -203,12 +206,39 @@ func (m *Manager) seqs(name string) map[string]uint64 {
 	return map[string]uint64{}
 }
 
-func (m *Manager) transport(mm Machine) Transport {
+var errNeedsSetup = errors.New("Machine needs phone SSH setup.")
+
+func (mm Machine) needsSetup() bool {
+	return mm.SSHServer == "" || mm.SSHCA == ""
+}
+
+func (m *Manager) transport(mm Machine) (Transport, error) {
 	kh := m.st.knownHosts
 	if m.cfg.Transport != nil {
-		return m.cfg.Transport(mm, kh, m.ctl)
+		return m.cfg.Transport(mm, kh, m.ctl), nil
 	}
-	return SSH{Name: mm.Name, Host: mm.Host, Port: mm.Port, User: mm.User, Key: mm.Key, KnownHosts: kh, ControlDir: m.ctl}
+	if mm.needsSetup() || m.cfg.Credentials == nil {
+		return nil, errNeedsSetup
+	}
+	pair, err := m.cfg.Credentials.Current(mm.SSHServer, mm.SSHCA)
+	if err != nil {
+		return nil, err
+	}
+	check := func() error {
+		current, err := m.cfg.Credentials.Current(mm.SSHServer, mm.SSHCA)
+		if err != nil {
+			return err
+		}
+		if current != pair {
+			return errors.New("SSH certificate replaced")
+		}
+		return nil
+	}
+	return SSH{
+		Name: mm.Name, Host: mm.Host, Port: mm.Port, User: mm.User,
+		Key: pair.Key, Certificate: pair.Certificate, Generation: pair.Generation,
+		KnownHosts: kh, ControlDir: m.ctl, check: check,
+	}, nil
 }
 
 func (m *Manager) harnessNames() []string {
@@ -315,7 +345,15 @@ func (m *Manager) view(mm *Machine) View {
 			v.Unacked++
 		}
 	}
-	v.PublicKey, _ = PublicKey(mm.Key)
+	if m.cfg.Credentials != nil {
+		if mm.needsSetup() {
+			v.State, v.Reason = StateError, errNeedsSetup.Error()
+		}
+		return v
+	}
+	if mm.Key != "" && mm.SSHServer == "" {
+		v.PublicKey, _ = PublicKey(mm.Key)
+	}
 	v.AuthorizedKeys = "~/.ssh/authorized_keys"
 	if mm.User == "root" {
 		v.AuthorizedKeys = "/root/.ssh/authorized_keys"
@@ -380,6 +418,10 @@ type AddRequest struct {
 }
 
 func (m *Manager) resolveKey(key string) (string, bool, error) {
+	// The legacy add/edit form cannot authorize an account for the phone CA.
+	if m.cfg.Credentials != nil {
+		return "", false, errors.New("machine needs phone SSH enrollment")
+	}
 	def := DefaultKey(m.cfg.Home)
 	if key == "" {
 		if def == "" {
@@ -495,6 +537,9 @@ func (m *Manager) Edit(name string, req EditRequest) (View, error) {
 		return View{}, err
 	}
 	if req.Key != nil {
+		if next.SSHServer != "" {
+			return View{}, errors.New("enrolled machine uses phone SSH")
+		}
 		key, isDef, err := m.resolveKey(*req.Key)
 		if err != nil {
 			return View{}, err

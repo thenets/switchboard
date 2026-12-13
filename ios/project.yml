@@ -26,6 +26,7 @@ targets:
         # A voice conversation keeps going with the screen locked.
         UIBackgroundModes: [audio]
         UISupportedInterfaceOrientations: [UIInterfaceOrientationPortrait]
+        NSFaceIDUsageDescription: Approve 24 hours of SSH access to enrolled machine accounts.
         NSCameraUsageDescription: Switchboard uses the camera to scan the pairing code your Mac shows.
         CFBundleURLTypes:
           - CFBundleURLName: org.thenets.switchboard.pair

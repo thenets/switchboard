@@ -15,6 +15,8 @@ struct SwitchboardApp: App {
 /// the Camera app) always asks before it pairs, so another app can't quietly
 /// point this iPhone at another server.
 struct RootView: View {
+    @Environment(\.scenePhase) private var phase
+    @State private var ssh = SSHRenewal()
     @State private var api: API? = RootView.offline.map { API(conn: Connection(base: $0.url, pin: $0.pin), token: "offline") }
         ?? Pairing.load().map { API(conn: Connection(pairing: $0.0), token: $0.1) }
     @State private var pairing: Pairing? = RootView.offline ?? Pairing.load()?.0
@@ -49,6 +51,19 @@ struct RootView: View {
                     self.api = nil
                     self.pairing = nil
                 }
+                .environment(ssh)
+                .overlay(alignment: .bottom) {
+                    if let prompt = ssh.prompt {
+                        Text(prompt)
+                            .font(.callout)
+                            .padding()
+                            .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 16))
+                            .padding()
+                    }
+                }
+                .onChange(of: phase, initial: true) { _, value in
+                    ssh.scene(value, api: api, pairing: pairing)
+                }
             } else {
                 PairView(incoming: incoming) { p, token in
                     pairing = p
@@ -56,6 +71,15 @@ struct RootView: View {
                     incoming = nil
                 }
             }
+        }
+        .onChange(of: pairing?.device) { _, device in
+            if device == nil {
+                ssh.stop()
+                ssh = SSHRenewal()
+            }
+        }
+        .onChange(of: trust.keyChanged) { _, changed in
+            if changed { ssh.stop() }
         }
         // Diagnostics go to the paired server (Diag.swift).
         .task(id: api?.conn.base) { Diag.configure(api: api) }

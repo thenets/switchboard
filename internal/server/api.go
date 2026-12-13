@@ -740,6 +740,7 @@ func (s *Server) Handler() http.Handler {
 		}
 		return s.cfg.Machines
 	}
+	s.sshRoutes(handle)
 	handle("GET /machines", read, func(w http.ResponseWriter, r *http.Request) {
 		if h := hub(w); h != nil {
 			if callerOf(r).Role == auth.Owner {

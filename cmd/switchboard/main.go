@@ -36,6 +36,7 @@ import (
 	"switchboard/internal/logx"
 	"switchboard/internal/machines"
 	"switchboard/internal/server"
+	"switchboard/internal/sshca"
 	"switchboard/internal/tlsx"
 	"switchboard/internal/version"
 )
@@ -78,6 +79,7 @@ Clients:
   join PAIRING-LINK [--name NAME]          pair this CLI with a server elsewhere
   devices                                  list paired clients
   revoke DEVICE                            unpair a client; its token stops working
+  ssh-confirm [DEVICE SHA256:FINGERPRINT]  show or confirm the signing phone here
   cert rotate [--yes]                      give the server a new TLS key now; every
                                            paired device must pair again
 
@@ -308,6 +310,22 @@ func main() {
 		err = cmdDevices()
 	case "revoke":
 		err = cmdRevoke(args)
+	case "ssh-confirm":
+		fs := flag.NewFlagSet("ssh-confirm", flag.ContinueOnError)
+		state := fs.String("state", defaultStateDir(), "server state directory")
+		if err = fs.Parse(args); err == nil {
+			if fs.NArg() == 0 {
+				var proposal sshca.Binding
+				proposal, err = sshca.Proposal(*state)
+				if err == nil {
+					fmt.Printf("Compare with the signing iPhone before confirming.\nDevice %s\nCA %s\n", proposal.Device, proposal.Fingerprint)
+				}
+			} else if fs.NArg() != 2 {
+				err = errors.New("usage: switchboard ssh-confirm [--state DIR] DEVICE SHA256:FINGERPRINT")
+			} else {
+				err = sshca.Confirm(*state, fs.Arg(0), fs.Arg(1))
+			}
+		}
 	case "cert":
 		err = cmdCert(args)
 	case "vocab":
@@ -551,7 +569,19 @@ func serve(args []string) (err error) {
 	if *nodeDir == "" {
 		*nodeDir = defaultNodeDir(exe)
 	}
-	mgr, err := machines.New(machines.Config{StateDir: *state, NodeDir: *nodeDir, Agents: agentCmds,
+	credentials, err := sshca.Open(*state, time.Now, func(id string) bool {
+		for _, d := range store.Devices() {
+			if d.ID == id && d.Role == auth.Owner {
+				return true
+			}
+		}
+		return false
+	})
+	if err != nil {
+		slog.Error("machine SSH disabled", "err", err)
+		credentials = nil
+	}
+	mgr, err := machines.New(machines.Config{Credentials: credentials, StateDir: *state, NodeDir: *nodeDir, Agents: agentCmds,
 		Log:         slog.NewLogLogger(slog.Default().Handler().WithAttrs([]slog.Attr{slog.String("part", "machines")}), slog.LevelInfo),
 		ForceSchema: *forceSchema})
 	if err != nil {
@@ -599,6 +629,7 @@ func serve(args []string) (err error) {
 		ChannelsDir: *channelsDir,
 		AllowHost:   *allowHost,
 		Auth:        store,
+		SSH:         credentials,
 		Pin:         pin,
 		RotateTLS:   rotateTLS,
 		RemoteURLs:  listeners.RemoteURLs,
@@ -620,6 +651,9 @@ func serve(args []string) (err error) {
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
+	if credentials != nil {
+		go credentials.Run(ctx)
+	}
 	mgr.Start(srv)
 	defer mgr.Stop()
 	runDone := make(chan struct{})

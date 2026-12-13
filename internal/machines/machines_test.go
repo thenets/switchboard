@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"switchboard/internal/node"
+	"switchboard/internal/sshca"
 )
 
 // local is a Transport that runs commands on this computer, as a machine
@@ -497,5 +498,59 @@ func TestEditDefaultHarness(t *testing.T) {
 	}
 	if v, err = m.Edit("lab", EditRequest{DefaultHarness: s("")}); err != nil || v.DefaultHarness != "" {
 		t.Fatalf("clear: %+v %v", v, err)
+	}
+}
+
+func TestCertificateTransport(t *testing.T) {
+	t.Setenv("SSH_AUTH_SOCK", "fake")
+	t.Setenv("SSH_AGENT_PID", "123")
+	t.Setenv("SSH_ASKPASS", "fake")
+	for _, v := range sshEnv() {
+		if strings.HasPrefix(v, "SSH_AUTH_SOCK=") || strings.HasPrefix(v, "SSH_AGENT_PID=") || strings.HasPrefix(v, "SSH_ASKPASS") {
+			t.Error("inherited SSH environment")
+		}
+	}
+	s := SSH{Name: "lab", Host: "example.com", Port: 22, User: "owner", Key: "/g/id_ed25519", Certificate: "/g/id_ed25519-cert.pub", Generation: "one", KnownHosts: "/kh", ControlDir: "/cm"}
+	for _, args := range [][]string{s.Args("true"), s.sftpArgs()} {
+		a := strings.Join(args, " ")
+		for _, v := range []string{"IdentityAgent=none", "PreferredAuthentications=publickey", "PubkeyAcceptedAlgorithms=ssh-ed25519-cert-v01@openssh.com", "IdentityFile=/g/id_ed25519", "CertificateFile=/g/id_ed25519-cert.pub", "StrictHostKeyChecking=yes", "IdentitiesOnly=yes", "HostKeyAlias=switchboard-lab"} {
+			if !strings.Contains(" "+a+" ", " "+v+" ") {
+				t.Error(v, a)
+			}
+		}
+		if strings.Count(a, "IdentityFile=") != 1 || strings.Count(a, "PubkeyAcceptedAlgorithms=") != 1 {
+			t.Fatal(a)
+		}
+	}
+	first := strings.Join(s.Args("true"), " ")
+	s.Generation = "two"
+	if first == strings.Join(s.Args("true"), " ") {
+		t.Fatal("shared socket")
+	}
+}
+
+func TestNoLegacyIdentityFallback(t *testing.T) {
+	dir := t.TempDir()
+	store, err := sshca.Open(dir, time.Now, func(string) bool { return true })
+	if err != nil {
+		t.Fatal(err)
+	}
+	m, err := New(Config{Home: dir, StateDir: dir, Credentials: store})
+	if err != nil {
+		t.Fatal(err)
+	}
+	mm := Machine{Name: "lab", Host: "example.com", Key: filepath.Join(dir, "legacy")}
+	if tr, err := m.transport(mm); err == nil || tr != nil {
+		t.Fatal("accepted legacy login")
+	}
+	if view := m.view(&mm); view.State != StateError || !strings.Contains(view.Reason, "setup") || view.PublicKey != "" {
+		t.Fatal(view)
+	}
+	mm.SSHServer, mm.SSHCA = "server", "fingerprint"
+	if tr, err := m.transport(mm); err == nil || tr != nil {
+		t.Fatal("fell back after credential failure")
+	}
+	if err := (SSH{Key: mm.Key}).valid(); err == nil {
+		t.Fatal("accepted bare key")
 	}
 }

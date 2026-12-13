@@ -45,10 +45,12 @@ type Stream interface {
 // of docs/machines.md §3, whatever the user's SSH config says: the config
 // is never read at connect time (-F /dev/null).
 type SSH struct {
-	Name, Host, User, Key string
-	Port                  int
-	KnownHosts            string // the server's own file of pinned keys
-	ControlDir            string // where the ControlMaster socket lives
+	Name, Host, User, Key   string
+	Certificate, Generation string
+	check                   func() error
+	Port                    int
+	KnownHosts              string // the server's own file of pinned keys
+	ControlDir              string // where the ControlMaster socket lives
 }
 
 // Alias is the name the machine's host key is pinned under, so two
@@ -56,6 +58,11 @@ type SSH struct {
 func Alias(name string) string { return "switchboard-" + name }
 
 func (s SSH) opts() []string {
+	socket := s.Name
+	if s.Generation != "" {
+		sum := sha256.Sum256([]byte(s.Name + "/" + s.Generation))
+		socket = fmt.Sprintf("%x", sum[:16])
+	}
 	return []string{
 		"-F", "/dev/null",
 		"-o", "BatchMode=yes",
@@ -66,13 +73,17 @@ func (s SSH) opts() []string {
 		"-o", "ProxyCommand=none",
 		"-o", "IdentitiesOnly=yes",
 		"-o", "IdentityFile=" + s.Key,
+		"-o", "CertificateFile=" + s.Certificate,
+		"-o", "IdentityAgent=none",
+		"-o", "PreferredAuthentications=publickey",
+		"-o", "PubkeyAcceptedAlgorithms=ssh-ed25519-cert-v01@openssh.com",
 		"-o", "UserKnownHostsFile=" + s.KnownHosts,
 		"-o", "GlobalKnownHostsFile=/dev/null",
 		"-o", "StrictHostKeyChecking=yes",
 		"-o", "UpdateHostKeys=no",
 		"-o", "HostKeyAlias=" + Alias(s.Name),
 		"-o", "ControlMaster=auto",
-		"-o", "ControlPath=" + filepath.Join(s.ControlDir, s.Name),
+		"-o", "ControlPath=" + filepath.Join(s.ControlDir, socket),
 		"-o", "ControlPersist=60",
 		"-o", "ServerAliveInterval=5",
 		"-o", "ServerAliveCountMax=3",
@@ -113,12 +124,17 @@ func (s SSH) cmd(ctx context.Context, remote string) *exec.Cmd {
 	return c
 }
 
-// sshEnv keeps the agent socket (a key with a passphrase may be unlocked
-// there) but nothing that would make ssh ask a person.
+// No agent or interactive authentication on machine connections.
+func (s SSH) valid() error {
+	if s.check == nil || s.Key == "" || s.Certificate == "" || s.Generation == "" {
+		return errors.New("missing SSH certificate generation")
+	}
+	return s.check()
+}
 func sshEnv() []string {
 	var env []string
 	for _, kv := range os.Environ() {
-		if strings.HasPrefix(kv, "SSH_ASKPASS") || strings.HasPrefix(kv, "DISPLAY=") {
+		if strings.HasPrefix(kv, "SSH_AUTH_SOCK=") || strings.HasPrefix(kv, "SSH_AGENT_PID=") || strings.HasPrefix(kv, "SSH_ASKPASS") || strings.HasPrefix(kv, "DISPLAY=") {
 			continue
 		}
 		env = append(env, kv)
@@ -127,10 +143,16 @@ func sshEnv() []string {
 }
 
 func (s SSH) runRemote(ctx context.Context, remote string) ([]byte, error) {
+	if err := s.valid(); err != nil {
+		return nil, err
+	}
 	var out, errb bytes.Buffer
 	c := s.cmd(ctx, remote)
 	c.Stdout, c.Stderr = &out, &errb
 	if err := c.Run(); err != nil {
+		if e := s.valid(); e != nil {
+			return out.Bytes(), e
+		}
 		return out.Bytes(), &SSHError{Err: err, Stderr: errb.String()}
 	}
 	return out.Bytes(), nil
@@ -163,6 +185,9 @@ func (st *sshStream) Close() error {
 }
 
 func (s SSH) Stream(argv []string) (Stream, error) {
+	if err := s.valid(); err != nil {
+		return nil, err
+	}
 	c := s.cmd(context.Background(), ShellJoin(argv))
 	in, err := c.StdinPipe()
 	if err != nil {
@@ -180,18 +205,26 @@ func (s SSH) Stream(argv []string) (Stream, error) {
 	return &sshStream{c: c, in: in, out: out, errb: errb}, nil
 }
 
+func (s SSH) sftpArgs() []string { return append(s.opts(), "-b", "-", "--", s.Host) }
+
 // Upload uses SFTP, which every OpenSSH server (Windows' included) offers.
 func (s SSH) Upload(ctx context.Context, local, remote string) error {
 	if strings.ContainsAny(local+remote, "\"\n") {
 		return errors.New("a path with a quote or newline can't be uploaded")
 	}
-	args := append(s.opts(), "-b", "-", "--", s.Host)
+	if err := s.valid(); err != nil {
+		return err
+	}
+	args := s.sftpArgs()
 	c := exec.CommandContext(ctx, "sftp", args...)
 	c.Env = sshEnv()
 	c.Stdin = strings.NewReader(fmt.Sprintf("put \"%s\" \"%s\"\n", local, remote))
 	var errb bytes.Buffer
 	c.Stderr = &errb
 	if err := c.Run(); err != nil {
+		if e := s.valid(); e != nil {
+			return e
+		}
 		return &SSHError{Err: err, Stderr: errb.String()}
 	}
 	return nil
@@ -202,6 +235,7 @@ func (s SSH) Close() {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	c := exec.CommandContext(ctx, "ssh", append(s.opts(), "-O", "exit", "--", s.Host)...)
+	c.Env = sshEnv()
 	_ = c.Run()
 }
 

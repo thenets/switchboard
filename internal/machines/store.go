@@ -20,12 +20,14 @@ import (
 // Machine is one remote machine's configuration, kept in machines.json.
 // It holds no secret: the key is a path to a file on the server.
 type Machine struct {
-	Name  string   `json:"name"`
-	Host  string   `json:"host"`
-	Port  int      `json:"port"`
-	User  string   `json:"user"`
-	Key   string   `json:"key"`
-	Roots []string `json:"roots"`
+	Name      string   `json:"name"`
+	Host      string   `json:"host"`
+	Port      int      `json:"port"`
+	User      string   `json:"user"`
+	Key       string   `json:"key"` // legacy setup only
+	SSHServer string   `json:"ssh_server,omitempty"`
+	SSHCA     string   `json:"ssh_ca,omitempty"`
+	Roots     []string `json:"roots"`
 	// KeyDefault: the key is the server user's default key (W11).
 	KeyDefault bool `json:"key_default,omitempty"`
 	// Pinned host key (also written to the server's own known_hosts).

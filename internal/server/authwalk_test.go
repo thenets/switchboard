@@ -29,6 +29,8 @@ func TestEveryRouteRefusesUnpairedCallers(t *testing.T) {
 	if err := store.Revoke(dev.ID); err != nil {
 		t.Fatal(err)
 	}
+	main, _, _ := store.Issue("main", auth.Main)
+	sshRoutes := 0
 	h := s.Handler()
 	routes := s.Routes()
 	if len(routes) < 50 {
@@ -39,6 +41,18 @@ func TestEveryRouteRefusesUnpairedCallers(t *testing.T) {
 	for _, rt := range routes {
 		method, path, _ := strings.Cut(rt, " ")
 		path = strings.ReplaceAll(wild.ReplaceAllString(path, "x"), "...", "")
+		if strings.HasPrefix(path, "/ssh/") {
+			sshRoutes++
+			for role, tok := range map[string]string{"main": main, "agent": store.AgentToken("test")} {
+				r := httptest.NewRequest(method, path, nil)
+				r.Header.Set("Authorization", "Bearer "+tok)
+				w := httptest.NewRecorder()
+				h.ServeHTTP(w, r)
+				if w.Code != 403 {
+					t.Errorf("%s: %s got %d", rt, role, w.Code)
+				}
+			}
+		}
 		for _, c := range []struct{ who, header string }{
 			{"no token", ""},
 			{"wrong token", "Bearer sbt_not-a-real-token"},
@@ -47,7 +61,7 @@ func TestEveryRouteRefusesUnpairedCallers(t *testing.T) {
 			{"not bearer", "Basic dXNlcjpwYXNz"},
 		} {
 			r := httptest.NewRequest(method, path, bytes.NewBufferString(`{"code":"WRONGWRO"}`))
-			r.RemoteAddr = "192.168.1.50:50000" // a device on the LAN
+			r.RemoteAddr = "192.0.2.50:50000" // a device on the LAN
 			if c.header != "" {
 				r.Header.Set("Authorization", c.header)
 			}
@@ -64,6 +78,9 @@ func TestEveryRouteRefusesUnpairedCallers(t *testing.T) {
 		if rt == "POST /pair/claim" || rt == "GET /health" {
 			publicRoutes++
 		}
+	}
+	if sshRoutes != 4 {
+		t.Errorf("walked %d SSH routes", sshRoutes)
 	}
 	if publicRoutes != 2 {
 		t.Errorf("the walk missed POST /pair/claim or GET /health (%d of 2)", publicRoutes)

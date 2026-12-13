@@ -29,6 +29,7 @@ import (
 	"switchboard/internal/host"
 	"switchboard/internal/machines"
 	"switchboard/internal/native"
+	"switchboard/internal/sshca"
 )
 
 // StandingInstruction goes in front of the first message a session gets.
@@ -94,6 +95,7 @@ type Config struct {
 	ResubmitAfter time.Duration
 	// Auth checks every API call's token; nil (tests only) lets all in.
 	Auth *auth.Store
+	SSH  *sshca.Store
 	// Pin is the server's TLS key pin, and RemoteURLs where devices reach
 	// it now (the listeners follow the interfaces): both go into pairing
 	// codes. RemoteURLs may be nil.

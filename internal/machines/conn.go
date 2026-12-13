@@ -138,7 +138,11 @@ func (c *conn) run() {
 	defer close(c.done)
 	backoff := c.m.cfg.Retry
 	for {
-		err := c.session()
+		var changed <-chan struct{}
+		if store := c.m.cfg.Credentials; store != nil {
+			changed = store.Changed()
+		}
+		err := c.session(changed)
 		select {
 		case <-c.stop:
 			c.closeLinks()
@@ -165,6 +169,7 @@ func (c *conn) run() {
 			return
 		case <-c.poke:
 			backoff = c.m.cfg.Retry
+		case <-changed:
 		case <-time.After(wait):
 		}
 	}
@@ -220,10 +225,13 @@ func (c *conn) hostKeyChanged() {
 }
 
 // session connects once and serves until the connection is lost.
-func (c *conn) session() error {
+func (c *conn) session(changed <-chan struct{}) error {
 	m, ok := c.m.machineCopy(c.name)
 	if !ok {
 		return errors.New("removed")
+	}
+	if c.m.cfg.Credentials != nil && m.needsSetup() {
+		return c.fail(errNeedsSetup)
 	}
 	if m.HostKey == "" {
 		c.setState(StateUntrusted, "trust its host key first (switchboard machines trust "+m.Name+")")
@@ -233,7 +241,10 @@ func (c *conn) session() error {
 	if st != StateReconnecting {
 		c.setState(StateConnecting, "")
 	}
-	tr := c.m.transport(m)
+	tr, err := c.m.transport(m)
+	if err != nil {
+		return c.fail(err)
+	}
 	c.mu.Lock()
 	c.tr = tr
 	c.mu.Unlock()
@@ -320,7 +331,7 @@ func (c *conn) session() error {
 			s.MachineEvent(c.name, "back", c.name+": back, resynced")
 		}
 	}
-	return c.follow(cur, tr, bin, seqs)
+	return c.follow(cur, tr, bin, seqs, changed)
 }
 
 func parseUname(out string) (osName, arch, home string, err error) {
@@ -453,13 +464,16 @@ func (c *conn) reportGone(seqs map[string]uint64) {
 
 // follow keeps the heartbeat until the current daemon's link drops. An
 // older daemon that exits hands its ended sessions to the current one.
-func (c *conn) follow(cur *link, tr Transport, bin string, seqs map[string]uint64) error {
+func (c *conn) follow(cur *link, tr Transport, bin string, seqs map[string]uint64, changed <-chan struct{}) error {
 	beat := time.NewTicker(c.m.cfg.Heartbeat)
 	defer beat.Stop()
 	for {
 		select {
 		case <-c.stop:
 			return nil
+		case <-changed:
+			tr.Close()
+			return c.fail(errLost)
 		case <-cur.dead:
 			return c.fail(errLost)
 		case <-c.poke:
@@ -529,6 +543,11 @@ func (c *conn) closeLinks() {
 func (c *conn) linkFor(session string) (*link, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	if tr, ok := c.tr.(SSH); ok {
+		if err := tr.valid(); err != nil {
+			return nil, err
+		}
+	}
 	if c.state != StateOnline {
 		return nil, fmt.Errorf("%s is not connected (%s): %w", c.name, c.state, errLost)
 	}
