@@ -612,7 +612,7 @@ shows a voice conversation running while the **Tasks** tab is open.
 
 **Decided by Luiz**: while voice mode is active, **every screen except the main
 chat ("Everything")** shows the "Voice mode is active" row above the top bar. That
-includes channel chats, Tasks, Make, and full-screen pages such as the session page
+includes channel chats, Tasks, and full-screen pages such as the session page
 and the Sessions cover. Partial sheets (Add to chat, More, Customize …) don't draw
 their own row; it stays on the page behind them. The main chat keeps the
 in-composer voice UI (2.5): the orb above the input and "+ Message Switchboard ·
@@ -655,7 +655,7 @@ active" replace the + and the placeholder. The × turns `warningSalmon`.
   composer-owned environment object injected there), not inside `Composer`. Today it
   is a `@State` inside `Composer` and dies with the chat view.
 - **Placement.** Main chat: the orb and the in-composer bar (2.5), no top row. Every
-  other screen (channel chats, Tasks, Make, the session page, the Sessions cover):
+  other screen (channel chats, Tasks, the session page, the Sessions cover):
   the top row, and that screen's own input (e.g. "Add a task…", a channel's
   "Message") stays as it is, with no orb.
 - **Mic** toggles mute/unmute (`call.muted`). Its muted glyph isn't shown; use

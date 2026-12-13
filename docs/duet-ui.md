@@ -60,7 +60,7 @@ The font is the system font; text sizes are read from the video
 | 86–98 | **"+" → Add to chat sheet**: × "Add to chat", a Photos tab; a Photos banner; Camera; Add files; Plugins ›; Skills ›; New session ›. |
 | 104–110 | **Tasks tab**: "Tasks" title; an "All channels ⌄" filter with search; sections Important · 2, Suggested · 4 with Start buttons, "Show 1 more", Can wait · 1, Scheduled · 1, Resolved · 2; an "Add a task…" field with a mic. |
 | 112–118 | **Task page**: title, ⟳ … ×, a summary, "Last updated", "What … is doing" (a checklist with states), "Decisions and updates" (a timeline), "Add a reply". |
-| 120–122 | **Make tab**: a grid of cards, then "Recent ⌄ · All types ⌄" with search, file rows (an icon, name, "MD · 20 h ago", …) and an orange + button. |
+| 120–122 | **Make tab** (not built: removed in TN-501): a grid of cards, then "Recent ⌄ · All types ⌄" with search, file rows (an icon, name, "MD · 20 h ago", …) and an orange + button. |
 | 124–128 | **Sessions sheet**: × "Sessions" ⟳; "+ New session"; "Needs input" and "Your turn" sections of </> rows with a title and "Stopped 12 min ago · sandbox". |
 | 130 | **Sidebar** opening from the left. |
 | 132–142 | **Channel chat "dednets"**: "Connect forge to the DedNets c… · Needs input" rows, quick-reply chips ("↳ Push and deploy", "↳ Not yet"), orange user bubbles. |
@@ -80,7 +80,7 @@ your own file.
 | chat | Chrome.swift (TopBar, TabBar), ChatScreen.swift, Floating.swift (the floating card + the enlarged modal; keep TerminalView working), UITests/FloatingUITests.swift |
 | composer | Composer.swift (all input states + the Add to chat sheet), VoiceMode.swift (orb, ended row), UITests/VoiceModeUITests.swift |
 | sidebar | Sidebar.swift (the sidebar, long-press menu, Instructions, Customize, AccessSheet) |
-| tasks | TasksTab.swift (with the task page), MakeTab.swift |
+| tasks | TasksTab.swift (with the task page) |
 | sessions | SessionsSheet.swift (the sheet, SessionPage, the More sheet), UITests/RenameUITests.swift |
 
 **Interfaces fixed by AppShell.swift:**
@@ -88,7 +88,7 @@ your own file.
 - `ChatScreen(api:channel:)`;
 - `Composer(api:sessionID:channelID:placeholder:onSent:)`;
 - `SidebarView(api:selected:close:)`, `AccessSheet()`;
-- `TasksTab(api:)`, `MakeTab()`;
+- `TasksTab(api:)`;
 - `SessionsSheet(api:open:)`, `SessionPage(api:sessionID:)`.
 
 Don't change these signatures. The old views (SessionsView, SessionView,

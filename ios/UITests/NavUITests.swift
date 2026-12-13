@@ -20,9 +20,9 @@ final class NavUITests: XCTestCase {
         let menu = app.buttons["Channels"].firstMatch
         XCTAssertGreaterThan(menu.frame.minY, row.frame.maxY, "top bar below the row")
 
-        // Make: still there.
-        app.buttons["Make"].firstMatch.tap()
-        XCTAssertTrue(row.waitForExistence(timeout: 3), "voice row on Make")
+        // Sessions: still there.
+        app.buttons["Sessions"].firstMatch.tap()
+        XCTAssertTrue(row.waitForExistence(timeout: 3), "voice row on Sessions")
 
         // The pill goes back to the main chat, where the row isn't drawn.
         row.tap()
@@ -34,6 +34,19 @@ final class NavUITests: XCTestCase {
         XCTAssertTrue(row.waitForExistence(timeout: 3))
         app.buttons["voiceRowEnd"].tap()
         XCTAssertTrue(wait(3) { !row.exists }, "× ends it")
+    }
+
+    /// TN-501: the tab bar is Chat, Tasks and Sessions; SB_TAB=make, the
+    /// removed tab's name, opens the main chat.
+    func testNoMakeTabAndMakeOpensChat() throws {
+        let app = XCUIApplication()
+        app.launchEnvironment = ["SB_TAB": "make"]
+        app.launch()
+        XCTAssertTrue(app.buttons["Switchboard"].firstMatch.waitForExistence(timeout: 15), "the logo: main chat")
+        XCTAssertTrue(app.buttons["Chat"].firstMatch.exists)
+        XCTAssertTrue(app.buttons["Tasks"].firstMatch.exists)
+        XCTAssertTrue(app.buttons["Sessions"].firstMatch.exists)
+        XCTAssertFalse(app.buttons["Make"].exists, "no Make tab")
     }
 
     /// In a channel (not only Everything) the conversation's controls stay

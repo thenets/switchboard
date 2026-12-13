@@ -328,7 +328,7 @@ written atomically as today.
 | `POST /schedules/{id}/pause` | drive | |
 | `POST /schedules/{id}/resume` | drive | the main session only for a schedule it paused itself |
 | `DELETE /schedules/{id}` | owner | the main session asks (`schedule.delete` request) |
-| `GET /files/recent?limit=N` | owner | the Make tab: files changed lately in the sessions' and channels' git folders (status plus commits on HEAD in the last 14 days, read through `safeGitDir`), newest first: `[{path, rel, name, folder, change, modified, session, session_name, agent, channel}]` (docs/design/tasks.md §9.4) |
+| `GET /files/recent?limit=N` | owner | no app caller since the Make tab was removed (TN-501); it was the Make tab's list: files changed lately in the sessions' and channels' git folders (status plus commits on HEAD in the last 14 days, read through `safeGitDir`), newest first: `[{path, rel, name, folder, change, modified, session, session_name, agent, channel}]` (docs/design/tasks.md §9.4) |
 | `PUT /settings` | owner | gains `session_policy` (`auto`, `continue`, `new`); an empty field keeps its value |
 
 The CLI gains `channels`, `channel new|send|stop|archive|unarchive|delete|approve|deny|merge|tasks`,

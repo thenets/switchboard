@@ -311,7 +311,7 @@ one: he does these things himself.
 | Settings (`main_starts_workers`, session policy, voice cleanup, retention) | `PUT /settings` | owner only | Main must not widen its own rights. |
 | Profile | `POST /profile` | owner only (main reads it) | His. |
 | Machines: add, change, trust, remove, check, ack | `/machines…` | owner only (main reads names and states) | Security. |
-| Recent files (Make tab) | `GET /files/recent` | owner only | Paths of his files. |
+| Recent files (was the Make tab's, removed in TN-501; no app caller now) | `GET /files/recent` | owner only | Paths of his files. |
 | **Teach a mishearing** | `POST /vocab/fixes` / `vocab fix` | **main can, its own project only** (`heard_as`, an outbox line, no route) | A pair (heard, meant) swapped in his later spoken messages to it; he can see and drop them (`vocab`, `vocab forget`). Read or drop a list: owner only (docs/vocab.md). |
 
 ### Action requests

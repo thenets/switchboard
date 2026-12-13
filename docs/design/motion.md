@@ -182,7 +182,7 @@ rms in progress units, for the token's spring with the best start offset.
 | Sessions cover (ses 1) | 0.51 / 0.16 | `motion.cover` | ≈0.005 |
 | Sidebar open (nav 6.1, fnd) | 0.44 / 0.1 | `motion.panel` | 0.006–0.007 |
 | Sidebar close (nav 6.2) | 0.39 / 0.06 | `motion.panel` | 0.007 |
-| Tab pages: Make (tasks 6.7) | 0.38 / 0.04 | `motion.panel` | 0.006 |
+| Tab pages: Make (tasks 6.7; tab removed, TN-501) | 0.38 / 0.04 | `motion.panel` | 0.006 |
 | Tab pages: Tasks (tasks 6.1) | 0.39 / 0.02 | `motion.panel` | 0.021 |
 | Tab indicator (nav 6.3) | 0.51 / 0.16 | `motion.tab` (0.5/0.15) | ≈0.016 |
 | Modal expand (chat 6.7) | 0.47 / 0.16 | `motion.panel` | 0.012 |

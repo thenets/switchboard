@@ -64,7 +64,7 @@ final class ThemeTokensTests: XCTestCase {
         XCTAssertEqual(Theme.radiusSheetBottom, 54)
         XCTAssertEqual(Theme.marginScreen, 16)
         XCTAssertEqual(Theme.sizeComposer, 52)
-        XCTAssertEqual(Theme.sizeTabBar, CGSize(width: 302, height: 60))
+        XCTAssertEqual(Theme.sizeTabBar, CGSize(width: 204, height: 60))
     }
 
     func testMotion() {

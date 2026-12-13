@@ -122,11 +122,9 @@ enum Theme {
 
     static let accent = Color(hex: 0xD46A4D)
     static let accentBright = Color(hex: 0xEA754F)
-    static let accentButton = Color(hex: 0xBE5437)
     static let accentDot = Color(hex: 0xB05035)
     static let accentNeedsLow = Color(hex: 0x893E2A)
     static let accentNeedsHigh = accentDot
-    static let accentDeepFill = Color(hex: 0x2F130C)
     static let link = Color(hex: 0x619BEA)
     /// The link underline's opacity over `link`.
     static let linkUnderlineOpacity: Double = 0.45
@@ -255,7 +253,9 @@ enum Theme {
     static let sizeLogoButton: CGFloat = 64
     static let sizeBigLogo: CGFloat = 96
     static let sizeComposer: CGFloat = 52
-    static let sizeTabBar = CGSize(width: 302, height: 60)
+    /// Two 98 pt segments, Chat and Tasks, inset 4 + 2 (TN-501: was 302,
+    /// three segments, with Make).
+    static let sizeTabBar = CGSize(width: 204, height: 60)
     /// The tab bar's selected capsule, inset 4 / 6.
     static let sizeTabSelected = CGSize(width: 98, height: 48)
     static let sizeLaptopButton: CGFloat = 60
@@ -459,4 +459,12 @@ enum Motion {
 }
 
 /// Which bottom tab is showing.
-enum DuetTab: Hashable { case chat, tasks, make, sessions }
+enum DuetTab: String, CaseIterable, Hashable {
+    case chat, tasks, sessions
+
+    /// A tab from a saved or passed-in name (`SB_TAB`, a link): an unknown
+    /// one, such as "make" from before TN-501 removed that tab, is Chat.
+    init(saved name: String?) {
+        self = name.flatMap(DuetTab.init(rawValue:)) ?? .chat
+    }
+}

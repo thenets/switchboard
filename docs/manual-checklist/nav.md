@@ -7,10 +7,10 @@ On the iPhone (iOS 26+), paired.
    never shrinks.
 2. **Top scrim.** Scroll the chat so a message passes under the top bar: it fades out
    from about the bar's bottom to y≈111 and is hidden above, without blur.
-3. **Tab bar.** System glass tab bar: Chat / Tasks / Make / Sessions. The Tasks glyph
+3. **Tab bar.** System glass tab bar: Chat / Tasks / Sessions (no Make: TN-501). The Tasks glyph
    has an orange dot except while Tasks is selected; the selected glyph is filled.
    Switching tabs: the new page slides in from the side of the old one.
-4. **Minimise.** On Tasks (and Make), scroll down: the bar shrinks; scroll up: it
+4. **Minimise.** On Tasks (and Sessions), scroll down: the bar shrinks; scroll up: it
    comes back. On Chat it never shrinks.
 5. **Keyboard.** Tap the chat composer: the keyboard covers the tab bar; nothing jumps.
 6. **Sessions.** Tap Sessions: the Sessions page covers the screen from the bottom; ×
@@ -28,7 +28,7 @@ On the iPhone (iOS 26+), paired.
    ‹ instead of ≡; ‹ goes back to Everything.
 10. **Voice row.** Start a voice conversation in the main chat (orb above the input).
     Switch to Tasks: "Voice mode is active · mic · ×" appears above the top bar, which
-    moves down 60 pt. Same on Make, in a channel, on Sessions, on a session page.
+    moves down 60 pt. Same in a channel, on Sessions, on a session page.
     Back on the main chat the row disappears and the orb shows. Tap the mic: it mutes
     (slashed mic). Tap the pill: back to the main chat. Tap ×: the discs merge into the
     pill, the row leaves, the conversation ends; the main chat shows "Conversation

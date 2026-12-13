@@ -96,7 +96,7 @@ Server: af1ab26. The design is in `docs/channels.md`.
 | 15 | Photos, Camera, Add files | Missing |
 | 16 | Suggested and ranked tasks | Missing |
 | 17 | Connectors, plugins and skills | Missing, **Decision**: not designed |
-| 18 | Make tab | Missing, **Decision**: nothing planned matches |
+| 18 | Make tab | Removed, **Decision** (TN-501): no Make tab; redesign if ever needed |
 
 ## Native session view (`docs/native-sessions.md`)
 | # | Item | Status |

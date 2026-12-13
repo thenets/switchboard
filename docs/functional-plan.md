@@ -37,4 +37,4 @@ easiest first. It is a plan only; nothing here is built yet.
 | 15 | Add to chat: Photos, Camera, Add files | An upload route, storage on the Mac, and handing the file to the worker or to main. |
 | 16 | Tasks "Suggested" with Start, and "Important / Can wait" | Main proposes and ranks tasks: connector-triggered routing (a TN-484 follow-up), from mail, Linear and webhooks. |
 | 17 | Access sheet: Files, Mail, Calendar, connectors; Add to chat: Plugins, Skills | Managing main's MCP connectors and skills from the phone. Not designed yet. |
-| 18 | Make tab: files grid, Share, Rename, Delete | Nothing planned matches. It would be a list of files the agents produced. Needs its own design. |
+| 18 | Make tab: files grid, Share, Rename, Delete | Removed (TN-501): the app has no Make tab. If it is ever needed, it gets its own design. |

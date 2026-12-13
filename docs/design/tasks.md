@@ -1,4 +1,10 @@
-# Tasks and Make
+# Tasks (and the removed Make tab)
+
+> **The Make tab was removed** (TN-501, 2026-12-13): it was left over from
+> copying the reference video's UI and gave no value. The tab bar is Chat,
+> Tasks and Sessions. Its sections below (§2.4, §3.4, §6.7–§6.10, §9.4) stay
+> as a record of what the video shows, not as a spec; if a Make tab comes
+> back, it gets a new design.
 
 Measured from the reference recording (1206×2622 at 60 fps, 3×: **px ÷ 3 = pt**).
 Screen width is 402 pt. Every size is in pt unless it says px. Colours are
@@ -9,7 +15,7 @@ Colours, type, spacing, radii, sizes and motion are named by the tokens in
 [`foundations.md`](foundations.md), in backticks, with the raw value in
 parentheses the first time a token appears in a section. A reading within a
 token's tolerance is that token. Values that belong to one component only
-(the ring, the thumbnail, the Make tiles and hero card, the skeleton) stay
+(the ring, the thumbnail, the skeleton) stay
 raw. Motion tokens are specified in `motion.md`.
 
 All the times below are seconds into the video.
@@ -24,7 +30,7 @@ All the times below are seconds into the video.
 | **Tasks tab, empty** | The same tab filtered to one channel that has no tasks: an empty state that invites adding one. | Not in the video: Luiz's screenshot `inbox/Screenshot 2026-12-12 at 04.19.59.png` |
 | **Task thread page** | The task's own conversation, opened by tapping a row. The header pill opens the task page. | 107.2–117.8 |
 | **Task page (detail sheet)** | A summary of one task: what the agent is doing (a checklist), and its decisions and updates (a timeline). Opened from the thread page's header pill. | 110.08–116.35 |
-| **Make tab** | Things the agents made (docs, patches, designs, web pages), with a "make something new" hero card at the top. | Enters at 120.35; loads 120.97–121.8; typing demo 121.3–122.9 |
+| **Make tab** (removed, TN-501) | Things the agents made (docs, patches, designs, web pages), with a "make something new" hero card at the top. | Enters at 120.35; loads 120.97–121.8; typing demo 121.3–122.9 |
 
 ---
 
@@ -282,7 +288,7 @@ Parts:
 - **"Add a reply"**: not on the sheet; it is the thread page's reply bar,
   visible behind the sheet and after it closes.
 
-### 2.4 Make tab (122.9 s, loaded)
+### 2.4 Make tab (122.9 s, loaded; removed, TN-501)
 
 ```
  ┌───────────────────────────────────────────────┐
@@ -451,7 +457,7 @@ behind this 630 pt sheet, 0.920 behind the 451 pt More sheet. Use the system
 | Update spacing | ≈19 pt between one update's last line and the next's first |
 | Scroll indicator (large detent) | 2.7 pt wide, #7E7E7E, 3 pt from the right edge |
 
-### 3.4 Make tab
+### 3.4 Make tab (removed, TN-501)
 
 | Part | Measurement |
 |---|---|
@@ -510,7 +516,7 @@ behind this 630 pt sheet, 0.920 behind the 451 pt More sheet. Use the system
 - *Step states*: done, active, pending (see 2.3). Only one active step is shown.
 - *Updates with and without a date*.
 
-**Make tab**
+**Make tab** (removed, TN-501)
 - *Loading*: the skeleton row of cards.
 - *Loaded*: the hero card and the list, faded in together.
 - *Hero card*: typing (orange outline drawing in step with the prompt) →
@@ -536,8 +542,6 @@ behind this 630 pt sheet, 0.920 behind the 451 pt More sheet. Use the system
 | Tap | Start | Not shown. Expected: start the suggestion as a task. |
 | Tap | Show 1 more | Not shown. Expected: reveal the hidden suggestion. |
 | Tap | a section header | Not shown. Expected: open or close it. |
-| Tap | Make tab button | The tab pages in (6.7); skeleton, then content (6.8). |
-| — | Make hero card | Plays a typing demo on its own (6.9). |
 
 ---
 
@@ -681,7 +685,7 @@ start at 117.75.)
   `.tabBarMinimizeBehavior(.onScrollDown)` with the field as the tab view's
   bottom accessory. Do not hand-animate it.
 
-### 6.7 Tab transition into Make (120.35 s)
+### 6.7 Tab transition into Make (120.35 s) (removed, TN-501)
 
 - **Trigger**: tapping the Make tab while on Tasks.
 - Same as 6.1: Tasks and Make slide left together by 402 pt; title
@@ -696,7 +700,7 @@ start at 117.75.)
 |---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
 | progress | .00 | .04 | .12 | .22 | .32 | .42 | .51 | .59 | .73 | .83 | .90 | .94 | .97 | .98 | 1.0 |
 
-### 6.8 Make tab: loading cross-fade (120.97 s)
+### 6.8 Make tab: loading cross-fade (120.97 s) (removed, TN-501)
 
 - **Trigger**: the content arrives ≈600 ms after the tab lands.
 - **What moves**: the skeleton fades out while the hero card, the controls and
@@ -708,7 +712,7 @@ start at 117.75.)
 - **Then**: the design tiles swap from the violet icon tile to their preview
   image with a cross-fade, ≈120 ms each, 121.62–121.75. Use `motion.fade`.
 
-### 6.9 Make hero card: typing demo (121.30–122.9 s)
+### 6.9 Make hero card: typing demo (121.30–122.9 s) (removed, TN-501)
 
 - The caret appears; the prompt types at a steady ≈33 ms per character
   (31 characters in ≈1.0 s, 121.33–122.33), spaces no slower. The `accent`
@@ -720,7 +724,7 @@ start at 117.75.)
   (122.57, 122.73, 122.9), as if the page were being generated.
 - The recording ends before the demo can loop.
 
-### 6.10 List item insertion (Make, 121.37 s)
+### 6.10 List item insertion (Make, 121.37 s) (removed, TN-501)
 
 - **Trigger**: two newer files arrive after the list shows.
 - **What moves**: "design-notes.md" and "release-workflows.patch" are inserted
@@ -763,7 +767,6 @@ Suggested and is inserted into Important with `motion.list`.
   and their states) and the updates timeline. "Last updated" is the task's
   updated time. None of this is served by the API yet as far as the views show;
   `TaskStory` holds sample data.
-- **Make**: no backend. The files and the hero card are sample data.
 
 ### Branding
 - The checklist header is **"What <agent> is doing"** (for example "What
@@ -772,7 +775,6 @@ Suggested and is inserted into Important with `motion.list`.
 - "asked Luiz" in an update is the user's own name; keep it data-driven.
 - "Fable planner", "Opus agent" in the sample steps are sample text; use
   Switchboard's own sample wording.
-- The Make hero card has no third-party branding; keep it.
 - Empty state: **"Tasks Switchboard takes on for you will show up here."**
 - The empty-state illustration must be our own drawing (SwiftUI paths in a
   hand-drawn style, or an SF Symbol such as `list.bullet.rectangle` with a
@@ -781,11 +783,9 @@ Suggested and is inserted into Important with `motion.list`.
 ### Swift files
 - `ios/Sources/TasksTab.swift`: `TasksTab`, `TaskRow`, `TaskMarkView`,
   `DocThumbView`, `TaskPage` (thread page), `TaskDetailSheet`, `StepRow`.
-- `ios/Sources/MakeTab.swift`: `MakeTab`, `MakeCard`, `Wireframe`, `FileThumb`,
-  `DesignSketch`.
 - The tab paging (6.1, 6.7), the tab bar (6.6) and the top-bar title live in
   `AppShell.swift` and `Chrome.swift`, owned by navigation.md; the items below
-  for those files are the ones that show on the Tasks and Make tabs.
+  for those files are the ones that show on the Tasks tab.
 
 ### Where the current code differs from the video
 
@@ -879,36 +879,7 @@ Suggested and is inserted into Important with `motion.list`.
 34. **[P3]** Thread page skeleton: code waits 450 ms then `.easeOut(duration:
     0.25)`; design cross-fades into the cards over ≈350 ms, §6.3.
 
-**`ios/Sources/MakeTab.swift`**
-
-35. **[P1]** No loading state: design shows a skeleton row of two 180×160 pt
-    cards (`radiusHint`), then a `motion.fade` cross-fade into the content,
-    §6.8.
-36. **[P1]** No insertion: code shows all eight files at once; design lists
-    six, then inserts the two newest at the top with `motion.list`, §6.10.
-37. **[P1]** Hero card has no "sent" phase: design cross-fades the outline into
-    a filled page, draws lines one by one and dims ↑ to #634B45, §6.9.
-38. **[P2]** Typing: code 65 ms per character and 110 ms per space; design
-    ≈33 ms for every character, §6.9.
-39. **[P2]** Hero card: code gradient #2C1B15 → #211612, radius 22, white 5 %
-    border; design flat #21120F, `radiusCard` (20), 1 px #31241F, §3.4.
-40. **[P2]** Prompt bar: code 32 tall, black 28 %; design 34, #1D1D1D. Chip:
-    code `accentDeep` at 35 %, 12.5 pt; design `accentDeepFill`, `caption2`
-    medium (11) in `accentBright`. Send: code 26; design 23, §3.4.
-41. **[P2]** File row text: code 15.5 and 13.5 (16 / 14 in the grid), meta in
-    `TaskColors.faint`; design name `body` (16) `textPrimary`, meta `footnote`
-    (13) `textSecondary`, §3.4.
-42. **[P2]** Filter labels: code 16 medium, chevron 12 semibold; design 15
-    semibold `textPrimary`, chevron 9×5, §3.4.
-43. **[P2]** + button: code 52 pt, `Theme.accent` #D46A4D, 25 pt glyph, with a
-    shadow; design 48 pt, `accentButton` (#BE5437), 15 pt glyph, §3.4.
-44. **[P2]** Tile colours: Design code #221848 / #AA96FF, design #1B1440 /
-    #9589EC; Web page code #3A1814, design `accentDeepFill` with an
-    `accentBright` globe; a Document without a preview is navy #09162A with a
-    document glyph, the code always draws the white page, §2.4.
-45. **[P2]** Preview swap: code swaps all tiles at once with
-    `.easeInOut(duration: 0.35)` after 700 ms; design cross-fades each tile
-    with `motion.fade`, §6.8.
+Items 35–45 were about `MakeTab.swift`, deleted with the Make tab (TN-501).
 
 **`ios/Sources/AppShell.swift` / `ios/Sources/Chrome.swift`**
 
@@ -919,7 +890,7 @@ Suggested and is inserted into Important with `motion.list`.
 47. **[P1]** Tab bar minimise: `Chrome.swift`'s `TabBar` is custom and never
     minimises; design uses the system `.tabBarMinimizeBehavior(.onScrollDown)`
     with the "Add a task…" field as the bottom accessory, §6.6.
-48. **[P2]** Title "Tasks" / "Make": `Chrome.swift` 17 semibold; design
+48. **[P2]** Title "Tasks": `Chrome.swift` 17 semibold; design
     `pageTitle` (18 semibold), §3.1, §3.4.
 49. **[P2]** Field → tab bar gap: the field's 12 pt bottom padding plus the tab
     bar's 13 pt top padding make 25; design `gapComposerTab` (12), §3.1.
@@ -941,12 +912,6 @@ Suggested and is inserted into Important with `motion.list`.
 - What the Resolved and Can wait rows look like (their sections stay closed).
 - What the ✓ on the thread page does (mark the task done?), and the … menu and
   ⟳ on the sheet.
-- What the Make tab's +, the card's ×, the row "⋯", the grid view, Recent and
-  All types menus do or look like.
-- Whether the hero card's demo loops, and what happens after the page is
-  "generated".
-- The grid view that the skeleton hints at (two cards per row, 180×160 pt):
-  is it the default layout before content, or the grid toggle's layout?
 - The sheet's exact detent: whether it is a fraction or a fixed height.
 - Keyboard up in "Add a task…" and dictation from its mic.
 
@@ -1025,7 +990,10 @@ Why: it is the composer's dictation (composer.md §2.3) folded into the
 one-line field, so the two inputs behave alike without the composer's
 expanding panel, which would cover the list.
 
-### 9.4 The Make tab lists the files your sessions changed
+### 9.4 The Make tab lists the files your sessions changed (removed, TN-501)
+
+The app no longer shows this list. The server route `GET /files/recent`
+it read is still there, with no caller in the app.
 
 **Decided.** The video shows things the agents made but not where they
 come from. Switchboard has no store of "made things"; what it does have

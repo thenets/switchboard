@@ -31,7 +31,7 @@ token next to each fitted curve.
 | Top bar on the main chat ("Everything"): menu, logo, apps and account | 0–14, 25–100, 123–131 |
 | Top bar inside a channel opened from a channel tag: **‹ back** and the "infra" pill | ≈ 10–11.6 |
 | Top bar inside a channel opened from the sidebar: **menu** and the "dednets" pill | 132–152 |
-| Top bar on Tasks or Make: a centred title in place of the logo | 101–123 |
+| Top bar on Tasks (and the video's Make, removed in TN-501): a centred title in place of the logo | 101–123 |
 | Logo button → the access page (a zoom transition) and back | 21.9–22.4, 24.8–25.3 |
 | Keyboard rising under the composer | 27.35–27.75 |
 | Tab switches: chat → tasks, tasks → make, make → chat | 101.0–101.5, 120.3–120.7, 123.2–123.6 |
@@ -169,19 +169,19 @@ token next to each fitted curve.
 | Channel pill | capsule ≈ 121 × `sizeTopBarButton` (width hugs the name), x 116–238 for "dednets"; centred on x = 177, **midway between the menu (right edge 64) and the apps pill (left edge 290)**, not on the screen centre | the same glass | |
 | Channel icon disc | Ø ≈ 28, its left edge ≈ 10 pt inside the pill | `channelTint` at 12 % over the pill (#230D15 for dednets' pink) | Glyph ≈ 17 pt in the channel colour (dednets `channel1` #E56E9A, measured #EA6D94; infra `accent`). |
 | Channel name | starts 9 pt after the icon disc, x 163 | `bodyEmphasis` (16 medium), `textPrimary` (ascender 11.3 pt, x-height 8.3 pt measured) | Trailing padding ≈ 18 pt. Long names: estimated single-line truncation. |
-| Tab title ("Tasks" / "Make") | centred on x 201, y 95.8 | `pageTitle` (18 semibold), `textPrimary` | Replaces the logo on those tabs. |
+| Tab title ("Tasks" / "Sessions") | centred on x 201, y 95.8 | `pageTitle` (18 semibold), `textPrimary` | Replaces the logo on those tabs. |
 | Pressed state (any top-bar button) | grows ≈ 1.13–1.2× (≡ at 152.3 s: 48 → 54.3 pt wide) | lightens to `buttonFillPressed` (≈ +28 levels on `bg`: lum 35 → 63, #232323 → #3F3F3F) within ≈ 70 ms | `motion.press`: the native interactive glass. An earlier read stopped before the swell and saw no size change; the re-measure shows it. |
 
 ### 3.2 Bottom tab bar
 
 | Part | Frame (pt) | Colour / type | Notes |
 |---|---|---|---|
-| Tab pill | `sizeTabBar` (302 × 60) capsule, x 16–318, y 780–840 (`bottomInset` 34 to the screen bottom) | Liquid Glass, `glassFill` (renders #131313 over black; #1C–#21 over lighter content at 101 s) | The lit glass rim; no custom shadow. |
-| Segment width | three equal segments of ≈ 98 | — | Glyph centres x 69.2 / 166.8 / 264.8, y ≈ 809.5. |
+| Tab pill | `sizeTabBar` (204 × 60) capsule, x 16–220 (the video: 302, x 16–318, with Make; TN-501 removed that segment), y 780–840 (`bottomInset` 34 to the screen bottom) | Liquid Glass, `glassFill` (renders #131313 over black; #1C–#21 over lighter content at 101 s) | The lit glass rim; no custom shadow. |
+| Segment width | two equal segments of ≈ 98 (the video: three) | — | Glyph centres x 69.2 / 166.8, y ≈ 809.5. |
 | Selection indicator | capsule 98 × 48, inset 4 from the pill's left edge and 6 from top and bottom (x 20–118 for chat) | `tabSelected` (#252525, measured #242424), a light 1 pt rim at the top (#4A4A4A) and the bottom; a dark 1 pt ring outside (#090909 to #0D0D0D) | Same width on every tab: it slides; it does not stretch. |
-| Tab glyphs | ≈ 20 × 20 | selected `iconPrimary` (#EDEAE9), **filled**; unselected `iconSecondary` (#BAB7AF), **outline** | chat: speech bubble (filled when selected); tasks: ✓— over ○— (the ○ fills to ● when selected); make: square-and-pencil. |
+| Tab glyphs | ≈ 20 × 20 | selected `iconPrimary` (#EDEAE9), **filled**; unselected `iconSecondary` (#BAB7AF), **outline** | chat: speech bubble (filled when selected); tasks: ✓— over ○— (the ○ fills to ● when selected). (The video's third, make: square-and-pencil, was removed in TN-501.) |
 | Tasks badge dot | `sizeBadge` (8), centre (183.7, 795), i.e. +17, −15 from the tasks glyph's centre | `accentDot` (#B05035) | **Fades out while Tasks is selected** (gone by the end of the switch at 101.4 s) and stays hidden on Tasks. |
-| Laptop button | circle `sizeLaptopButton` (60), x 326–386, y 780–840; `gapTabBarCircle` (8) after the pill | the same glass | Glyph: a laptop in outline, 21 × 17, `iconSecondary`. |
+| Laptop button | circle `sizeLaptopButton` (60), x 326–386, y 780–840, at the right edge (the video: `gapTabBarCircle` (8) after the three-segment pill) | the same glass | Glyph: a laptop in outline, 21 × 17, `iconSecondary`. |
 | Collapsed tab bar (Tasks, scrolled down) | a `sizeComposer` (52) glass circle at x 16–68 holding the selected tab's glyph; the laptop button fades away | — | The tab's accessory (the "Add a task…" field) moves down into the bar row and spans x 76–386 (re-measured at 104 s). See §6.6. |
 
 ### 3.3 Sidebar
@@ -248,7 +248,7 @@ the screenshot (Tasks tab).
 |---|---|
 | Chat tab, main channel ("Everything") | **No.** The orb and the composer's voice states show voice mode there (composer.md). |
 | Chat tab inside a channel | **Yes.** |
-| Tasks, Make | **Yes** (Tasks is shown in the screenshot). |
+| Tasks | **Yes** (shown in the screenshot). |
 | Full-screen pages: the session page, the task thread page, the Sessions cover | **Yes**, above the page's own top bar. On the session page the grabber stays on top (y 66–71) and the row starts below it. |
 | Partial sheets | **No**, a sheet draws no row of its own: the row stays on the screen behind the sheet, scaled down with it. |
 | Sidebar | **No** in the panel: the row belongs to the app card and slides and scales with it. |
@@ -308,7 +308,7 @@ decided, with the reason.
 |---|---|---|
 | Top bar centre | Chat, main | Logo button. |
 | | Chat, channel | Channel pill; left button is ≡ if the channel came from the sidebar, ‹ if it came from a channel tag (‹ goes back to Everything). |
-| | Tasks / Make | Title text "Tasks" / "Make" in `pageTitle` (18 semibold), no glass behind it. |
+| | Tasks / Sessions | Title text "Tasks" / "Sessions" in `pageTitle` (18 semibold), no glass behind it. |
 | | Voice mode active (not the main chat) | The whole bar moves down `voiceRowShift` (60) under the voice row (§3.6). |
 | Apps button | Something new | `accentDot` (#B05035) dot, `sizeBadge` (8). |
 | Round buttons | Pressed | Grows ≈ 1.13–1.2× and lightens to `buttonFillPressed` (#232323 → #3F3F3F on `bg`) within ≈ 70 ms: `motion.press`, the native interactive glass. |
@@ -581,7 +581,7 @@ mismatch (size ≥ 1 pt, colour ≥ 10 levels, wrong type weight, wrong spring);
 12. **[P1] Top scrim:** code has none, so content shows under the buttons; design has `scrimTop` (#120F10 to y ≈ 111, then a ≈ 40 pt fade, no blur), §3.4.
 13. **[P1] Back button in a channel:** code always shows ≡; design shows ‹ back when the channel was opened from a channel tag, §2.2, §4.
 14. **[P1] Tab bar collapse:** code does not have it; design collapses the bar on scroll down in Tasks to a `sizeComposer` (52) circle at x 16–68 with the accessory at x 76–386, and expands it on scroll up (system `.tabBarMinimizeBehavior(.onScrollDown)` with `tabViewBottomAccessory`), §3.2, §6.6.
-15. **[P1] Voice row:** code has none; design shows it on every screen except the main chat (channel chats, Tasks, Make, full-screen pages and the Sessions cover), moves the top bar down `voiceRowShift` (60) and grows the top inset and `scrimTop` by 60, on `motion.panel`, §3.6.
+15. **[P1] Voice row:** code has none; design shows it on every screen except the main chat (channel chats, Tasks, full-screen pages and the Sessions cover), moves the top bar down `voiceRowShift` (60) and grows the top inset and `scrimTop` by 60, on `motion.panel`, §3.6.
 16. **[P2] Pressed buttons:** `Pressable` shrinks to 0.94 and fades to 0.85, the wrong direction; design grows ≈ 1.13–1.2× and lightens to `buttonFillPressed` (`motion.press`, the native interactive glass), §3.1, §4.
 17. **[P2] Tab indicator:** code pads it 4 on every side (52 tall) and animates it with `.spring(duration: 0.35, bounce: 0.15)`; design is `tabSelected` 98 × 48, inset 4 / 6, on `motion.tab` (system; by hand 0.5 / 0.15), §3.2, §6.3.
 18. **[P2] Channel pill icon:** code uses `accent` at 12 % with an accent glyph; design uses the channel's own colour (`channelTint` at 12 %, glyph in the channel colour), §3.1.
@@ -615,7 +615,6 @@ mismatch (size ≥ 1 pt, colour ≥ 10 levels, wrong type weight, wrong spring);
 - **Sidebar close by tapping the dim:** what does tapping the dimmed app card do, and does swiping it left close the sidebar? Not shown.
 - **Account disc "L":** what its menu or page contains. It is never tapped.
 - **Chat tab:** does the tab bar collapse on scroll in Chat? Collapse is only seen in Tasks; Chat's composer is not a tab accessory. It never collapses in the video's Chat.
-- **Make tab:** does its tab bar collapse? The only scroll seen there is short.
 - **Channel pill truncation:** what happens to a very long channel name. Estimated: tail truncation within the space between the two side buttons.
 - **Channel pill tap:** does tapping it open Customize or a channel page? It is never tapped.
 - **Context menu edge cases:** its position when the row is near the bottom (it should open upward); dismiss by tapping outside.

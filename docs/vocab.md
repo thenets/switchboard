@@ -70,8 +70,8 @@ and the recent changes are) by `vocab.ExtractCode`, **cheap and bounded**:
 Scores: the project's own folder name 40; a top folder 3, a deeper one 1;
 a file 1; a declaration 1, plus 0.25 per use (at most 40 uses); a
 dependency 4. A name in or of a file changed lately (git: uncommitted, or
-committed on HEAD in the last 14 days, read through `safeGitDir` like the
-Make tab) counts **3×**. An all-lower-case name ("logf", "http") counts
+committed on HEAD in the last 14 days, read through `safeGitDir` like
+`GET /files/recent`) counts **3×**. An all-lower-case name ("logf", "http") counts
 half: it says less than "CallAudio".
 
 Channel names count too: the project's own channel 30, every other

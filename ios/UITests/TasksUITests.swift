@@ -1,6 +1,6 @@
 import XCTest
 
-/// The Tasks and Make tabs with sample data (SB_SAMPLE_TASKS=1): sections,
+/// The Tasks tab with sample data (SB_SAMPLE_TASKS=1): sections,
 /// a task's page and its detail sheet. Needs a paired simulator; sends
 /// nothing to the server. SB_SHOTS: a folder to also write screenshots to.
 @MainActor
@@ -68,30 +68,6 @@ final class TasksUITests: XCTestCase {
         sleep(1)
         app.buttons["Back"].tap()
         XCTAssertTrue(app.buttons["section-important"].waitForExistence(timeout: 5))
-    }
-
-    func testMakeTab() throws {
-        launch()
-        tab(2).tap()
-        XCTAssertTrue(app.buttons["Make something"].waitForExistence(timeout: 10))
-        sleep(1)
-        shot("make-1-typing")
-        sleep(3)
-        XCTAssertTrue(app.staticTexts["A booking page for my bike shop"].exists)
-        XCTAssertTrue(app.staticTexts["design-notes.md"].exists)
-        shot("make-2-done")
-        app.buttons["Show as a grid"].tap()
-        sleep(1)
-        shot("make-3-grid")
-        // tasks.md §9.4: the sort menu has a ✓; × hides the card, + brings it back.
-        app.buttons["Show as a list"].tap()
-        app.descendants(matching: .any)["makeSort"].firstMatch.tap()
-        XCTAssertTrue(app.buttons["Name"].waitForExistence(timeout: 5))
-        app.buttons["Name"].tap()
-        app.buttons["Close"].firstMatch.tap()
-        XCTAssertTrue(wait(5) { !app.descendants(matching: .any)["makeHero"].exists }, "card hidden")
-        app.buttons["Make something"].tap()
-        XCTAssertTrue(app.descendants(matching: .any)["makeHero"].waitForExistence(timeout: 5), "card back")
     }
 
     /// tasks.md §9.1 and §9.2: the sort menu shows a ✓ on the current

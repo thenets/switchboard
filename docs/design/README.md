@@ -14,7 +14,7 @@ new features build on their tokens and rules.
 | [`navigation.md`](navigation.md) | The shell: top bar, tab bar and laptop button, sidebar and its context menu, scrims and dims, sheet and page presentation rules, the voice row's placement. |
 | [`chat.md`](chat.md) | The chat: reply cards, user bubbles, tags, sent and needs rows, chips, links, the floating needs-you card, its strip and its enlarged modal. |
 | [`composer.md`](composer.md) | The composer in every state: focused, typing, dictation, the voice conversation and its orb, the ended row, the Add to chat sheet, the voice row's contents. |
-| [`tasks.md`](tasks.md) | The Tasks tab, its empty state, the task thread page, the task page sheet, the Make tab. |
+| [`tasks.md`](tasks.md) | The Tasks tab, its empty state, the task thread page, the task page sheet; the Make tab's record (removed, TN-501). |
 | [`sessions.md`](sessions.md) | The Sessions cover, the session page, the More, access, Customize and Instructions sheets (and the New channel sheet). |
 | [`session-native.md`](session-native.md) | Video 2: the native session transcript's components: page and header, inbound cards, agent text, tool rows, helper rows and cards, the running panel, helper Details, the tool, message and session/host Details sheets, ↓ and the composer's stop ■. |
 | [`video2-motion.md`](video2-motion.md) | Video 2: every transition around the native session view (message Details → Open session, slide-up entrance, detents, the running panel's morph, the card shuffle, strip ↔ Working card), and its corrections to the earlier docs (§8, applied). |
@@ -120,7 +120,7 @@ conversation is active:
 - **The main chat ("Everything")** keeps the in-composer voice UI: the orb
   above the input and "+ Message · mic · ×" (composer.md §2.5).
 - **Every other screen** shows the "Voice mode is active" row above the
-  top bar: channel chats, Tasks, Make, and full-screen pages (the session
+  top bar: channel chats, Tasks, and full-screen pages (the session
   page, the task thread page, the Sessions cover). Partial sheets don't
   draw their own: the row stays on the screen behind them. In the sidebar
   it belongs to the app card and moves with it.
@@ -329,13 +329,6 @@ terminal page too (video2-motion.md §7.4).
   … × `sizeSmallButton`; `dividerWavy`; update dots.
 - **P3** Green → `success`; thumbnail `radiusThumb`; "What <agent> is
   doing".
-
-### `ios/Sources/MakeTab.swift` (tasks.md §7)
-- **P1** No loading skeleton → skeleton then `motion.fade`; no insertion →
-  two newest inserted with `motion.list`; no "sent" phase in the hero demo.
-- **P2** Typing 65 → 33 ms per character; hero card flat #21120F,
-  `radiusCard`; prompt bar, chip (`accentDeepFill`, `accentBright`), send
-  23; row text `body`/`footnote`; + button 48 `accentButton`; tile colours.
 
 ### `ios/Sources/SessionsSheet.swift` (sessions.md §8)
 - **P1** "Your turn" subtitle lacks "Stopped 12 min ago" (needs a server

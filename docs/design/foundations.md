@@ -126,13 +126,13 @@ token is translucent over the backdrop named in the table.
 
 | Token | Hex | Where (s) |
 |---|---|---|
-| `accent` | `#D46A4D` | (was the logo disc and the voice orb, now the Voice Prompt mark, §3.9) channel-tag hook, Make caret and typing drawing |
-| `accentBright` | `#EA754F` | orange glyphs and labels on dark: channel-tag icon (#E9764F), #infra tag glyph (#EB754F), Make type-chip label (#EF7652) and globe (#F8734E) |
-| `accentButton` | `#BE5437` | the Make tab's floating + button (121) |
+| `accent` | `#D46A4D` | (was the logo disc and the voice orb, now the Voice Prompt mark, §3.9) channel-tag hook |
+| `accentBright` | `#EA754F` | orange glyphs and labels on dark: channel-tag icon (#E9764F), #infra tag glyph (#EB754F) |
+| `accentButton` | `#BE5437` | the Make tab's floating + button (121). Unused since the Make tab was removed (TN-501): not in `Theme.swift`. |
 | `accentDot` | `#B05035` | every orange dot: the apps badge (#B35034), the Tasks tab badge, the inline link status dot (#B05033), the Sessions unread dot (#B24F33) |
 | `accentNeedsLow` | `#893E2A` | needs-you card and strip, low end of the pulse |
 | `accentNeedsHigh` | `#B05035` | needs-you card and strip, high end of the pulse (= `accentDot`; the strip's #A14931–#AD4D33 readings are mid-pulse) |
-| `accentDeepFill` | `#2F130C` | Make type chip and web-page tile fill (121) |
+| `accentDeepFill` | `#2F130C` | Make type chip and web-page tile fill (121). Unused since the Make tab was removed (TN-501): not in `Theme.swift`. |
 | `bubbleUser` | channel-derived, see below | user bubbles. Main channel ("Everything", #infra): **`#4C1F12`**. #dednets (pink): **`#431325`** |
 | `link` | `#619BEA` | inline session links and their underline (at ≈45 %) (1.5, 133). Readings #6298E3–#619BEA. |
 | `success` | `#4AB645` | "Ready for review", the ready ring and active step (104, 112); the same as swatch 5 |
@@ -197,21 +197,21 @@ the latter won (§9).
 |---|---|---|---|
 | `title` | 20 semibold | 26.8 | sidebar app name (153), access page name (22), task page title (112), enlarged-modal title (73) |
 | `titleMedium` | 20 medium | — | Tasks filter label "All channels" / "switchboard" (104) |
-| `pageTitle` | 18 semibold | — | tab titles in the top bar: "Tasks", "Make" |
+| `pageTitle` | 18 semibold | — | tab titles in the top bar: "Tasks", "Sessions" |
 | `rowTitleLarge` | 18 medium | — | sidebar rows "Everything", "dednets", "+ New channel" (153) |
 | `headline` | 17 semibold | — | sheet titles ("More", "Sessions", "Customize #…", "Instructions", "Add to chat"), "Conversation ended", unread Sessions rows, bold runs in `bodyLarge` |
 | `bodyLarge` | 17 regular | 23.6 | composer text and placeholder, session-page transcript (170), More and Add to chat rows, Sessions row titles and section labels, Customize field, Instructions text, "Cancel"/"Save" |
-| `body` | 16 regular | **23** (paragraph gap +12) | chat reply cards and user bubbles (1.5, 133, 135), access rows, Make file names, "Show 1 more", Instructions channel label |
+| `body` | 16 regular | **23** (paragraph gap +12) | chat reply cards and user bubbles (1.5, 133, 135), access rows, "Show 1 more", Instructions channel label |
 | `bodyEmphasis` | 16 medium | — | Tasks row titles (104), header channel pill name (133) |
 | `bodyStrong` | 16 semibold | — | "Start", "Connect", "Add a task" outline buttons; bold runs in `body`; session page title; More session-card name |
 | `sectionLabel` | 16 regular, `textSecondary` | — | "What Switchboard has access to", "Suggested" (22); "Important · 2", "Can wait · 1" (104) |
 | `callout` | 15 regular | 20.5–21.3 | task page summary, steps and updates (112); sent row text (133) |
 | `calloutEmphasis` | 15 medium | — | quick-reply chips (133); sent-row title is 15 semibold |
 | `subhead` | 14 regular | 18.5 | task-row subtitles and times (104), "Can't make purchases yet" (22), floating Close label is 14 medium |
-| `footnote` | 13 regular | 18.3 | channel tag, needs row, timestamps "Fri, 19:24", Sessions and More subtitles, captions under fields, "Connecting…", dictation hint, "15s", Make meta |
+| `footnote` | 13 regular | 18.3 | channel tag, needs row, timestamps "Fri, 19:24", Sessions and More subtitles, captions under fields, "Connecting…", dictation hint, "15s" |
 | `footnoteEmphasis` | 13 semibold | — | task page section headers (112), enlarged-modal session title (73) |
 | `caption` | 12 regular | 18 | "Last updated …", step notes (112), strip count (12 semibold), enlarged-modal "Answer" |
-| `caption2` | 11 regular | — | sidebar subtitles (153), "Today" (11 medium), floating-card title and "Answer" (11 semibold / medium), floating chip label (11 semibold), Make prompt text |
+| `caption2` | 11 regular | — | sidebar subtitles (153), "Today" (11 medium), floating-card title and "Answer" (11 semibold / medium), floating chip label (11 semibold) |
 | `micro` | ≈6.3 regular | 8.5 | the floating card's preview prose (the session page at ≈0.36×) |
 | `transcript` | 17 regular | **23.9** | the native session transcript's prose (video 2, x-height 9.33): `bodyLarge` at the transcript's pitch |
 | `toolLabel` | 16 regular | row pitch 44 (`sizeToolRow`) | tool rows, "Ran N commands", helper rows in the transcript (video 2) |
@@ -246,7 +246,7 @@ The base grid is **4 pt**. Use the scale steps `space2` (2), `space4` (4),
 | `topBarY` | 72 | top-bar buttons span y 72–120 (centre 96); status bar 0–62 |
 | `voiceRowShift` | 60 | the top bar and the top inset move down 60 pt while the voice row shows |
 | `bottomInset` | 34 | tab bar bottom 840 → screen bottom 874 |
-| Row heights | 49.3 More rows · 54 Add to chat rows · 56 sidebar rows · 64.7 access suggested rows · 68.7 / 93 Sessions rows · 69.7 Tasks rows · 72 Make rows · 72.7 access rows | component-specific, kept raw in area docs |
+| Row heights | 49.3 More rows · 54 Add to chat rows · 56 sidebar rows · 64.7 access suggested rows · 68.7 / 93 Sessions rows · 69.7 Tasks rows · 72.7 access rows | component-specific, kept raw in area docs |
 
 ### 3.4 Radii
 
@@ -255,11 +255,11 @@ All corners are continuous (squircle), accurate to about ±2 pt.
 | Token | Radius | Where |
 |---|---|---|
 | `radiusSmall` | 4 | inline code chip |
-| `radiusTile` | 9 | Sessions `</>` tile, Make file tiles; connector tiles 10 |
+| `radiusTile` | 9 | Sessions `</>` tile; connector tiles 10 |
 | `radiusThumb` | 11 | Tasks document thumbnail |
-| `radiusHint` | 16 | dictation hint pill, Make skeleton cards, Tasks empty box (≈15) |
+| `radiusHint` | 16 | dictation hint pill, Tasks empty box (≈15) |
 | `radiusFloating` | 18 | the floating needs-you card and its strip |
-| `radiusCard` | 20 | reply cards, user bubbles (capped at height ÷ 2), sidebar row highlight, context-menu preview platter, Make hero card (19.3) |
+| `radiusCard` | 20 | reply cards, user bubbles (capped at height ÷ 2), sidebar row highlight, context-menu preview platter |
 | `radiusBubbleJoin` | 6 | the facing trailing corners inside a run of bubbles |
 | `radiusGroup` | 26 | grouped cards and fields: access (24), More (25), Sessions (26), Add to chat (26), Instructions field (25), composer panels (26) |
 | `radiusSheetTop` | 38 | top corners of a floating sheet (37–39 measured in three docs) |
@@ -276,7 +276,7 @@ All corners are continuous (squircle), accurate to about ±2 pt.
 | `sizeLogoButton` | 64 | the top-bar logo (centre y 97.5) |
 | `sizeBigLogo` | 96 | the access page logo |
 | `sizeComposer` | 52 | composer, "Add a task…", reply bars, voice-bar discs, voice row, collapsed tab button |
-| `sizeTabBar` | 302 × 60 | three ≈98 pt segments; selected capsule 98 × 48, inset 4 / 6 |
+| `sizeTabBar` | 204 × 60 | two ≈98 pt segments, Chat and Tasks (the video's 302 had a third, Make, removed in TN-501); selected capsule 98 × 48, inset 4 / 6 |
 | `sizeLaptopButton` | 60 | the sessions button |
 | `sizeSheetButton` | 44 | sheet header × / ⟳ / ‹ (42–44 measured) |
 | `sizeSheetPill` | 38 | sheet header Cancel / Save capsules (36–40 measured) |

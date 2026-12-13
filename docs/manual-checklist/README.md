@@ -7,7 +7,7 @@ docs (docs/design/); these files say how to check them by hand.
 - [Navigation, sidebar, access page, voice row](nav.md)
 - [Chat and floating cards](chat.md)
 - [Composer and voice mode](composer.md)
-- [Tasks and Make](tasks.md)
+- [Tasks](tasks.md)
 - [Sessions, New session sheet, native session view](sessions.md)
 - [Remote machines: the Machines page, adding, warnings, removing](machines.md)
 - [Encrypted connections: capture, refusals, certificate rotation](security.md)

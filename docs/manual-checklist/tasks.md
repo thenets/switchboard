@@ -58,30 +58,3 @@ What to tap on the iPhone and what you should see. Specs:
     channel task. A wavy grey line divides the steps from the updates. Each
     update has a small grey dot. Drag the sheet up to full height, and down
     to dismiss it.
-
-## Make tab
-
-14. **Open Make.** Two grey cards show for a moment, then the hero card,
-    the controls and the list fade in.
-15. **The list is your files.** Rows are files your sessions changed
-    lately, newest first. The subtitle reads "TYPE · age · session name",
-    for example "MD · 5 min ago · vita". Edit a file in a session's git
-    folder on the Mac: within about 15 s it appears at the top, fading in
-    while the rows below slide down. A deleted file reads "Deleted · …",
-    struck through.
-16. **Tap a row**: that session's page opens. **⋯** offers "Open session"
-    and "Copy path" (paste it somewhere to check).
-17. **Recent ⌄**: Recent, Name or Type, with a ✓ on the current one.
-    **All types ⌄**: only the types in the list, with a ✓. The search glass
-    filters by name. The grid toggle switches between grid and list.
-18. **Hero card.** The prompt types itself quickly (about 1 s). Then it is
-    "sent": the caret goes, ↑ dims to brown, the outline becomes a dark page
-    with a white bar, and grey lines appear one by one. Tap ×: the card
-    goes, and stays gone after relaunch. Tap the orange **+** (48 pt, no
-    shadow): the card comes back and the list scrolls to the top.
-19. **Nothing changed.** With no git changes anywhere, a dashed box reads
-    "Nothing changed yet".
-20. **Samples.** Launch with `SB_SAMPLE_TASKS=1`. Make shows six sample
-    files, then "design-notes.md" and "release-workflows.patch" slide in
-    at the top. The design tiles swap from violet to their pictures one by
-    one.

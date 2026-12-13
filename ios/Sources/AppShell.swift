@@ -58,9 +58,9 @@ struct AppShell: View {
         }
         _path = State(initialValue: p)
         _slidePage = State(initialValue: first)
-        // SB_TAB=tasks|make|sessions: start on that tab; SB_SIDEBAR=1: with the sidebar open (screenshots).
-        let start: [String: DuetTab] = ["tasks": .tasks, "make": .make, "sessions": .sessions]
-        _tab = State(initialValue: start[env["SB_TAB"] ?? ""] ?? .chat)
+        // SB_TAB=tasks|sessions: start on that tab (any other name: Chat);
+        // SB_SIDEBAR=1: with the sidebar open (screenshots).
+        _tab = State(initialValue: DuetTab(saved: env["SB_TAB"]))
         _showSidebar = State(initialValue: env["SB_SIDEBAR"] == "1")
         // SB_ACCESS=1: with the access page open.
         _access = State(initialValue: env["SB_ACCESS"] == "1" ? AccessZoom(source: ChromeZoom.logo) : nil)
@@ -323,7 +323,7 @@ struct AppShell: View {
 
     /// iOS 26: the system TabView, its Liquid Glass bar, the Sessions
     /// circle as the search-role tab (a page like the others, TN-499), and
-    /// the bar minimising on scroll down on Tasks, Make and Sessions
+    /// the bar minimising on scroll down on Tasks and Sessions
     /// (navigation.md §6.3, §6.6; the chat never minimises: §8, decided).
     @available(iOS 26, *)
     private var systemTabs: some View {
@@ -340,12 +340,6 @@ struct AppShell: View {
                 Label { Text("Tasks") } icon: {
                     Image(uiImage: tab == .tasks ? TabGlyphs.tasksOn : TabGlyphs.tasksOff)
                 }
-            }
-            Tab(value: ShellTab.make) {
-                tabPage(.make) { MakeTab(api: api) }
-            } label: {
-                Label("Make", systemImage: "square.and.pencil")
-                    .environment(\.symbolVariants, .none)
             }
             Tab("Sessions", systemImage: "laptopcomputer", value: ShellTab.sessions, role: .search) {
                 tabPage(.sessions) { sessionsTab }
@@ -367,7 +361,6 @@ struct AppShell: View {
                 switch tab {
                 case .chat: tabPage(.chat) { chatScreen }
                 case .tasks: tabPage(.tasks) { TasksTab(api: api) }
-                case .make: tabPage(.make) { MakeTab(api: api) }
                 case .sessions: tabPage(.sessions) { sessionsTab }
                 }
             }
@@ -499,8 +492,7 @@ private struct PageIn: ViewModifier {
         switch t {
         case .chat: 0
         case .tasks: 1
-        case .make: 2
-        case .sessions: 3
+        case .sessions: 2
         }
     }
 }
@@ -533,15 +525,14 @@ extension View {
     }
 }
 
-/// The system TabView's tabs: the three pages and the Sessions circle (a page too).
+/// The system TabView's tabs: Chat, Tasks and the Sessions circle (a page too).
 private enum ShellTab: Hashable {
-    case chat, tasks, make, sessions
+    case chat, tasks, sessions
 
     init(_ t: DuetTab) {
         switch t {
         case .chat: self = .chat
         case .tasks: self = .tasks
-        case .make: self = .make
         case .sessions: self = .sessions
         }
     }
@@ -550,7 +541,6 @@ private enum ShellTab: Hashable {
         switch self {
         case .chat: .chat
         case .tasks: .tasks
-        case .make: .make
         case .sessions: .sessions
         }
     }

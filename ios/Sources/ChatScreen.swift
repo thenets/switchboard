@@ -1357,7 +1357,7 @@ enum ChatDemo {
             PreviewItem(kind: .summary, text: "Should I delete the old repository-level `DEPLOY_SSH_KEY` secret from the dednets-mono repo?"),
         ] : [
             PreviewItem(kind: .user, text: "Start as soon as the design docs agree."),
-            PreviewItem(kind: .reply, text: "One agent is finishing that now. Then one small step puts the new colours and sizes into the app, and five areas get rebuilt in parallel: navigation, chat, the input bar with voice, tasks with the Make tab, and sessions."),
+            PreviewItem(kind: .reply, text: "One agent is finishing that now. Then one small step puts the new colours and sizes into the app, and five areas get rebuilt in parallel: navigation, chat, the input bar with voice, tasks, and sessions."),
             PreviewItem(kind: .reply, text: "**One question.** I got a short \"Yes, please\" from you, but not the message it answered, so I haven't acted on it."),
         ])
     }

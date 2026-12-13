@@ -297,7 +297,7 @@ struct TopBar: View {
             .offset(y: 2)
             .transition(.opacity.combined(with: .scale(scale: 0.8)))
         } else {
-            Text(tab == .tasks ? "Tasks" : tab == .make ? "Make" : "Sessions")
+            Text(tab == .tasks ? "Tasks" : "Sessions")
                 .typeStyle(Typography.pageTitle)
                 .foregroundStyle(Theme.textPrimary)
                 .accessibilityAddTraits(.isHeader)
@@ -539,9 +539,9 @@ struct VoiceRowSlot: View {
 // MARK: - Tab bar (before iOS 26)
 
 /// The bottom tab bar drawn by hand, for iOS 18–25 (iOS 26 uses the
-/// system `TabView`): a `sizeTabBar` glass capsule with chat / tasks /
-/// make and a sliding `tabSelected` capsule, and the `sizeLaptopButton`
-/// circle `gapTabBarCircle` to its right (navigation.md §3.2): the
+/// system `TabView`): a `sizeTabBar` glass capsule with chat / tasks
+/// and a sliding `tabSelected` capsule at the left, and the
+/// `sizeLaptopButton` circle at the right (navigation.md §3.2): the
 /// Sessions tab (TN-499).
 struct TabBar: View {
     @Binding var tab: DuetTab
@@ -562,14 +562,14 @@ struct TabBar: View {
                                 .opacity(on ? 0 : 1)
                         }
                 }
-                item(.make, "Make") { _ in
-                    Image(systemName: "square.and.pencil").font(.system(size: Theme.glyphBar))
-                }
             }
             .padding(.horizontal, (Theme.sizeTabBar.height - Theme.sizeTabSelected.height) / 2 - 2)
             .padding(.vertical, (Theme.sizeTabBar.height - Theme.sizeTabSelected.height) / 2)
             .frame(width: Theme.sizeTabBar.width, height: Theme.sizeTabBar.height)
             .chromeGlass(Capsule(), interactive: false)
+
+            // The pill keeps the left edge, the circle the right (x 326).
+            Spacer(minLength: 0)
 
             Button {
                 withAnimation(Motion.tab.animation) { tab = .sessions }
