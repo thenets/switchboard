@@ -11,7 +11,7 @@ final class AddressesTests: XCTestCase {
     let vpn = "https://10.8.0.2:7317"
 
     func testLinkWithEveryAddress() throws {
-        let link = try XCTUnwrap(PairLink("switchboard://pair?code=ABCD2345&pin=P&url=https%3A%2F%2F192.168.50.16%3A7317&url=https%3A%2F%2F100.64.0.7%3A7317"))
+        let link = try XCTUnwrap(PairLink("switchboard://pair?code=ABCD2345&pin=P&url=https%3A%2F%2F192.168.50.16%3A7317&url=https%3A%2F%2F100.80.0.7%3A7317"))
         XCTAssertEqual(link.urls, [lan, tailnet])
         XCTAssertEqual(link.url, lan)
         // The link of before: one url.
