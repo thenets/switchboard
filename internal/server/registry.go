@@ -149,6 +149,12 @@ type Task struct {
 	// the spoken reply (barge-in); replies to his earlier messages were
 	// not read aloud. Pasted as a line under the message.
 	Interrupted bool `json:"interrupted,omitempty"`
+	// Ack: the acknowledgment said aloud for this voice turn (pacing.go),
+	// pasted under the message when it came in time.
+	Ack string `json:"ack,omitempty"`
+	// Details: what the main session put on the screen with its spoken
+	// reply (logs, lists, diffs), never read aloud.
+	Details string `json:"details,omitempty"`
 	// Final is a structured session's exact last answer for the task (its
 	// turn's last assistant text), whatever was spoken.
 	Final string `json:"final,omitempty"`

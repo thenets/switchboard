@@ -486,6 +486,7 @@ func serve(args []string) (err error) {
 		Titler:      server.HaikuTitler{KeyFile: filepath.Join(configDir(), "anthropic-api-key")},
 		Cleaner:     server.HaikuCleaner{KeyFile: filepath.Join(configDir(), "anthropic-api-key")},
 		Farewell:    server.HaikuFarewell{KeyFile: filepath.Join(configDir(), "anthropic-api-key")},
+		Lines:       server.HaikuLines{KeyFile: filepath.Join(configDir(), "anthropic-api-key")},
 		AgentEnv: func(session string) map[string]string {
 			// A host agent's `switchboard speak` may speak for its own
 			// session and nothing else.

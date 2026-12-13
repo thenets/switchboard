@@ -392,6 +392,7 @@ func (s *Server) sendChannel(ref, text, mode, why string, caller auth.Caller, sp
 		Origin: OriginLuiz, Fresh: mode == "fresh", Route: strings.TrimSpace(why)}
 	if caller.Role == auth.Main {
 		t.Origin = OriginMain
+		s.jobHandoffLocked(ch.ID, ch.Name) // a voice job follows it (pacing.go)
 	}
 	if mode == PolicyContinue {
 		if sess := s.channelSessionLocked(ch.ID); sess != nil {

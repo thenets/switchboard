@@ -232,6 +232,10 @@ func (s *Server) pumpLocked(sess *Session) {
 			s.signalLocked(sess, sig)
 		}
 	}
+	if act := tr.State.Activity; act != s.activity[sess.ID] {
+		s.activity[sess.ID] = act
+		s.jobActivityLocked(sess, act) // a voice job's step (pacing.go)
+	}
 	if err := j.Flush(off + int64(end+1)); err != nil {
 		fmt.Fprintln(os.Stderr, "switchboard: items of", sess.ID+":", err)
 	}

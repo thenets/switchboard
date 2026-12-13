@@ -127,6 +127,15 @@ type Config struct {
 	// its hard budget (GoodbyeTimeout by default).
 	Farewell       Farewell
 	GoodbyeTimeout time.Duration
+	// Lines words the voice conversation's acknowledgments and progress
+	// updates (pacing.go); nil: none are said. The timeouts and the update
+	// rule's times default to AckTimeout, ProgressTimeout, ProgressQuiet
+	// and ProgressGap.
+	Lines           LineModel
+	AckTimeout      time.Duration
+	ProgressTimeout time.Duration
+	ProgressQuiet   time.Duration
+	ProgressGap     time.Duration
 	// Machines are the remote machines sessions may run on (machines.go,
 	// docs/machines.md); nil: this server only.
 	Machines MachineHub
@@ -173,6 +182,15 @@ type Server struct {
 	life lifecycle
 	// nextPrune: when the watcher loop prunes next (retention.go), under mu.
 	nextPrune time.Time
+	// Voice pacing (pacing.go), under mu: the open jobs, the
+	// acknowledgments said by task, and each structured session's last
+	// activity line. voices counts the lines being worded; clock is the
+	// pacing's clock (nil: time.Now).
+	jobs     []*voiceJob
+	acks     map[string]string
+	activity map[string]string
+	voices   sync.WaitGroup
+	clock    func() time.Time
 }
 
 // New loads the registry and reconciles it with the terminals that are
@@ -209,6 +227,7 @@ func New(cfg Config) (*Server, error) {
 	}
 	s := &Server{cfg: cfg, reg: reg, subs: map[chan Event]struct{}{},
 		sizes: map[string]*termSize{}, resizedAt: map[string]time.Time{}, chanStatus: map[string]string{}, titling: map[string]bool{}, lastScreen: map[string]string{},
+		acks: map[string]string{}, activity: map[string]string{},
 		journals: map[string]*native.Journal{}, folders: map[string]*native.OpenCode{},
 		diag: diag.NewStore(filepath.Join(cfg.StateDir, "diag"))}
 
@@ -284,6 +303,9 @@ type Settings struct {
 	// VoiceCleanup: spoken messages go through the cleanup (cleanup.go)
 	// first. On unless set false; always set in what Settings returns.
 	VoiceCleanup *bool `json:"voice_cleanup,omitempty"`
+	// VoicePacing: a voice conversation gets acknowledgments, progress
+	// updates and status answers (pacing.go). On unless set false.
+	VoicePacing *bool `json:"voice_pacing,omitempty"`
 	// StructuredSessions: new sessions of agents with a [structured] key
 	// file table run structured (structured.go). On unless set false.
 	StructuredSessions *bool `json:"structured_sessions,omitempty"`
@@ -313,6 +335,8 @@ func (s *Server) settingsLocked() Settings {
 	}
 	on := st.VoiceCleanup == nil || *st.VoiceCleanup
 	st.VoiceCleanup = &on
+	pacing := st.VoicePacing == nil || *st.VoicePacing
+	st.VoicePacing = &pacing
 	structured := st.StructuredSessions == nil || *st.StructuredSessions
 	st.StructuredSessions = &structured
 	st.fillRetention()
@@ -345,6 +369,10 @@ func (s *Server) SetSettings(in Settings) (Settings, error) {
 		on := *in.StructuredSessions
 		st.StructuredSessions = &on
 	}
+	if in.VoicePacing != nil {
+		on := *in.VoicePacing
+		st.VoicePacing = &on
+	}
 	if err := st.setRetention(in); err != nil {
 		return Settings{}, err
 	}
@@ -353,7 +381,11 @@ func (s *Server) SetSettings(in Settings) (Settings, error) {
 	if !*st.VoiceCleanup {
 		cleanup = "off"
 	}
-	s.emit(Event{Type: "settings", Text: "main_starts_workers=" + st.MainStartsWorkers + " session_policy=" + st.SessionPolicy + " voice_cleanup=" + cleanup + st.retentionText()})
+	pacing := "on"
+	if !*st.VoicePacing {
+		pacing = "off"
+	}
+	s.emit(Event{Type: "settings", Text: "main_starts_workers=" + st.MainStartsWorkers + " session_policy=" + st.SessionPolicy + " voice_cleanup=" + cleanup + " voice_pacing=" + pacing + st.retentionText()})
 	s.saveLocked()
 	return st, nil
 }
@@ -634,6 +666,11 @@ func (s *Server) SendFrom(ref, text, origin string) (Task, error) {
 				t.Origin = origin
 			}
 		}
+		if origin == OriginMain {
+			if sess, err := s.findLocked(t.Session); err == nil {
+				s.jobHandoffLocked(sess.ID, label(sess)) // a voice job follows it (pacing.go)
+			}
+		}
 		s.mu.Unlock()
 	}
 	return t, err
@@ -674,12 +711,21 @@ func (s *Server) sendSpoken(ref, text string, conversation, interrupted bool) (T
 	}
 	// A short goodbye in a conversation ends it, with a line about what
 	// is still going on (goodbye.go). Also from his words alone.
+	ackID := ""
 	if conversation {
 		t, consumed := s.voiceGoodbye(ref, text)
 		s.dlog("srv.voice.goodbye", map[string]any{"session": ref, "task": t.ID, "goodbye": consumed})
 		if consumed {
 			return t, nil
 		}
+		// "How's it going?" while a job is open: answered from its latest
+		// step (pacing.go).
+		if t, consumed := s.voiceStatus(ref, text); consumed {
+			return t, nil
+		}
+		// The acknowledgment starts now, in parallel with the cleanup and
+		// the queueing; the task gets the id it was started for.
+		ackID = s.startAck(ref, text)
 	}
 	s.mu.Lock()
 	var in *CleanupInput
@@ -691,7 +737,7 @@ func (s *Server) sendSpoken(ref, text string, conversation, interrupted bool) (T
 	if in != nil {
 		cleaned = s.cleanVoice(in)
 	}
-	return s.send(ref, cleaned, &spoken{raw: text, interrupted: interrupted})
+	return s.send(ref, cleaned, &spoken{raw: text, interrupted: interrupted, id: ackID})
 }
 
 func (s *Server) send(ref, text string, sp *spoken) (Task, error) {
@@ -720,7 +766,11 @@ func (s *Server) send(ref, text string, sp *spoken) (Task, error) {
 		s.queueLocked(t)
 		return *t, nil
 	}
-	t := &Task{ID: newID("t"), Session: sess.ID, Text: text, Status: TaskQueued, Created: time.Now()}
+	id := newID("t")
+	if sp != nil && sp.id != "" {
+		id = sp.id
+	}
+	t := &Task{ID: id, Session: sess.ID, Text: text, Status: TaskQueued, Created: time.Now(), Ack: s.acks[id]}
 	sp.mark(t)
 	s.reg.Tasks = append(s.reg.Tasks, t)
 	s.emit(Event{Type: "task.queued", Session: sess.ID, Task: t.ID, Status: t.Status, Text: text})
@@ -730,18 +780,34 @@ func (s *Server) send(ref, text string, sp *spoken) (Task, error) {
 
 // Speak is the agent's reply: it finishes the session's running task.
 func (s *Server) Speak(sessionID, text string) (string, error) {
+	return s.SpeakWith(sessionID, text, "", false)
+}
+
+// SpeakWith is Speak with details (shown on the screen under the reply,
+// never read aloud) or, with later, the main session's wait_for_result:
+// nothing is said now, the result follows (pacing.go, laterLocked).
+func (s *Server) SpeakWith(sessionID, text, details string, later bool) (string, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	sess, err := s.findLocked(sessionID)
 	if err != nil {
 		return "", err
 	}
-	taskID := s.speakLocked(sess, text)
+	if later {
+		t := s.runningTaskLocked(sess.ID)
+		s.laterLocked(sess, strings.TrimSpace(text))
+		s.saveLocked()
+		if t == nil {
+			return "", nil
+		}
+		return t.ID, nil
+	}
+	taskID := s.speakLocked(sess, text, details)
 	s.saveLocked()
 	return taskID, nil
 }
 
-func (s *Server) speakLocked(sess *Session, text string) string {
+func (s *Server) speakLocked(sess *Session, text, details string) string {
 	t := s.runningTaskLocked(sess.ID)
 	taskID := ""
 	if t != nil {
@@ -754,8 +820,14 @@ func (s *Server) speakLocked(sess *Session, text string) string {
 		t = &Task{ID: newID("t"), Session: sess.ID, Status: TaskRunning, Created: now, Started: &now}
 		s.reg.Tasks = append(s.reg.Tasks, t)
 	}
+	running := t
+	if taskID == "" {
+		running = nil
+	}
 	taskID = t.ID
+	t.Details = strings.TrimSpace(details)
 	s.emit(Event{Type: "speak", Session: sess.ID, Task: taskID, Text: text})
+	s.jobSpokeLocked(sess.ID, running) // a voice job's result (pacing.go)
 	s.finishLocked(t, TaskDone, text, "")
 	return taskID
 }
@@ -780,9 +852,21 @@ func (s *Server) readOutboxLocked(sess *Session) {
 		return // no complete line yet
 	}
 	for _, line := range strings.Split(string(data[:end]), "\n") {
-		var msg struct{ Text string }
-		if json.Unmarshal([]byte(line), &msg) == nil && strings.TrimSpace(msg.Text) != "" {
-			s.speakLocked(sess, strings.TrimSpace(msg.Text))
+		// {"text"} is a spoken reply, with optional "details" for the
+		// screen; {"later": true, "text": note} is wait_for_result.
+		var msg struct {
+			Text    string
+			Details string
+			Later   bool
+		}
+		if json.Unmarshal([]byte(line), &msg) != nil {
+			continue
+		}
+		switch {
+		case msg.Later:
+			s.laterLocked(sess, strings.TrimSpace(msg.Text))
+		case strings.TrimSpace(msg.Text) != "":
+			s.speakLocked(sess, strings.TrimSpace(msg.Text), msg.Details)
 		}
 	}
 	sess.OutboxRead += int64(end + 1)
@@ -1052,6 +1136,7 @@ func (s *Server) Run(ctx context.Context) {
 	defer func() {
 		<-pumped
 		s.launches.Wait()
+		s.voices.Wait()
 	}()
 	// Structured sessions' streams, read often: text arrives token by token.
 	go func() {
@@ -1220,6 +1305,7 @@ func (s *Server) Tick() {
 		s.saveLocked()
 	}
 	s.mu.Unlock()
+	s.progressTick() // voice jobs' progress updates (pacing.go)
 }
 
 // observeLocked applies one screen reading to a session and its task, and
@@ -1416,6 +1502,7 @@ func (s *Server) emit(e Event) {
 		}
 	}
 	s.diagEventLocked(e)
+	s.jobObserveLocked(e) // the voice jobs' steps (pacing.go)
 }
 
 func (s *Server) saveLocked() {

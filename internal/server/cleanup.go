@@ -8,6 +8,7 @@ import (
 	"os"
 	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 	"unicode"
@@ -52,6 +53,7 @@ type Turn struct {
 type spoken struct {
 	raw         string
 	interrupted bool
+	id          string // the task's id, picked early for its acknowledgment (pacing.go)
 }
 
 // glossaryTerms are always in the glossary.
@@ -277,6 +279,9 @@ func pasteText(t *Task) string {
 	}
 	if t.Interrupted {
 		text += "\n" + interruptedLine
+	}
+	if t.Ack != "" {
+		text += "\n[acknowledged aloud: " + strconv.Quote(t.Ack) + "]"
 	}
 	return text
 }

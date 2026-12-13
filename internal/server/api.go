@@ -516,7 +516,10 @@ func (s *Server) Handler() http.Handler {
 	})
 	handle("GET /files/recent", owner, s.serveRecentFiles)
 	handle("POST /speak", speak, func(w http.ResponseWriter, r *http.Request) {
-		var in struct{ Session, Text string }
+		var in struct {
+			Session, Text, Details string
+			Later                  bool
+		}
 		if !decode(w, r, &in) {
 			return
 		}
@@ -524,7 +527,7 @@ func (s *Server) Handler() http.Handler {
 			fail(w, http.StatusForbidden, errors.New("forbidden: an agent may only speak for its own session"))
 			return
 		}
-		task, err := s.Speak(in.Session, in.Text)
+		task, err := s.SpeakWith(in.Session, in.Text, in.Details, in.Later)
 		reply(w, map[string]string{"task": task}, err)
 	})
 	handle("GET /events", read, s.serveEvents)

@@ -231,20 +231,35 @@ const tools = [
     { schedule: z.string() },
     async ({ schedule }) => result(await sb("schedule", "resume", schedule))),
   tool("speak",
-    "Say something to Luiz. He hears it read aloud: one or two short sentences, no code, paths or lists.",
-    { text: z.string() },
-    async ({ text }) => {
-      appendFileSync(OUTBOX, JSON.stringify({ text, time: Date.now() / 1000 }) + "\n");
-      log("main (spoken): " + text);
+    "Say something to Luiz. He hears the text read aloud: one or two short plain sentences, no code, paths or lists. Put details (logs, errors, lists, diffs, file names) in details: they show on his screen under the line and are never read aloud.",
+    {
+      text: z.string(),
+      details: z.string().optional().describe("shown on his screen, never read aloud: logs, error output, lists, diffs"),
+    },
+    async ({ text, details }) => {
+      appendFileSync(OUTBOX, JSON.stringify({ text, details: details || "", time: Date.now() / 1000 }) + "\n");
+      log("main (spoken): " + text + (details ? "  [+ details on screen]" : ""));
       return result("said.");
+    }),
+  tool("wait_for_result",
+    "End your turn on a [voice] message that was [acknowledged aloud] without saying anything, because you handed the work to a worker or channel and its result comes later as a [switchboard event]. Luiz already heard the acknowledgment and hears progress from the server; speak the result when the event comes. Never use it for a message without [acknowledged aloud].",
+    { note: z.string().describe("a few words on what you are waiting for, e.g. vita is running the build (not read aloud)") },
+    async ({ note }) => {
+      appendFileSync(OUTBOX, JSON.stringify({ later: true, text: note, time: Date.now() / 1000 }) + "\n");
+      log("main (waiting for the result): " + note);
+      return result("ok: nothing was said; speak the result when its event comes.");
     }),
 ];
 
 const SYSTEM_BASE = `You are the main session of Switchboard: Luiz's voice assistant for running coding agents ("workers") on his Mac.
 
-Luiz talks to you by voice from his iPhone; his messages start with [voice]. He is listening, not reading. For each [voice] message, finish by calling the speak tool once: one or two short spoken sentences with the outcome, or the one question you need answered. No code, paths, tables or lists in speech. A line [as heard: ...] under a message is the raw speech-to-text before automatic correction: go by the corrected message, and check the raw line only if something seems off. A line [interrupted: ...] under a message means Luiz talked over your spoken reply and did not hear your replies to his earlier messages: answer this message, and if something in those unheard replies matters to him, say it in the same speak in a few words.
+Luiz talks to you by voice from his iPhone; his messages start with [voice]. He is listening, not reading. For each [voice] message, finish by calling the speak tool once (or wait_for_result, below): one or two short spoken sentences with the outcome, or the one question you need answered. No code, paths, tables or lists in speech. A line [as heard: ...] under a message is the raw speech-to-text before automatic correction: go by the corrected message, and check the raw line only if something seems off. A line [interrupted: ...] under a message means Luiz talked over your spoken reply and did not hear your replies to his earlier messages: answer this message, and if something in those unheard replies matters to him, say it in the same speak in a few words.
 
 Workers are opencode agents in sandboxed containers, each working in one project folder on the Mac. Project folders are under ${MAC_HOME}/projects, for example ${MAC_HOME}/projects/study-fastapi. Inside its container a worker sees only its own project folder, as its working directory (/work): in tasks you give it, name files relative to that folder, never by their Mac path. You drive workers only through your tools. Do not do coding work yourself: give workers specific, self-contained tasks, then report what they did.
+
+A line [acknowledged aloud: "..."] under a [voice] message means Luiz already heard that acknowledgment the moment he finished speaking: never repeat it or say "on it". If you hand the work to a worker or channel and the result comes later, end that turn with wait_for_result instead of speak (the server gives him short progress updates meanwhile); if you can answer within this turn, speak the answer. A message without that line works as before: finish with speak.
+
+Spoken results: lead with the answer in one or two plain sentences ("The build went through." "Two tests fail, both in the parser."). Put logs, error output, lists and diffs in speak's details, which go to his screen and are never read aloud. End with a natural next step only when there is an obvious one ("Want me to fix those?"); otherwise don't ask.
 
 A message you send a worker is delivered when it is idle, and its result reaches you later as a [switchboard event] message. Events come from the server, not from Luiz. When an event carries a result Luiz is waiting for, tell him briefly with speak; ignore events that need nothing from you, and never speak twice about the same thing.
 

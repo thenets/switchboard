@@ -34,6 +34,9 @@ func cmdSettings(args []string) error {
 		case len(args) == 2 && args[0] == "voice-cleanup" && (args[1] == "on" || args[1] == "off"):
 			on := args[1] == "on"
 			in.VoiceCleanup = &on
+		case len(args) == 2 && args[0] == "voice-pacing" && (args[1] == "on" || args[1] == "off"):
+			on := args[1] == "on"
+			in.VoicePacing = &on
 		case len(args) == 2 && retentionSetting(&in, args[0]) != nil:
 			n, err := strconv.Atoi(args[1])
 			if err != nil {
@@ -41,7 +44,7 @@ func cmdSettings(args []string) error {
 			}
 			*retentionSetting(&in, args[0]) = &n
 		default:
-			return errors.New("usage: switchboard settings [main-starts-workers ask|free | session-policy auto|continue|new | voice-cleanup on|off |\n" +
+			return errors.New("usage: switchboard settings [main-starts-workers ask|free | session-policy auto|continue|new | voice-cleanup on|off | voice-pacing on|off |\n" +
 				"  retention-days N (0 keeps everything) | terminal-log-mb N | events-mb N | tasks-archive-mb N]")
 		}
 		if err := c.Do("PUT", "/settings", in, &st); err != nil {
@@ -60,6 +63,13 @@ func cmdSettings(args []string) error {
 			cleanup = "off: what you say goes as heard"
 		}
 		fmt.Printf("voice-cleanup %s\n", cleanup)
+	}
+	if st.VoicePacing != nil {
+		pacing := "on: a voice conversation gets an instant acknowledgment, progress updates and status answers"
+		if !*st.VoicePacing {
+			pacing = "off: only the main session's own replies are spoken"
+		}
+		fmt.Printf("voice-pacing %s\n", pacing)
 	}
 	if st.RetentionDays != nil && st.TerminalLogMB != nil && st.EventsMB != nil && st.TasksArchiveMB != nil {
 		keep := fmt.Sprintf("ended sessions are removed %d days after they end, their tasks archived", *st.RetentionDays)
