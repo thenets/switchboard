@@ -16,7 +16,7 @@
 //
 //	go run ./tools/release-manifest -dir bin/release/0.1.0 -version 0.1.0 \
 //	    -build 155 -commit <40 hex> \
-//	    -url-base https://github.com/OWNER/REPO/releases/download/v0.1.0
+//	    -url-base https://dist.thenets.org/switchboard/releases/0.1.0
 package main
 
 import (
@@ -54,7 +54,7 @@ func run(args []string, getenv func(string) string, stdout io.Writer) error {
 	ver := fs.String("version", "", "the release's version, X.Y.Z")
 	build := fs.Int64("build", 0, "its build number")
 	commit := fs.String("commit", "", "its full commit hash")
-	urlBase := fs.String("url-base", "", "where the tarballs are downloaded from, e.g. https://github.com/OWNER/REPO/releases/download/vX.Y.Z")
+	urlBase := fs.String("url-base", "", "where the tarballs are downloaded from, e.g. https://dist.thenets.org/switchboard/releases/X.Y.Z")
 	keyFile := fs.String("key-file", "", "the signing key file (default: $SWITCHBOARD_SIGNING_KEY)")
 	expect := fs.String("expect-key", update.ReleaseKey, "the public key installed servers trust")
 	published := fs.String("published", "", "the publish time, RFC 3339 (default now)")

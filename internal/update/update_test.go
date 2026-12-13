@@ -107,25 +107,29 @@ type feed struct {
 	pub   ed25519.PublicKey
 	mu    sync.Mutex
 	files map[string][]byte
-	srv   *httptest.Server
 }
 
-func newFeed(t *testing.T) *feed {
+func newFeed() *feed {
 	pub, priv, _ := ed25519.GenerateKey(rand.Reader)
-	f := &feed{priv: priv, pub: pub, files: map[string][]byte{}}
-	f.srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		f.mu.Lock()
-		b, ok := f.files[r.URL.Path]
-		f.mu.Unlock()
-		if !ok {
-			http.NotFound(w, r)
-			return
-		}
-		w.Write(b)
-	}))
-	t.Cleanup(f.srv.Close)
-	return f
+	return &feed{priv: priv, pub: pub, files: map[string][]byte{}}
 }
+
+// Serve both origins in memory. Match the full URL so a download from
+// the wrong host fails even if the path is correct.
+func (f *feed) RoundTrip(r *http.Request) (*http.Response, error) {
+	f.mu.Lock()
+	b, ok := f.files[r.URL.String()]
+	f.mu.Unlock()
+	w := httptest.NewRecorder()
+	if !ok {
+		http.NotFound(w, r)
+	} else {
+		w.Write(b)
+	}
+	return w.Result(), nil
+}
+
+const stableManifest = "https://dist.thenets.org/switchboard/stable/manifest.json"
 
 func (f *feed) sign(b []byte) string {
 	return base64.StdEncoding.EncodeToString(ed25519.Sign(f.priv, b))
@@ -157,17 +161,15 @@ func tarball(t *testing.T, files map[string]string) []byte {
 
 // publish puts a release on stable: one tarball per platform/arch given.
 func (f *feed) publish(t *testing.T, c Compat, plats [][2]string, edit func(name string, body []byte) []byte) {
-	f.publishAt(t, "/switchboard/stable/manifest.json", "/switchboard/releases/"+c.Version+"/", c, plats, edit)
+	f.publishAt(t, stableManifest, c, plats, edit)
 }
 
-// publishGitHub puts a release where GitHub Releases serves it: the
-// manifest as an asset of the latest release, the tarballs as assets of
-// the tag v<version>.
+// GitHub serves the signed manifest, while its artifacts live on dist.
 func (f *feed) publishGitHub(t *testing.T, repo string, c Compat, plats [][2]string) {
-	f.publishAt(t, "/"+repo+"/releases/latest/download/manifest.json", "/"+repo+"/releases/download/v"+c.Version+"/", c, plats, nil)
+	f.publishAt(t, "https://github.com/"+repo+"/releases/latest/download/manifest.json", c, plats, nil)
 }
 
-func (f *feed) publishAt(t *testing.T, manifestPath, filePrefix string, c Compat, plats [][2]string, edit func(name string, body []byte) []byte) {
+func (f *feed) publishAt(t *testing.T, manifestPath string, c Compat, plats [][2]string, edit func(name string, body []byte) []byte) {
 	cj, _ := json.Marshal(c)
 	m := distupdate.Manifest{Schema: 1, App: App, Name: "Switchboard", Channel: "stable", Version: c.Version,
 		Build: int64(c.Build), Commit: commit, Published: time.Date(2026, 12, 12, 9, 0, 0, 0, time.UTC)}
@@ -178,14 +180,14 @@ func (f *feed) publishAt(t *testing.T, manifestPath, filePrefix string, c Compat
 		body := tarball(t, map[string]string{"compat.json": string(cj), "bin/switchboard": "#!/bin/sh\necho new\n",
 			"share/switchboard/sb-node/VERSION": c.Version + "\n"})
 		sum := sha256.Sum256(body)
-		path := filePrefix + name
+		url := "https://dist.thenets.org/switchboard/releases/" + c.Version + "/" + name
 		served := body
 		if edit != nil {
 			served = edit(name, body)
 		}
-		f.files[path] = served
+		f.files[url] = served
 		m.Artifacts = append(m.Artifacts, distupdate.Artifact{Platform: distupdate.Platform(p[0]), Arch: distupdate.Arch(p[1]),
-			Kind: "tar.gz", Name: name, URL: f.srv.URL + path, Size: int64(len(body)), SHA256: hex.EncodeToString(sum[:]), Signature: f.sign(body)})
+			Kind: "tar.gz", Name: name, URL: url, Size: int64(len(body)), SHA256: hex.EncodeToString(sum[:]), Signature: f.sign(body)})
 	}
 	b, _ := json.Marshal(m)
 	f.files[manifestPath] = b
@@ -213,7 +215,7 @@ type env struct {
 // folder with a registry at schema 1.
 func newEnv(t *testing.T) *env {
 	root := t.TempDir()
-	e := &env{t: t, data: filepath.Join(root, "data"), state: filepath.Join(root, "state"), feed: newFeed(t),
+	e := &env{t: t, data: filepath.Join(root, "data"), state: filepath.Join(root, "state"), feed: newFeed(),
 		sys: newSystem(), clock: newClock()}
 	bin := filepath.Join(e.data, "versions", oldVer, "bin", "switchboard")
 	os.MkdirAll(filepath.Dir(bin), 0o755)
@@ -234,12 +236,17 @@ func (e *env) running(ver string, build int) Running {
 
 func (e *env) updater(ver string, build int, policy string) *Updater {
 	e.t.Helper()
+	return e.configuredUpdater(ver, build, Config{Source: SourceDist, Policy: policy})
+}
+
+func (e *env) configuredUpdater(ver string, build int, config Config) *Updater {
+	e.t.Helper()
 	u, err := New(Options{
 		DataDir: e.data, StateDir: e.state, Running: e.running(ver, build),
 		Exe:      filepath.Join(e.data, "versions", ver, "bin", "switchboard"),
 		Platform: "macos", Arch: "arm64",
-		Config:    Config{Channel: "stable", Policy: policy, Feed: e.feed.srv.URL, Interval: "6h"},
-		PublicKey: e.feed.pub, HTTP: e.feed.srv.Client(), System: e.sys, Clock: e.clock,
+		Config:    config,
+		PublicKey: e.feed.pub, HTTP: &http.Client{Transport: e.feed}, System: e.sys, Clock: e.clock,
 		Selftest: func(ctx context.Context, dir string, c Compat) error { return e.selftest(ctx, dir, c) },
 		Exit: func() {
 			e.mu.Lock()
@@ -343,8 +350,8 @@ func TestSignatureFailure(t *testing.T) {
 	e := newEnv(t)
 	e.feed.publish(t, compatFor(newVer, newBuild), allPlats, nil)
 	_, other, _ := ed25519.GenerateKey(rand.Reader)
-	b := e.feed.files["/switchboard/stable/manifest.json"]
-	e.feed.files["/switchboard/stable/manifest.json.sig"] = []byte(base64.StdEncoding.EncodeToString(ed25519.Sign(other, b)))
+	b := e.feed.files[stableManifest]
+	e.feed.files[stableManifest+".sig"] = []byte(base64.StdEncoding.EncodeToString(ed25519.Sign(other, b)))
 	u := e.updater(oldVer, oldBuild, PolicyNotify)
 	st, err := u.Check(context.Background())
 	if !errors.Is(err, distupdate.ErrBadSignature) || st.Available != nil || !strings.Contains(st.LastError, "bad signature") {
@@ -392,16 +399,16 @@ func TestCompatMismatchRefused(t *testing.T) {
 	// Re-sign a tarball whose compat.json lies, as a compromised build might.
 	body := tarball(t, map[string]string{"compat.json": string(cj), "bin/switchboard": "x"})
 	var m distupdate.Manifest
-	json.Unmarshal(e.feed.files["/switchboard/stable/manifest.json"], &m)
+	json.Unmarshal(e.feed.files[stableManifest], &m)
 	sum := sha256.Sum256(body)
 	for i := range m.Artifacts {
 		a := &m.Artifacts[i]
-		e.feed.files[strings.TrimPrefix(a.URL, e.feed.srv.URL)] = body
+		e.feed.files[a.URL] = body
 		a.Size, a.SHA256, a.Signature = int64(len(body)), hex.EncodeToString(sum[:]), e.feed.sign(body)
 	}
 	b, _ := json.Marshal(m)
-	e.feed.files["/switchboard/stable/manifest.json"] = b
-	e.feed.files["/switchboard/stable/manifest.json.sig"] = []byte(e.feed.sign(b))
+	e.feed.files[stableManifest] = b
+	e.feed.files[stableManifest+".sig"] = []byte(e.feed.sign(b))
 	st, err := e.updater(oldVer, oldBuild, PolicyNotify).Check(context.Background())
 	if err == nil || !strings.Contains(err.Error(), "compat.json says") || st.Confirm != "" {
 		t.Fatalf("%v %+v", err, st)
@@ -808,8 +815,8 @@ func TestConfig(t *testing.T) {
 		t.Fatalf("%v %+v", err, c)
 	}
 	// GitHub Releases is the default feed; the repository is the build's.
-	c.Repo = "luiz/switchboard"
-	if u, err := c.ManifestURL(); err != nil || u != "https://github.com/luiz/switchboard/releases/latest/download/manifest.json" {
+	c.Repo = "thenets/switchboard"
+	if u, err := c.ManifestURL(); err != nil || u != "https://github.com/thenets/switchboard/releases/latest/download/manifest.json" {
 		t.Fatalf("github manifest: %q %v", u, err)
 	}
 	c.Repo = "CHANGEME/switchboard"
@@ -865,41 +872,35 @@ func TestHealthRule(t *testing.T) {
 
 func (e *env) githubUpdater(repo string) *Updater {
 	e.t.Helper()
-	u, err := New(Options{
-		DataDir: e.data, StateDir: e.state, Running: e.running(oldVer, oldBuild),
-		Exe:      filepath.Join(e.data, "versions", oldVer, "bin", "switchboard"),
-		Platform: "macos", Arch: "arm64",
-		Config:    Config{Source: SourceGitHub, Repo: repo, GitHub: e.feed.srv.URL, Channel: "stable", Policy: PolicyNotify},
-		PublicKey: e.feed.pub, HTTP: e.feed.srv.Client(), System: e.sys, Clock: e.clock,
-		Selftest: func(ctx context.Context, dir string, c Compat) error { return e.selftest(ctx, dir, c) },
-		Log:      slog.New(slog.NewTextHandler(io.Discard, nil)),
-	})
-	if err != nil {
-		e.t.Fatal(err)
-	}
-	return u
+	return e.configuredUpdater(oldVer, oldBuild, Config{Source: SourceGitHub, Repo: repo, Policy: PolicyNotify})
 }
 
 // A release on GitHub: the signed manifest is the latest release's asset,
 // checked with the pinned key, and the tarball is downloaded and staged.
-func TestGitHubFeedStages(t *testing.T) {
+func TestGitHubFeedInstallsFromDist(t *testing.T) {
 	e := newEnv(t)
-	u := e.githubUpdater("luiz/switchboard")
+	u := e.githubUpdater("thenets/switchboard")
 	if st, err := u.Check(context.Background()); err != nil || !st.NoRelease || st.Source != SourceGitHub ||
-		st.Feed != e.feed.srv.URL+"/luiz/switchboard/releases/latest/download/manifest.json" {
+		st.Feed != "https://github.com/thenets/switchboard/releases/latest/download/manifest.json" {
 		t.Fatalf("no release yet: %v %+v", err, st)
 	}
-	e.feed.publishGitHub(t, "luiz/switchboard", compatFor(newVer, newBuild), allPlats)
+	e.feed.publishGitHub(t, "thenets/switchboard", compatFor(newVer, newBuild), allPlats)
 	st, err := u.Check(context.Background())
 	if err != nil || st.Available == nil || st.Staged != newVer || st.Confirm == "" || st.NoRelease {
 		t.Fatalf("%v %+v", err, st)
 	}
+	if _, err := u.Apply(owner, st.Confirm, 0); err != nil {
+		t.Fatal(err)
+	}
+	if st := waitApply(t, u, e); st.Apply.State != "restarting" || e.current() != filepath.Join("versions", newVer) {
+		t.Fatalf("current %s, apply %+v", e.current(), st.Apply)
+	}
 	// Signed by another key: refused, nothing staged.
 	e2 := newEnv(t)
-	e2.feed.publishGitHub(t, "luiz/switchboard", compatFor(newVer, newBuild), allPlats)
+	e2.feed.publishGitHub(t, "thenets/switchboard", compatFor(newVer, newBuild), allPlats)
 	other, _, _ := ed25519.GenerateKey(rand.Reader)
 	e2.feed.pub = other
-	if st, err := e2.githubUpdater("luiz/switchboard").Check(context.Background()); !errors.Is(err, distupdate.ErrBadSignature) || st.Available != nil {
+	if st, err := e2.githubUpdater("thenets/switchboard").Check(context.Background()); !errors.Is(err, distupdate.ErrBadSignature) || st.Available != nil {
 		t.Fatalf("another key: %v %+v", err, st)
 	}
 }

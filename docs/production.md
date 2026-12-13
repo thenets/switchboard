@@ -1186,12 +1186,18 @@ the owner's call: it unpairs the iPhone.
 
 ## Step 6: releases on dist.thenets.org
 
-**Since TN-493, releases are built and published by GitHub Actions to
-GitHub Releases** (`.github/workflows/release.yml`; docs/install.md, "For
-the maintainer"), and servers read their feed there by default: the same
-signed dist schema-1 `manifest.json` (and `.sig`), uploaded as an asset of
-the latest release, so `<github>/<repo>/releases/latest/download/manifest.json`
-is a stable URL; the tarballs' URLs are `…/releases/download/v<version>/…`.
+GitHub Actions publishes releases of `thenets/switchboard` via
+`.github/workflows/release.yml`. By default servers read the signed
+schema-1 manifest at
+`https://github.com/thenets/switchboard/releases/latest/download/manifest.json`.
+With `{"source":"dist"}` they read
+`https://dist.thenets.org/switchboard/stable/manifest.json`.
+Each signature is at the manifest URL plus `.sig`. Both feeds point to
+`https://dist.thenets.org/switchboard/releases/<version>/<file>` without
+the tag's leading `v`. dist serves recent files and redirects older ones
+to the same filename under GitHub's `v<version>` release. Release notes
+stay on GitHub.
+
 The workflow runs `tools/release-manifest` with Switchboard's Ed25519 key
 from the GitHub secret `SWITCHBOARD_SIGNING_KEY`. The infra repository holds
 a backup encrypted with SOPS. The tool checks the public half against
@@ -1212,9 +1218,12 @@ update: that is step 7, and only when the owner taps Update.
 
 ### Building and publishing
 
+Tag the intended commit on `main` as `vX.Y.Z` and push the tag to GitHub.
+For example, if `github` points to `thenets/switchboard`, run
+
 ```sh
-make release VERSION=0.1.0                        # bin/release/0.1.0/: four tarballs, compat.json, SHA256SUMS
-git tag v0.1.0 <commit> && git push origin v0.1.0
+git tag v0.1.0 main
+git push github v0.1.0
 ```
 
 - `make release` (`tools/release.sh`) refuses a dirty tree and an
@@ -1226,8 +1235,13 @@ git tag v0.1.0 <commit> && git push origin v0.1.0
   progress).
 - Targets: `darwin/arm64`, `darwin/amd64`, `linux/amd64`, `linux/arm64`;
   each binary static (`CGO_ENABLED=0`), `-trimpath`.
-- Pushing the tag triggers GitHub Actions. dist syncs the published release
-  automatically. No direct `dist publish` or `dist promote` step is needed.
+- Actions publishes immutable versioned images and refreshes `latest` for
+  `ghcr.io/thenets/switchboard-{main,claude,opencode,codex}`, including
+  reused versions. Make each package public after its first push.
+- dist syncs via webhook or hourly. It checks all four `latest` manifests
+  through its registry proxy before switching. Regular GitHub releases map
+  to stable and prereleases to beta. The workflow accepts stable tags only.
+  No manual dist publication is needed.
 - dist's whole-site commands walk `index.json`, so they skip an unlisted
   app: name it (`dist list --app switchboard`, `dist prune --app
   switchboard`, `dist verify https://dist.thenets.org/switchboard/stable/`).
@@ -1241,8 +1255,7 @@ encoded as base64 of the raw 32-byte Ed25519 key.
 5qwAL3M/hXG51lEkH3pl/jr3fP/c+K5ClHgVBJbnDMY=
 ```
 
-URLs (`<channel>` is `stable`, the default, or `beta`; beta also serves a
-stable release newer than its own):
+The dist channel defaults to `stable`. Use `beta` for prereleases.
 
 ```
 https://dist.thenets.org/switchboard/<channel>/manifest.json        the channel manifest
@@ -1266,7 +1279,7 @@ the contract); for this app it looks like:
   "commit": "<40 hex>",
   "artifacts": [
     {"platform": "macos", "arch": "arm64",  "kind": "tar.gz", "name": "switchboard-0.1.0-darwin-arm64.tar.gz",
-     "url": "https://github.com/<owner>/<repo>/releases/download/v0.1.0/switchboard-0.1.0-darwin-arm64.tar.gz",
+     "url": "https://dist.thenets.org/switchboard/releases/0.1.0/switchboard-0.1.0-darwin-arm64.tar.gz",
      "size": 0, "sha256": "<64 hex>", "signature": "<base64, 64 bytes>"},
     {"platform": "macos", "arch": "x86_64", …}, {"platform": "linux", "arch": "arm64", …}, {"platform": "linux", "arch": "x86_64", …}
   ]
@@ -1645,19 +1658,12 @@ that has it. Nothing on dist.thenets.org is needed until step 4.
    ```
 
 2. Optional, to try releases on beta first:
-   `echo '{"channel":"beta"}' > ~/.config/switchboard/update.json`, then
+   `echo '{"source":"dist","channel":"beta"}' > ~/.config/switchboard/update.json`, then
    `launchctl kickstart -k gui/$(id -u)/org.thenets.switchboard`.
 3. Install the iPhone app with the card (`make ios-install`); open the
    access page: "Server … (build N)", "No release yet".
-4. When the VPN is up, publish a release **built from a later commit than
-   the installed one** (its build must be higher), as in step 6:
-
-   ```sh
-   git clone ~/projects/switchboard /tmp/sb-rel && cd /tmp/sb-rel   # a clean checkout of main
-   make release VERSION=0.1.0
-   make release-publish VERSION=0.1.0 DIST_CHANNEL=beta DIST=~/projects/dist/bin/dist
-   ```
-
+4. Publish a release from a later commit on `main` as in step 6. Its build
+   must be higher than the installed one. Wait for dist to sync the assets.
 5. On the iPhone: Check now → "Update available: 0.1.0 (build N)" → Update
    → confirm. Or `switchboard update check && switchboard update apply`.
    Watch it with `switchboard logs -f` and

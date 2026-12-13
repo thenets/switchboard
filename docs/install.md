@@ -71,9 +71,9 @@ curl -fsSL …/install.sh | sh -s -- --no-key             # don't ask for the AP
 curl -fsSL …/install.sh | sh -s -- --dry-run            # check and download, print the install plan, change nothing
 ```
 
-The agent images (`switchboard-main`, `-claude`, `-opencode`) are not in
+The agent images (`switchboard-main`, `-claude`, `-opencode`, `-codex`) are not in
 the tarball: the server pulls each missing one from the release's registry
-(`ghcr.io/<owner>/…`) the first time Docker answers, and tags it with the
+(`ghcr.io/thenets/…`) the first time Docker answers, and tags it with the
 name the key files use. `switchboard logs` shows the pulls; `switchboard
 doctor` prints the pull commands if they failed. Images built from source
 (`make agent-images`) are used as they are.
@@ -183,7 +183,7 @@ switchboard logs -f     # the server log
 | Agents won't start on Linux | | expected for now: the sandbox is macOS-only (§1) |
 | The phone can't connect | `switchboard health` (listeners) | same network or tailnet; installed with `--lan`; pair again with `switchboard pair` |
 | "no release feed" in `switchboard update` | | a build from source names no release repository: install from a release, or set `"repo"` in update.json |
-| "no release yet" for good, or install.sh "releases are not public" | | the release repository is private: GitHub answers 404 without a token (§8, "Private repository") |
+| "no release yet" for good, or install.sh "releases are not public" | | check that a published release and its assets are publicly readable (§8, "Private repository") |
 | An update rolled back | `~/.local/state/switchboard/update/guard.log`, the card's reason | report it with the log; the old version keeps running |
 | Main session says the API key is missing | `ls -l ~/.config/switchboard/anthropic-api-key` | write it: `(umask 077; cat > ~/.config/switchboard/anthropic-api-key)`, paste, Ctrl-D |
 
@@ -208,71 +208,38 @@ and restore").
 
 ## 8. For the maintainer: releases
 
-Releases are built by `.github/workflows/release.yml` on GitHub when a tag
-`vX.Y.Z` is pushed, and published to that repository's GitHub Releases
-(the tarballs, `SHA256SUMS` and its signature, the signed `manifest.json`
-every server reads, `install.sh`) and its ghcr.io packages (the agent
-images). Nothing needs the VPN. The GitHub repository is named in one
-place, `RELEASE_REPO` in the Makefile, and stamped into every build.
+Tag the intended commit on `main` as `vX.Y.Z` and push the tag to the public
+GitHub repository `thenets/switchboard`. The build number is
+`git rev-list --count HEAD`. Servers offer only builds higher than their own.
+For example, with local `main` at the release commit and `github` as the
+GitHub remote, run
 
-`RELEASE_REPO` is `thenets/switchboard` (private, for now). To move it:
-`make set-release-repo REPO=<owner>/<name>` rewrites the Makefile,
-`tools/install.sh`, `dist.toml`, `docs/dist-about.md`, this file and the
-README; commit.
+```sh
+git tag v0.1.0 main
+git push github v0.1.0
+```
 
-Once:
+GitHub Actions runs `make ci`, publishes the four multi-platform images,
+builds the four tarballs and signs the release with `SWITCHBOARD_SIGNING_KEY`.
+The workflow needs write access to contents and packages. It uploads
+`install.sh`, the tarballs, `compat.json`, `SHA256SUMS`, `manifest.json`
+and both detached signatures before publishing the draft as latest.
 
-1. The GitHub secret `SWITCHBOARD_SIGNING_KEY` already holds Switchboard's
-   base64-encoded Ed25519 seed. The infra repository holds a backup
-   encrypted with SOPS. Servers trust the matching public key
-   (`update.ReleaseKey`) for both GitHub and dist.thenets.org.
-2. Settings > Actions > General > Workflow permissions: read and write
-   (the workflow asks for `contents: write` and `packages: write`).
-3. Make the releases downloadable without a token (next section).
+**Check package visibility after the first push.** Set each of
+`switchboard-main`, `switchboard-claude`, `switchboard-opencode` and
+`switchboard-codex` to public in GitHub Package settings. Bump an image's
+versioned tag whenever its contents change. The workflow reuses existing
+tags and points each package's `latest` at the version used by the release.
+dist checks all four `latest` tags through its registry proxy before switching.
+
+dist syncs on the GitHub webhook or hourly. Regular releases go to `stable`
+and prereleases to `beta`. This workflow publishes stable releases only.
+The installer downloads directly from GitHub Releases. Both updater sources
+download tarballs from the signed dist URLs, so a server that checks GitHub
+before sync finishes may need to retry after sync.
 
 ### Private repository
 
-Installs (`install.sh`, `releases/latest/download/…`), the servers'
-update checks and the image pulls all download **without a token**. While
-`thenets/switchboard` is private, GitHub answers them 404: the install
-script stops ("…releases are not public"), a server says "no release yet",
-and images don't pull. Everything else (the workflow, the signing, the
-tests) works. The ways out, each keeping `RELEASE_REPO` the one value:
-
-| Option | What to do | Trade-off |
-|---|---|---|
-| **A public releases-only repository** (recommended while the source stays private) | Create a public repository `switchboard-releases` under thenets, with one commit (a README). `make set-release-repo REPO=<owner>/switchboard-releases`, commit. Add the secret `RELEASE_REPO_TOKEN` (fine-grained, Contents: read and write on that repository only). Make the ghcr.io packages `switchboard-main`, `-claude` and `-opencode` of thenets public after the first release. | The source stays private; the binaries and images are public (anyone can download them: a licence for the binaries is worth deciding). One more repository and one token to rotate. The workflow already supports it. |
-| **Make thenets/switchboard public** | Change its visibility; make the ghcr.io packages public. | Simplest, no token; the source is public, so it needs the licence decision (and the make-repo-public audit: history, secrets, personal data). |
-| A mirror on dist.thenets.org | dist syncs GitHub releases and preserves `manifest.json` and `manifest.json.sig`. Servers can set `{"source": "dist"}`. | The signed manifest still points to the original GitHub downloads, which must be public. |
-| A read token on every machine | Not built: the updater and install.sh would use GitHub's API with a token. | Every installed server holds a token to the private repository: whoever installs gets read access to the source; tokens expire and must be rotated on every machine. Not recommended. |
-
-Each release:
-
-```sh
-git tag v0.1.0 && git push <the GitHub remote> v0.1.0
-```
-
-The workflow checks the tag and where `RELEASE_REPO` points (this
-repository, or another with `RELEASE_REPO_TOKEN`),
-runs `make ci`, pushes the agent images for amd64 and arm64 (a tag already
-in the registry is skipped: change an image by bumping its tag), builds
-the four tarballs (`make release`), signs them (`tools/release-manifest`,
-which checks the signing key against `update.ReleaseKey`), and publishes the release as a
-draft, then as latest. After the first release, make the three ghcr.io
-packages public (each package's settings), so installs can pull them
-without logging in.
-
-The build number is `git rev-list --count HEAD`: tag a commit of main
-whose count is higher than the installed servers', or they won't see it
-as newer.
-
-To try it locally (needs the key file; publishes nothing):
-
-```sh
-make release VERSION=0.1.0 RELEASE_REPO=<owner>/<name>   # bin/release/0.1.0/
-make release-sign VERSION=0.1.0 RELEASE_REPO=<owner>/<name>
-```
-
-The dist page (`dist.toml`, `docs/dist-about.md`) shows the install
-command; roll it out with `dist regen --app-config dist.toml` from
-`~/projects/dist`.
+Installs and updates use anonymous downloads. If a release is private or
+still a draft, GitHub can return 404. Check the public release assets and
+package visibility before troubleshooting the client.

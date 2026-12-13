@@ -44,7 +44,7 @@ func TestWritesASignedManifest(t *testing.T) {
 	}
 	var out bytes.Buffer
 	err := run([]string{"-dir", dir, "-version", "0.1.0", "-build", "155", "-commit", testCommit,
-		"-url-base", "https://github.com/luiz/switchboard/releases/download/v0.1.0",
+		"-url-base", "https://dist.thenets.org/switchboard/releases/0.1.0",
 		"-expect-key", base64.StdEncoding.EncodeToString(pub)}, env, &out)
 	if err != nil {
 		t.Fatal(err)
@@ -59,10 +59,13 @@ func TestWritesASignedManifest(t *testing.T) {
 		t.Fatalf("%+v", m)
 	}
 	a := distupdate.Pick(m, "macos", "arm64", "tar.gz")
-	if a == nil || a.URL != "https://github.com/luiz/switchboard/releases/download/v0.1.0/switchboard-0.1.0-darwin-arm64.tar.gz" {
+	if a == nil || a.URL != "https://dist.thenets.org/switchboard/releases/0.1.0/switchboard-0.1.0-darwin-arm64.tar.gz" {
 		t.Fatalf("darwin/arm64: %+v", a)
 	}
 	for _, a := range m.Artifacts {
+		if a.URL != "https://dist.thenets.org/switchboard/releases/0.1.0/"+a.Name {
+			t.Fatalf("%s: unexpected URL %s", a.Name, a.URL)
+		}
 		if err := distupdate.CheckFile(pub, a, filepath.Join(dir, a.Name)); err != nil {
 			t.Fatalf("%s: %v", a.Name, err)
 		}

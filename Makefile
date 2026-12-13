@@ -96,7 +96,8 @@ release-sign:
 	go run ./tools/release-manifest -dir '$(RELEASE_DIR)' -version '$(VERSION)' -key-file '$(SIGNING_KEY_FILE)' \
 		-build "$$(sed -n 's/.*"build": \([0-9]*\).*/\1/p' '$(RELEASE_DIR)/compat.json')" \
 		-commit "$$(sed -n 's/.*"commit": "\([0-9a-f]*\)".*/\1/p' '$(RELEASE_DIR)/compat.json')" \
-		-url-base 'https://github.com/$(RELEASE_REPO)/releases/download/v$(VERSION)'
+		-url-base 'https://dist.thenets.org/switchboard/releases/$(VERSION)' \
+		-notes-url 'https://github.com/$(RELEASE_REPO)/releases/tag/v$(VERSION)'
 
 # set-release-repo: change the GitHub repository in every file that names
 # it (this Makefile's RELEASE_REPO, install.sh, the dist page, the docs):

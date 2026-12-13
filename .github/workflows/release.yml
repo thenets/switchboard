@@ -29,7 +29,7 @@
 #     tools/release-manifest refuses any other key.
 #   - Actions may write: contents (the release) and packages (ghcr.io);
 #     the permissions below ask for them.
-#   - The ghcr.io packages switchboard-{main,claude,opencode} public after
+#   - The ghcr.io packages switchboard-{main,claude,opencode,codex} public after
 #     their first push (Package settings > Change visibility), so a fresh
 #     install can pull them without logging in.
 #
@@ -131,6 +131,18 @@ jobs:
           VERSION: ${{ needs.check.outputs.version }}
         run: make agent-images-push REGISTRY="$REGISTRY" VERSION="$VERSION" RELEASE_REPO="$REPO"
 
+      # Only vX.Y.Z tags pass check. Include previously published versions
+      # that agent-images-push skipped. dist probes latest before syncing.
+      - name: Point latest at each stable multi-platform image
+        env:
+          REGISTRY: ${{ needs.check.outputs.registry }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          make -s print-images | while read -r image; do
+            docker buildx imagetools create -t "$REGISTRY/${image%:*}:latest" "$REGISTRY/$image"
+          done
+
   release:
     name: build, sign, publish
     # After the images: a server that updates to this release pulls them.
@@ -159,7 +171,7 @@ jobs:
           dir="bin/release/$VERSION"
           go run ./tools/release-manifest -dir "$dir" -version "$VERSION" \
             -build "$(git rev-list --count HEAD)" -commit "$(git rev-parse HEAD)" \
-            -url-base "https://github.com/$REPO/releases/download/$GITHUB_REF_NAME" \
+            -url-base "https://dist.thenets.org/switchboard/releases/$VERSION" \
             -notes-url "https://github.com/$REPO/releases/tag/$GITHUB_REF_NAME"
       - name: Publish the release
         env:
