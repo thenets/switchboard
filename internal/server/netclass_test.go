@@ -40,12 +40,19 @@ func TestClassifyLocal(t *testing.T) {
 		{"utun8", "100.80.0.7", ClassTailnet},
 		{"utun8", "fd7a:115c:a1e0::57", ClassTailnet},
 		{"tailscale0", "100.101.102.103", ClassTailnet},
+		// VPN tunnels are kept (TN-472): WireGuard, other tun devices.
+		{"wg0", "100.64.3.4", ClassTailnet},
+		{"wg0", "10.8.0.2", ClassLAN},
+		{"tun0", "100.70.0.1", ClassTailnet},
+		{"utun4", "10.9.0.2", ClassLAN},
 		{"en0", "100.80.0.9", ClassPublic}, // a carrier's CGNAT, not a tailnet
 		{"bridge100", "192.168.64.1", ClassDockerVM},
 		{"bridge101", "192.168.106.1", ClassDockerVM},
 		{"vmenet0", "192.168.64.2", ClassDockerVM},
 		{"docker0", "172.17.0.1", ClassDockerVM},
 		{"br-5c76ea8b88b4", "172.31.0.1", ClassDockerVM},
+		{"veth3f2a1b", "172.17.0.5", ClassDockerVM},
+		{"virbr0", "192.168.122.1", ClassDockerVM},
 		{"bridge0", "192.168.2.1", ClassLAN}, // Thunderbolt bridge: not a VM's
 		{"en0", "2804:14c:1:2::16", ClassPublic},
 		{"en0", "203.0.113.9", ClassPublic},

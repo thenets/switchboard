@@ -211,3 +211,53 @@ func TestFixedListenerFailureEndsServe(t *testing.T) {
 		t.Errorf("the LAN listener was not restarted: %v", l.List())
 	}
 }
+
+// serve --addr LAN-IP (no --lan) binds that one address beside loopback,
+// whatever else the machine has, and the pairing code names only it
+// (TN-472).
+func TestListenersOnlyTheGivenAddress(t *testing.T) {
+	f := &fakeNet{open: map[string]net.Listener{}, refuse: map[string]bool{}}
+	f.set(thisMac())
+	g := &Guard{}
+	l := &ListenerSet{
+		Port: "7317", Fixed: []string{"127.0.0.1:7317", "192.168.50.16:7317"}, Guard: g,
+		NewServer:  func(a string) *http.Server { return &http.Server{Addr: a, Handler: http.NotFoundHandler()} },
+		Interfaces: f.interfaces,
+		Listen:     f.listen,
+		Serve:      func(hs *http.Server, ln net.Listener) error { return hs.Serve(ln) },
+		Every:      time.Hour,
+	}
+	if err := l.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		for _, hs := range l.Close() {
+			hs.Close()
+		}
+	})
+	l.Reconcile()
+	if got := addrsOf(l.List()); !reflect.DeepEqual(got, []string{"127.0.0.1:7317 loopback", "192.168.50.16:7317 lan"}) {
+		t.Fatalf("listeners %v", got)
+	}
+	if got := l.RemoteURLs(); !reflect.DeepEqual(got, []string{"https://192.168.50.16:7317"}) {
+		t.Fatalf("remote URLs %v", got)
+	}
+}
+
+// serve --lan: every LAN and tailnet address goes in the pairing code,
+// never loopback, the VM bridge, link-local or a public address (TN-472).
+func TestRemoteURLsAreEveryPrivateAddress(t *testing.T) {
+	f := &fakeNet{open: map[string]net.Listener{}, refuse: map[string]bool{}}
+	ifs := append(thisMac(),
+		Iface{Name: "wg0", Up: true, Addrs: []netip.Prefix{pfx("10.8.0.2/24")}},
+		Iface{Name: "docker0", Up: true, Addrs: []netip.Prefix{pfx("172.17.0.1/16")}},
+		Iface{Name: "veth9", Up: true, Addrs: []netip.Prefix{pfx("172.18.0.1/16")}},
+		Iface{Name: "en1", Up: true, Addrs: []netip.Prefix{pfx("169.254.10.20/16")}},
+	)
+	f.set(ifs)
+	l, _ := newFakeSet(t, f, true)
+	want := []string{"https://10.8.0.2:7317", "https://192.168.50.16:7317", "https://100.80.0.7:7317"}
+	if got := l.RemoteURLs(); !reflect.DeepEqual(got, want) {
+		t.Fatalf("remote URLs %v, want %v", got, want)
+	}
+}

@@ -108,10 +108,16 @@ func allDigits(s string) bool {
 	return s != ""
 }
 
-// tunIface says whether an interface is a tunnel (Tailscale's utun on
-// macOS, tailscale0 on Linux).
+// tunIface says whether an interface is a VPN tunnel: Tailscale's utun on
+// macOS, tailscale0 on Linux, WireGuard's wg*, other tun* devices. Their
+// CGNAT addresses are a tailnet's, not a carrier's (TN-472).
 func tunIface(name string) bool {
-	return strings.HasPrefix(name, "utun") || strings.HasPrefix(name, "tailscale") || strings.HasPrefix(name, "tun")
+	for _, p := range []string{"utun", "tailscale", "tun", "wg"} {
+		if strings.HasPrefix(name, p) {
+			return true
+		}
+	}
+	return false
 }
 
 // ClassifyLocal says what kind of network an address of interface iface is.
