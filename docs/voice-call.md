@@ -532,6 +532,15 @@ after the fact (TN-496). It stays in the chat.
 The main session's screen also shows these pending starts with Approve /
 Deny (before, they only showed on the new worker's own screen).
 
+## Answering worker permissions by voice
+
+Codex, Claude Code and opencode publish permission cards on the worker.
+The call announces them as progress. Say "allow" or "deny" to main when
+one request is pending. The server applies the same decision words as
+the start prompt and sends the answer to the worker's relay. Bare "yes"
+and "sim" cannot grant worker permissions. If several requests are
+waiting, tap the intended card.
+
 ## Ending the call
 
 The red button, the words "end call" / "hang up" / "encerrar" /

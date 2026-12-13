@@ -121,7 +121,7 @@ away it sends a `: gap` comment before the first. Past
 `session.prompt`, `session.answered`, `session.interrupted`,
 `session.reattached`, `session.stop_requested`, `session.stop_answered`,
 `session.withdrawn`, `session.title`, `request.filed`, `request.answered`,
-`request.withdrawn`, `request.dropped`, `voice.approved`, `voice.end`,
+`request.withdrawn`, `request.dropped`, `voice.approved`, `voice.decision`, `voice.end`,
 `profile`, `task.queued`, `task.status`, `speak`, `task.done`,
 `task.failed`, `task.lost`, and the channel and schedule events of
 docs/channels.md (now with `channel.renamed` and `channel.withdrawn`).
@@ -218,8 +218,16 @@ item 10).
 
 ## Voice approval
 
-When Luiz **speaks** a short yes to the main session, the server answers
-what waits for him; the main session's model never decides it. The rule
+The server handles the owner's spoken decisions addressed to the main
+session before cleanup or model delivery. A single structured worker
+permission (`session.prompt` with a request ID, outside channels) accepts
+the exact decision words from iOS `Call.decision`, including "allow" and
+"deny". The server sends the same one-time grant or rejection as a tap.
+If another eligible request also waits, the server asks Luiz to tap and
+leaves both pending. It reports approval through `voice.approved` and
+denial, ambiguity or delivery failure through `voice.decision`.
+
+For starts, stops and action requests the batch rule is as follows
 (`IsVoiceApproval` and `voiceApproval` in `internal/server/stop.go`):
 
 1. It applies only to a message to the **main session** sent with
@@ -246,7 +254,7 @@ what waits for him; the main session's model never decides it. The rule
    other action requests ("What the main session can do") and the worker
    starts it asked for (`pending_start`). Channels waiting for approval and
    terminal prompts are not answered by voice.
-4. **A bare "allow" approves everything pending at that moment**, oldest
+4. **Without a worker permission, a bare "allow" approves the pending batch**, oldest
    first: he answers the batch he just heard about. Each is answered as
    if tapped (`session.stop_answered` "… by voice", `request.answered`
    "… by voice. It is done.", or the start's `session.answered`).

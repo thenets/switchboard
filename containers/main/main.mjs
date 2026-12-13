@@ -481,9 +481,8 @@ const closed = new Set();
 
 function describe(e) {
   if (e.channel) return describeChannel(e);
-  // Luiz's spoken "allow", answered by the server: it never reaches us as a
-  // message, so this is how we hear of it.
-  if (e.type === "voice.approved") return e.text;
+  // The server already spoke the result of this owner decision.
+  if (e.type === "voice.approved" || e.type === "voice.decision") return e.text;
   // Luiz's answer to one of our requests (close, delete, stop, cancel,
   // remove), or one that no longer applies.
   if (e.type === "request.answered" || e.type === "request.dropped") return e.text;
@@ -509,6 +508,9 @@ function describe(e) {
     case "task.lost":
       return `${who}: task ${e.task} ${e.status}: ${e.text || ""}`;
     case "session.prompt":
+      if (e.data?.request) {
+        return `${who} needs Luiz's permission for ${e.status}. He can tap the card or, if this is the only pending request, say "allow" or "deny". The server handles his answer. Wait for the outcome.`;
+      }
       return e.status === "start"
         ? `${e.session} is waiting for Luiz to approve its start: ${e.text}`
         : `${who} is waiting for Luiz to answer a ${e.status} prompt.`;

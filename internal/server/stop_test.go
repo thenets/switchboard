@@ -422,3 +422,68 @@ func TestVoiceApprovalOnlyFromTheOwnersVoice(t *testing.T) {
 		t.Fatal("still open after his spoken allow")
 	}
 }
+
+func waitingWorker(t *testing.T, s *Server, harness, event string) Session {
+	t.Helper()
+	worker, err := s.StartSession("fake", t.TempDir(), harness, luiz)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Play host relay output without launching a harness.
+	dir := t.TempDir()
+	s.mu.Lock()
+	w, _ := s.findLocked(worker.ID)
+	w.Mode, w.Harness, w.Outbox = ModeStructured, harness, dir
+	worker = *w
+	s.mu.Unlock()
+	appendRaw(t, worker, `{"n":1,"kind":"ready","session":"th"}`,
+		`{"n":2,"kind":"event","event":`+event+`}`)
+	s.Pump()
+	got, _ := s.Session(worker.ID)
+	if got.Status != SessWaiting || got.PromptReq == "" {
+		t.Fatalf("missing %s card: %s %q", harness, got.Status, got.PromptReq)
+	}
+	return got
+}
+
+const codexCommand = `{"id":7,"method":"item/commandExecution/requestApproval","params":{"threadId":"th","itemId":"cmd","command":"pwd"}}`
+
+func TestVoiceWorkerPermission(t *testing.T) {
+	for _, tc := range []struct{ harness, event, words, request, decision string }{
+		{"codex", codexCommand, "Allow", "7", "once"},
+		{"codex", `{"id":8,"method":"item/fileChange/requestApproval","params":{"threadId":"th","itemId":"edit"}}`, "Deny.", "8", "reject"},
+		{"claude", `{"type":"control_request","request_id":"r-1","request":{"subtype":"can_use_tool","tool_name":"Edit","input":{"file_path":"notes.txt"},"tool_use_id":"toolu_1"}}`, "Permitido!", "r-1", "once"},
+		{"opencode", `{"type":"permission.asked","data":{"sessionID":"th","id":"p1","action":"bash","resources":["pwd"]}}`, "Nego", "p1", "reject"},
+	} {
+		t.Run(tc.harness+"/"+tc.words, func(t *testing.T) {
+			s, _, m, _ := withMain(t)
+			w := waitingWorker(t, s, tc.harness, tc.event)
+			task, err := s.SendConversation(m.ID, tc.words)
+			got, _ := s.Session(w.ID)
+			if err != nil || task.Status != TaskDone || got.Status != SessBusy || got.PromptReq != "" {
+				t.Fatalf("main task %s, worker %s, err %v", task.Status, got.Status, err)
+			}
+			if cmds := commands(t, w); len(cmds) != 1 || cmds[0].Op != "permission" || cmds[0].Request != tc.request || cmds[0].Decision != tc.decision || cmds[0].Session != w.PromptSess {
+				t.Fatalf("relay commands: %+v", cmds)
+			}
+		})
+	}
+}
+
+func TestVoiceWorkerPermissionNeedsClearDecision(t *testing.T) {
+	s, _, m, _ := withMain(t)
+	w := waitingWorker(t, s, "codex", codexCommand)
+	for _, words := range []string{"yes", "sim", "allow me to explain", "don't allow", "yes close them"} {
+		if task, err := s.SendConversation(m.ID, words); err != nil || task.Status != TaskQueued {
+			t.Fatalf("%q: task %s, err %v", words, task.Status, err)
+		}
+	}
+	if _, _, err := s.RequestStop(w.ID, "", mainCaller); err != nil {
+		t.Fatal(err)
+	}
+	task, err := s.SendConversation(m.ID, "Allow")
+	got, _ := s.Session(w.ID)
+	if err != nil || task.Status != TaskDone || got.StopAsked == nil || got.PromptReq != "7" || len(commands(t, w)) != 0 {
+		t.Fatalf("ambiguous decision: %q, worker %s, err %v", task.Reply, got.Status, err)
+	}
+}

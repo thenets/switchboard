@@ -183,8 +183,21 @@ type pendingConfirmation struct {
 	asked                  time.Time
 }
 
-// voiceApproval answers, from Luiz's own spoken message to the main
-// session, every confirmation pending now: the main session's stop
+// Match Call.decision on iOS. The broader batch vocabulary ("yes",
+// "close them", etc.) must never authorize a worker command.
+func workerDecision(text string) (allow, matched bool) {
+	switch strings.ToLower(strings.Trim(text, " \t\r\n.!?,…")) {
+	case "allow", "allowed", "approve", "approved", "permitir", "permitido", "permito", "permite",
+		"aprovar", "aprovado", "aprova", "aprovo":
+		return true, true
+	case "deny", "denied", "negar", "nega", "negado", "nego":
+		return false, true
+	}
+	return false, false
+}
+
+// voiceApproval answers a single structured worker permission or
+// the batch of confirmations pending now: the main session's stop
 // requests, its other action requests (actions.go) and the worker starts
 // it asked for. It is decided here, from the
 // words as heard (no model), and only for an owner's dictated message (the
@@ -193,7 +206,9 @@ type pendingConfirmation struct {
 // usual. A consumed message is kept as a finished task of the main
 // session, with what was approved as its reply.
 func (s *Server) voiceApproval(ref, text string) (Task, bool) {
-	if !IsVoiceApproval(text) {
+	allow, decision := workerDecision(text)
+	batch := IsVoiceApproval(text)
+	if !batch && !decision {
 		return Task{}, false
 	}
 	s.mu.Lock()
@@ -204,21 +219,43 @@ func (s *Server) voiceApproval(ref, text string) (Task, bool) {
 	}
 	mainID := sess.ID
 	var pending []pendingConfirmation
+	var workers []*Session
 	for _, o := range s.reg.Sessions {
 		switch {
 		case !o.live() || o.Channel != "":
+			continue
 		case o.StopAsked != nil:
 			pending = append(pending, pendingConfirmation{o.ID, promptStop, label(o), *o.StopAsked})
 		case o.PendingStart && o.StartedBy == "main":
 			pending = append(pending, pendingConfirmation{o.ID, "start", label(o), o.Created})
+		}
+		if decision && o.ID != mainID && o.structured() && o.Status == SessWaiting && !o.PendingStart && o.PromptReq != "" {
+			workers = append(workers, o)
 		}
 	}
 	s.pruneRequestsLocked()
 	for _, r := range s.reg.Requests {
 		pending = append(pending, pendingConfirmation{r.ID, promptAction, r.Label, r.Asked})
 	}
+	// Keep selection and dispatch under the same lock. A tap cannot
+	// replace this request with another permission between the two.
+	if len(workers) > 0 {
+		defer s.mu.Unlock()
+		if len(workers) != 1 || len(pending) > 0 {
+			return s.voiceResultLocked(mainID, text, "ambiguous", "Several requests are waiting. Tap the one you mean.")
+		}
+		w := workers[0]
+		status, reply := "deny", "Denied the request from "+label(w)+"."
+		if allow {
+			status, reply = "allow", "Approved the request from "+label(w)+"."
+		}
+		if _, err := s.answerStructuredLocked(w, allow); err != nil {
+			status, reply = "failed", "I couldn't answer the request from "+label(w)+"."
+		}
+		return s.voiceResultLocked(mainID, text, status, reply)
+	}
 	s.mu.Unlock()
-	if len(pending) == 0 {
+	if !batch || len(pending) == 0 {
 		return Task{}, false
 	}
 	sort.SliceStable(pending, func(i, j int) bool { return pending[i].asked.Before(pending[j].asked) })
@@ -264,11 +301,19 @@ func (s *Server) voiceApproval(ref, text string) (Task, bool) {
 
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	return s.voiceResultLocked(mainID, text, "allow", reply)
+}
+
+func (s *Server) voiceResultLocked(mainID, text, status, reply string) (Task, bool) {
 	now := time.Now()
 	t := &Task{ID: newID("t"), Session: mainID, Text: strings.TrimSpace(text), Status: TaskRunning,
 		Created: now, Started: &now, Voice: true}
 	s.reg.Tasks = append(s.reg.Tasks, t)
-	s.emit(Event{Type: "voice.approved", Session: mainID, Task: t.ID, Status: "allow",
+	event := "voice.approved"
+	if status != "allow" {
+		event = "voice.decision"
+	}
+	s.emit(Event{Type: event, Session: mainID, Task: t.ID, Status: status,
 		Text: fmt.Sprintf("Luiz said %q by voice. %s", strings.TrimSpace(text), reply)})
 	// Said back like a reply (the call reads "speak" aloud), then done.
 	s.emit(Event{Type: "speak", Session: mainID, Task: t.ID, Text: reply})
