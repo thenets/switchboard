@@ -95,17 +95,17 @@ func TestListenersFollowTheInterfaces(t *testing.T) {
 	f.refuse["100.80.0.7:7317"] = true
 	f.set(thisMac())
 	l.Reconcile()
-	want := []string{"127.0.0.1:7317 loopback", "192.168.50.16:7317 lan"}
+	want := []string{"127.0.0.1:7317 loopback", "192.168.50.16:7317 lan", "[fd12:3456:789a::16]:7317 lan", "[fd7a:115c:a1e0::57]:7317 tailnet"}
 	if got := addrsOf(l.List()); !reflect.DeepEqual(got, want) {
 		t.Fatalf("after Wi-Fi: %v, want %v", got, want)
 	}
 	delete(f.refuse, "100.80.0.7:7317")
 	l.Reconcile() // retried
-	want = append(want, "100.80.0.7:7317 tailnet")
+	want = append(want[:3], "100.80.0.7:7317 tailnet", "[fd7a:115c:a1e0::57]:7317 tailnet")
 	if got := addrsOf(l.List()); !reflect.DeepEqual(got, want) {
 		t.Fatalf("after the retry: %v, want %v", got, want)
 	}
-	if got := l.RemoteURLs(); !reflect.DeepEqual(got, []string{"https://192.168.50.16:7317", "https://100.80.0.7:7317"}) {
+	if got := l.RemoteURLs(); !reflect.DeepEqual(got, []string{"https://192.168.50.16:7317", "https://[fd12:3456:789a::16]:7317", "https://100.80.0.7:7317", "https://[fd7a:115c:a1e0::57]:7317"}) {
 		t.Errorf("remote URLs %v", got)
 	}
 	if c := l.Check(); !c.OK || !strings.Contains(c.Detail, "192.168.50.16:7317 (lan)") || !strings.Contains(c.Detail, "127.0.0.1:7317 (loopback)") {
@@ -124,7 +124,7 @@ func TestListenersFollowTheInterfaces(t *testing.T) {
 	f.set(ifs)
 	old := f.open["192.168.50.16:7317"].Addr().String()
 	l.Reconcile()
-	want = []string{"127.0.0.1:7317 loopback", "10.0.0.20:7317 lan", "100.80.0.7:7317 tailnet"}
+	want = []string{"127.0.0.1:7317 loopback", "10.0.0.20:7317 lan", "100.80.0.7:7317 tailnet", "[fd7a:115c:a1e0::57]:7317 tailnet"}
 	if got := addrsOf(l.List()); !reflect.DeepEqual(got, want) {
 		t.Fatalf("after the move: %v, want %v", got, want)
 	}
@@ -256,7 +256,7 @@ func TestRemoteURLsAreEveryPrivateAddress(t *testing.T) {
 	)
 	f.set(ifs)
 	l, _ := newFakeSet(t, f, true)
-	want := []string{"https://10.8.0.2:7317", "https://192.168.50.16:7317", "https://100.80.0.7:7317"}
+	want := []string{"https://10.8.0.2:7317", "https://192.168.50.16:7317", "https://[fd12:3456:789a::16]:7317", "https://100.80.0.7:7317", "https://[fd7a:115c:a1e0::57]:7317"}
 	if got := l.RemoteURLs(); !reflect.DeepEqual(got, want) {
 		t.Fatalf("remote URLs %v, want %v", got, want)
 	}

@@ -2,7 +2,6 @@
 package client
 
 import (
-	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
@@ -13,8 +12,11 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
+
+	"github.com/coder/websocket"
 
 	"switchboard/internal/tlsx"
 )
@@ -85,7 +87,6 @@ type Client struct {
 	Base  string
 	Token string
 	HTTP  *http.Client // with a timeout, for API calls
-	long  *http.Client // without one, for the event stream
 }
 
 // New returns a client for c. It refuses plain HTTP and a missing pin.
@@ -101,8 +102,7 @@ func New(c Credentials) (*Client, error) {
 	return &Client{
 		Base:  base,
 		Token: c.Token,
-		HTTP:  &http.Client{Timeout: 30 * time.Second, Transport: tr},
-		long:  &http.Client{Transport: tr},
+		HTTP:  &http.Client{Timeout: 30 * time.Second, Transport: tr, CheckRedirect: tlsx.NoRedirect},
 	}, nil
 }
 
@@ -174,44 +174,78 @@ func (c *Client) Get(path string) (int, []byte, error) {
 	return resp.StatusCode, body, err
 }
 
-// Events streams events (optionally for one session) until ctx ends,
-// calling fn for each raw JSON event.
+// eventHTTP uses the same pin and redirect policy with HTTP/1.1 Upgrade.
+func (c *Client) eventHTTP() *http.Client {
+	h := *c.HTTP
+	tr := h.Transport.(*http.Transport).Clone()
+	tr.Protocols = new(http.Protocols)
+	tr.Protocols.SetHTTP1(true)
+	tr.TLSClientConfig.NextProtos = []string{"http/1.1"}
+	h.Transport = tr
+	return &h
+}
+
+// Events keeps one read-only WebSocket, resuming after the last event
+// delivered to fn. The client timeout applies to the handshake only.
 func (c *Client) Events(ctx context.Context, session string, fn func([]byte)) error {
-	u := c.Base + "/events"
+	q := url.Values{}
 	if session != "" {
-		u += "?session=" + url.QueryEscape(session)
+		q.Set("session", session)
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
-	if err != nil {
-		return err
-	}
+	opts := &websocket.DialOptions{HTTPClient: c.eventHTTP(), HTTPHeader: http.Header{}}
 	if c.Token != "" {
-		req.Header.Set("Authorization", "Bearer "+c.Token)
+		opts.HTTPHeader.Set("Authorization", "Bearer "+c.Token)
 	}
-	resp, err := c.long.Do(req)
-	if err != nil {
-		return c.connErr(err)
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode >= 300 {
-		var e struct{ Error string }
-		_ = json.NewDecoder(resp.Body).Decode(&e)
-		if e.Error == "" {
-			e.Error = resp.Status
+	delay := time.Second
+	connected := false
+	for ctx.Err() == nil {
+		u := "wss://" + strings.TrimPrefix(c.Base, "https://") + "/events"
+		if len(q) > 0 {
+			u += "?" + q.Encode()
 		}
-		return fmt.Errorf("%s", e.Error)
-	}
-	sc := bufio.NewScanner(resp.Body)
-	sc.Buffer(make([]byte, 1<<20), 1<<20)
-	for sc.Scan() {
-		if line, ok := strings.CutPrefix(sc.Text(), "data: "); ok {
-			fn([]byte(line))
+		ws, resp, err := websocket.Dial(ctx, u, opts)
+		if err != nil {
+			if ctx.Err() != nil {
+				return nil
+			}
+			var mismatch *tlsx.KeyMismatch
+			if resp != nil {
+				return errors.New(resp.Status)
+			}
+			if !connected || errors.As(err, &mismatch) {
+				return c.connErr(err)
+			}
+		} else {
+			connected = true
+			ws.SetReadLimit(16 << 20)
+			for ctx.Err() == nil {
+				read, cancel := context.WithTimeout(ctx, 40*time.Second)
+				_, data, err := ws.Read(read)
+				cancel()
+				if err != nil {
+					break
+				}
+				if string(data) == ": reset" {
+					q.Del("after")
+				}
+				var e struct{ Seq int64 }
+				if json.Unmarshal(data, &e) != nil || e.Seq <= 0 {
+					continue
+				}
+				fn(data)
+				q.Set("after", strconv.FormatInt(e.Seq, 10))
+				delay = time.Second
+			}
+			ws.CloseNow()
+		}
+		select {
+		case <-ctx.Done():
+			return nil
+		case <-time.After(delay):
+			delay = min(delay*2, 10*time.Second)
 		}
 	}
-	if ctx.Err() != nil {
-		return nil
-	}
-	return sc.Err()
+	return nil
 }
 
 // Pick tries every address of a server at once (a pairing link names them

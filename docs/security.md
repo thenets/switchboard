@@ -27,7 +27,9 @@ to the user's account. Remote machines are unchanged.
 - **TLS only.** Every listener serves TLS (`ListenerSet`'s default
   `Serve` is `ServeTLS`); there is no plain-HTTP listener or route, and no
   flag that makes one. A plain-HTTP request to the port never reaches a
-  handler (Go answers 400 and closes).
+  handler (Go answers 400 and closes). The CLI and app decline HTTP
+  redirects, including during a WebSocket handshake. The updater and
+  restore health probes also decline redirects.
 - **The server's own key, no CA.** On first run the server makes a P-256
   key in `<state>/tls-key.pem` (0600) and, on every start, a fresh
   self-signed certificate for it (`internal/tlsx`). No public CA and no
@@ -67,14 +69,16 @@ command from an unpaired device.
 
 | How the server runs | It listens on | The code names |
 |---|---|---|
-| `serve --lan` / `install --lan` | loopback, and every LAN, tailnet and VPN IPv4 address, followed as they come and go | all of those but loopback |
-| `serve --addr 127.0.0.1:7317 --addr IP:7317` / `install --addr …` (no `--lan`) | loopback and that one address only | that one address |
-| `serve` with no flag | loopback only | this Mac's loopback (only this Mac can use it; `pair` says to add `--lan`) |
+| `serve` / `install` (also with `--lan`) | loopback and every private LAN, tailnet and VPN IPv4 or IPv6 address, followed as they come and go | all of those but loopback |
+| `serve --addr IP:7317` / `install --addr …` (no `--lan`) | loopback and that one address only | that one address |
+| `serve --addr 127.0.0.1:7317` | loopback only | this Mac's loopback (only this Mac can use it; `pair` says to add `--lan`) |
 | `serve --any-address` (risky, above) | every address | the machine's LAN, tailnet and public IPv4 addresses |
 | any of them, `pair --url URL` | — | that one URL |
 
 Loopback stays in every mode: this Mac's CLI and the main session reach
-the server there. The link repeats `url=`, the first address first; an
+the server there. A single private `--addr` adds loopback on the same port.
+Existing explicit lists still work. Adding `--lan` to fixed addresses also
+enables discovery. The link repeats `url=`, the first address first; an
 app or a CLI from before TN-472 reads only the first and still pairs.
 
 **Which addresses are skipped** (`internal/server/netclass.go`), only where
@@ -86,8 +90,7 @@ that is easy and reliable:
   bridges `bridge100` and up (Colima's Docker VM, 192.168.64.x) and
   `vmenet*`; requests from their subnets get 403 too;
 - public addresses and a carrier's CGNAT on a Wi-Fi interface (a phone
-  hotspot);
-- IPv6 (the clients use IPv4).
+  hotspot). Private IPv6 URLs use brackets, e.g. `https://[fd12::3]:7317`.
 
 VPN tunnels are always kept: Tailscale (`utun*` on macOS, `tailscale0`),
 WireGuard (`wg*`) and other `tun*` devices, with a private address or a
@@ -110,13 +113,17 @@ race once, and claims the code at the winner.
 by opening the server to the internet. The tunnel's address is in the
 code like the LAN's, so the same pairing works at home and away.
 
-**One long-lived connection per client**: `GET /events`, server-sent
-events, carries session updates, task replies and approval requests;
-commands and voice turns go as requests beside it. Each event has a `seq`;
-a client reconnects with `?after=<last seq seen>` and gets what it missed
-first, then live events, none twice (the voice call's line does). A `seq`
-the server never reached (another server, an older backup) gets `: reset`
-and live events from then on, rather than silence.
+**Live events.** The app shares one pinned WebSocket across active views
+and voice calls. The CLI uses the same authenticated `wss://` upgrade on
+`GET /events`. Both reconnect with `?after=<last seq seen>` for replay.
+The socket carries events from the server only. Voice turns, approvals
+and other commands use authenticated HTTPS. Rotation closes upgraded
+connections too. See [the wire contract](contract.md#events).
+
+**Rollout.** Update the server first. Earlier apps can keep requesting
+`GET /events` over HTTPS as server-sent events (SSE). Existing pairings
+keep their saved addresses, key pin and token. No rotation or new scan
+is part of this update.
 
 **Offline**: sessions run on the server whether or not a client is
 connected; prompts and the main session's stop requests wait there (saved
@@ -173,10 +180,21 @@ credentials, Anthropic API keys (`sk-ant-…`), pairing links and codes.
 The app redacts its diagnostics before sending (`Diag.swift`); the server
 redacts again, in `server.log` (every message and attribute, stderr lines
 included) and in the diag files (`internal/redact`). `switchboard doctor`
-reports the API key file's size and mode, never its contents. `GET
-/devices` lists names, roles and dates, never a token or its hash.
+reports the API key file's size and mode, never its contents.
+Redaction covers nested fields, device folder names, PEM private keys
+and known token formats. Local and remote terminal log writers suppress
+the rest of a sensitive line or a PEM block across input chunks. This
+filter applies to new output and cannot identify arbitrary unlabelled
+secrets or rewrite old logs.
+`GET /devices` lists names, roles and dates, never a token or its hash.
 
 ## Tests
+
+- `internal/server/websocket_test.go` checks a CLI upgrade, disconnect,
+  replay and legacy SSE. `ios/Tests/AddressesTests.swift` checks one reader
+  across views and construction of the authenticated WSS request.
+- `cmd/switchboard/pair_test.go` covers default and fixed listeners.
+  The CLI and server retention tests exercise split terminal credentials.
 
 - `internal/server/tlswire_test.go`: a real listener behind a tap: the
   captured bytes hold no request line, header, token, body or answer, and

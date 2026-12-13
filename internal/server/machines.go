@@ -152,7 +152,8 @@ func (s *Server) MachineRecords(machine, terminal string, recs []node.Record) ui
 		}
 		switch r.Kind {
 		case node.KindOut:
-			if s.rotateMachineLogLocked(sess, len(r.Data)) && logf != nil {
+			data := sess.logFilter.Filter(string(r.Data))
+			if s.rotateMachineLogLocked(sess, len(data)) && logf != nil {
 				_ = logf.Close() // that file is terminal.log.1 now
 				logf = nil
 			}
@@ -162,7 +163,7 @@ func (s *Server) MachineRecords(machine, terminal string, recs []node.Record) ui
 				}
 			}
 			if logf != nil {
-				if n, err := logf.Write(r.Data); err == nil {
+				if n, err := logf.WriteString(data); err == nil {
 					sess.NodeLogBytes += int64(n)
 				}
 			}

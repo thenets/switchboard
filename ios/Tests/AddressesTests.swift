@@ -110,3 +110,31 @@ final class EventsResumeTests: XCTestCase {
         XCTAssertEqual(API.eventsPath(after: 42), "/events?after=42")
     }
 }
+
+final class EventFeedTests: XCTestCase {
+    func testSecureUpgrade() throws {
+        let req = try Connection.eventRequest(base: "https://10.8.0.2:8123", after: 7, token: "synthetic")
+        XCTAssertEqual(req.url?.absoluteString, "wss://10.8.0.2:8123/events?after=7")
+        XCTAssertEqual(req.value(forHTTPHeaderField: "Authorization"), "Bearer synthetic")
+        XCTAssertThrowsError(try Connection.eventRequest(base: "http://example.invalid", after: nil, token: "x"))
+    }
+
+    @MainActor
+    func testOneReaderForTwoViewsAndResume() async throws {
+        let feed = EventFeed()
+        let event = try JSONDecoder().decode(ServerEvent.self, from: Data(#"{"seq":42,"type":"speak"}"#.utf8))
+        var starts: [Int64?] = []
+        let first = feed.subscribe { after, send in
+            starts.append(after)
+            send(event)
+        }
+        let second = feed.subscribe { _, _ in XCTFail("second socket") }
+        var received: [ServerEvent] = []
+        for try await e in first { received.append(e) }
+        for try await e in second { received.append(e) }
+        XCTAssertEqual(received, [event, event])
+        let retry = feed.subscribe { after, _ in starts.append(after) }
+        for try await _ in retry {}
+        XCTAssertEqual(starts, [nil, 42])
+    }
+}

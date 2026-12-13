@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"switchboard/internal/fsutil"
+	"switchboard/internal/redact"
 )
 
 // Session statuses.
@@ -88,9 +89,10 @@ type Session struct {
 	// once. NodeDone: its end was stored, nothing more will come.
 	Machine        string `json:"machine,omitempty"`
 	NodeSeq        uint64 `json:"node_seq,omitempty"`
-	NodeLogBytes   int64  `json:"node_log_bytes,omitempty"`
-	NodeDone       bool   `json:"node_done,omitempty"`
-	MachineRemoved bool   `json:"machine_removed,omitempty"`
+	logFilter      redact.Stream
+	NodeLogBytes   int64 `json:"node_log_bytes,omitempty"`
+	NodeDone       bool  `json:"node_done,omitempty"`
+	MachineRemoved bool  `json:"machine_removed,omitempty"`
 	// Stale and LastHeard are filled in on the way out, never stored: its
 	// machine is unreachable, and when it was last heard from.
 	Stale     bool       `json:"stale,omitempty"`

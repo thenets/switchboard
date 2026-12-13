@@ -715,3 +715,18 @@ func TestEventsAfterAheadOfTheServerStillGoesLive(t *testing.T) {
 	}
 	t.Fatalf("no reset or no live event: %v", sc.Err())
 }
+
+func TestMachineLogRedactsSecrets(t *testing.T) {
+	s, _, _ := newMachineServer(t, t.TempDir())
+	sess, err := s.StartSessionOn("fake", "/home/dev/work/api", "", "lab", luiz)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i, data := range []string{"ok sb", "a_hidden.example\n"} {
+		s.MachineRecords("lab", sess.Terminal, []node.Record{{Seq: uint64(i + 1), Kind: node.KindOut, Data: []byte(data)}})
+	}
+	b, err := os.ReadFile(sess.Log)
+	if err != nil || bytes.Contains(b, []byte("hidden")) || !bytes.Contains(b, []byte("ok")) {
+		t.Fatalf("machine log redaction failed: %v", err)
+	}
+}

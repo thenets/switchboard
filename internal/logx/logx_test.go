@@ -235,12 +235,13 @@ func TestHandlerRedactsSecrets(t *testing.T) {
 	var buf bytes.Buffer
 	log := New(&buf)
 	log.Info("claim from switchboard://pair?url=x&pin=y&code=ABCD2345", "token", "plain-but-named", "err", "Bearer sbt_SeCrEt0123456789 refused")
+	log.Info("details", "sbt_hiddenfield", "abc", "fields", map[string]any{"api_key": "namednested", "message": "sba_secret.test"})
 	log.With("api_key", "sk-ant-api03-xyzXYZ").Warn("key set")
 	lw := &LineWriter{Log: log, Level: slog.LevelInfo}
 	fmt.Fprintln(lw, "stderr: SWITCHBOARD_TOKEN=sba_s1.deadbeefcafe")
 	lw.Flush()
 	out := buf.String()
-	for _, secret := range []string{"ABCD2345", "plain-but-named", "sbt_SeCrEt0123456789", "sk-ant-api03-xyzXYZ", "sba_s1.deadbeefcafe"} {
+	for _, secret := range []string{"sbt_hiddenfield", "namednested", "sba_secret.test", "ABCD2345", "plain-but-named", "sbt_SeCrEt0123456789", "sk-ant-api03-xyzXYZ", "sba_s1.deadbeefcafe"} {
 		if strings.Contains(out, secret) {
 			t.Errorf("log has %q:\n%s", secret, out)
 		}

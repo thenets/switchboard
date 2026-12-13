@@ -16,6 +16,7 @@ import (
 
 	"switchboard/internal/agent"
 	"switchboard/internal/fsutil"
+	"switchboard/internal/redact"
 	"switchboard/internal/server"
 )
 
@@ -43,11 +44,12 @@ func cmdPipeLog(args []string) error {
 // terminal writing into r is never held up.
 func pipeLog(r io.Reader, w *fsutil.CappedFile) {
 	defer w.Close()
+	var filter redact.Stream
 	buf := make([]byte, 32*1024)
 	for {
 		n, err := r.Read(buf)
 		if n > 0 {
-			_, _ = w.Write(buf[:n])
+			_, _ = w.Write([]byte(filter.Filter(string(buf[:n]))))
 		}
 		if err != nil {
 			return

@@ -79,7 +79,7 @@ func startUpdater(ctx context.Context, u *update.Updater, srv *server.Server, st
 	u.SetHooks(srv.DiagLog, stop)
 	u.SetBusy(srv.BusySessions)
 	go u.Run(ctx)
-	hc := &http.Client{Timeout: 5 * time.Second, Transport: &http.Transport{TLSClientConfig: tlsx.ClientConfig(pin)}}
+	hc := &http.Client{CheckRedirect: tlsx.NoRedirect, Timeout: 5 * time.Second, Transport: &http.Transport{TLSClientConfig: tlsx.ClientConfig(pin)}}
 	go u.ConfirmHealthy(ctx, func(ctx context.Context) (bool, string) {
 		req, _ := http.NewRequestWithContext(ctx, "GET", localURL+"/health", nil)
 		resp, err := hc.Do(req)

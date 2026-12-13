@@ -26,6 +26,7 @@ import (
 	"fmt"
 	"math/big"
 	"net"
+	"net/http"
 	"os"
 	"path/filepath"
 	"sync"
@@ -246,3 +247,6 @@ func saveKey(path string, key *ecdsa.PrivateKey) error {
 	}
 	return f.Close()
 }
+
+// NoRedirect keeps API calls and health probes on the configured TLS endpoint.
+func NoRedirect(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }

@@ -47,7 +47,7 @@ const usage = `switchboard: run coding-agent sessions and talk to them.
 Server:
   serve [--addr HOST:PORT]... [--lan] [--state DIR]
                                            run the server (sessions outlive it);
-                                           --lan also listens on this machine's
+                                           by default, follow this machine's
                                            LAN and Tailscale addresses, as they
                                            come and go (never the Docker VM's
                                            bridge or a public address). Clients
@@ -358,10 +358,25 @@ func main() {
 
 // ---- server ----
 
+// With no fixed address follow all private interfaces. A single remote
+// address still needs a local endpoint for the CLI and agents.
+func privateListeners(addrs []string) ([]string, bool) {
+	if len(addrs) == 0 {
+		return []string{defaultAddr}, true
+	}
+	if len(addrs) == 1 {
+		host, port, err := net.SplitHostPort(addrs[0])
+		if err == nil && host != "localhost" && !net.ParseIP(host).IsLoopback() {
+			return []string{net.JoinHostPort("127.0.0.1", port), addrs[0]}, false
+		}
+	}
+	return addrs, false
+}
+
 func serve(args []string) (err error) {
 	fs := flag.NewFlagSet("serve", flag.ExitOnError)
 	var addrs []string
-	fs.Func("addr", "listen address, repeatable; private IPs only (default "+defaultAddr+")", func(v string) error {
+	fs.Func("addr", "fixed private address, repeatable (default: loopback and all private interfaces)", func(v string) error {
 		addrs = append(addrs, v)
 		return nil
 	})
@@ -391,8 +406,14 @@ func serve(args []string) (err error) {
 	}()
 	slog.Info("starting", "version", version.String(), "pid", os.Getpid())
 
-	if len(addrs) == 0 {
-		addrs = []string{defaultAddr}
+	addrs, follow := privateListeners(addrs)
+	fs.Visit(func(f *flag.Flag) {
+		if f.Name == "lan" {
+			follow = false
+		} // respect an explicit --lan=false
+	})
+	if follow && !*anyAddr {
+		*lan = true
 	}
 	_, port, err := net.SplitHostPort(addrs[0])
 	if err != nil {

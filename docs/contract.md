@@ -9,9 +9,10 @@ Each session runs in a terminal held by a private tmux server
 (`tmux -L switchboard`). The switchboard server is not its parent: stopping or
 restarting the server leaves every session running. `pipe-pane` sends all
 terminal output, whether the server is up or not, to `switchboard pipe-log`
-(hidden), which appends it to `<state>/sessions/<id>/terminal.log` and
-rotates it to `terminal.log.1` at the `terminal_log_mb` setting (5 MB; one
-old file kept). Nothing in the server reads it; screens come from tmux.
+(hidden). It filters recognised credentials and appends the output to
+`<state>/sessions/<id>/terminal.log`. At the `terminal_log_mb` setting
+(5 MB by default) it rotates the log to `terminal.log.1`, keeping one old
+file. Screens come from tmux.
 Retention (docs/production.md, step 3) removes an ended session's folder
 14 days after it ended. herdr-core can take tmux's place behind `server.Host`.
 
@@ -109,14 +110,35 @@ swapped from its next spoken message on (docs/vocab.md). A line
 ends the voice conversation its turn came from ("Voice goodbye", "end_call"
 below).
 
+## Connection and pairing
+
+By default `serve` and `install` follow private LAN and tunnel addresses
+(IPv4 and IPv6). `--addr IP:PORT` selects a single device address plus
+local loopback on that port. The pairing QR repeats `url=` for each active
+device address, with one `pin=` and one single-use `code=`. The phone
+races pinned probes and claims once. Clients decline redirects. The
+[security guide](security.md) describes the existing public-key fingerprint,
+the explicit `--any-address` mode and rotation.
+
 ## Events
+
+The CLI and phone upgrade `GET /events` over TLS with the device bearer
+token in the Authorization header. All app views share one WebSocket.
+Each text frame contains one JSON event or a control message beginning
+with `:` (`: connected`, `: ping` every 15 seconds, `: gap`, `: reset` or
+`: bad after`). A reset clears a cursor ahead of the server. Client data
+frames close the socket. Commands and voice turns use separate HTTPS
+requests. The session-specific structured op stream remains SSE.
+Older apps can omit the upgrade and receive the same events as SSE
+with `data: ` before each JSON object. Both transports use the same
+authorization, optional `session` filter, and replay rules.
 
 Every change is an event: appended to `<state>/events.jsonl` (rotated at
 the `events_mb` setting, 20 MB, to `.1`, `.2`, `.3`) and streamed on
-`GET /events` (SSE). `GET /events?after=<seq>` first replays the stored
+`GET /events`. `GET /events?after=<seq>` first replays the stored
 events after that seq, oldest first and across the rotated files, then
 streams live ones, none twice; when some after it were already rotated
-away it sends a `: gap` comment before the first. Past
+away it sends a `: gap` control before the first. Past
 `server.restarting` events are not replayed. Types today: `session.started`, `session.status`,
 `session.prompt`, `session.answered`, `session.interrupted`,
 `session.reattached`, `session.stop_requested`, `session.stop_answered`,
@@ -588,15 +610,17 @@ Voice diagnostics, so a small voice bug can be read back from logs
 - The server logs its own voice path in `<state>/diag/server/`: spoken
   messages in (`srv.msg.in`), voice approvals and goodbye decisions, the
   voice cleanup's result and time, pastes, `speak` and `voice.end`, the
-  main session's task and status events, SSE clients connecting and
-  leaving, and events dropped for a slow SSE client.
+  main session's task and status events, event clients connecting and
+  leaving, and events dropped for a slow event client.
 - Day files older than 7 days are removed (checked at most once an hour,
   when something is written).
 - `switchboard diag [--client NAME] [--since 10m] [--conv ID] [--follow]`
   prints both, merged and sorted by time, one line per event. It reads the
   state folder directly, so it runs on the server's Mac.
 - Never logged: audio, tokens, keys, the pairing link. Texts are logged as
-  their length and first 40 characters.
+  their length and first 40 characters. Redaction applies to nested
+  diagnostic fields, event names and device directory names. Server and
+  terminal logs also filter PEM private keys and recognised credentials.
 
 ## Retention and the task archive
 
@@ -630,7 +654,7 @@ from scratch. Queued tasks stay queued and are delivered once the session is
 idle.
 
 Stopping (SIGTERM or SIGINT; docs/production.md, step 1a) is graceful, within
-15 s: `GET /health` turns 503, SSE clients get `server.restarting` and
+15 s: `GET /health` turns 503, event clients get `server.restarting` and
 are let go, the listeners stop taking connections and the requests in
 flight finish, the watcher loop finishes its pass (a message being typed
 is typed whole, Enter included), the registry is saved one last time,

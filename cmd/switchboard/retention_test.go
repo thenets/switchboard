@@ -175,3 +175,12 @@ func checkConsecutive(t *testing.T, out string, last int) {
 		t.Fatalf("last line %d, want %d", prev, last)
 	}
 }
+
+func TestPipeLogRedactsAcrossReads(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "terminal.log")
+	pipeLog(io.MultiReader(strings.NewReader("ok sb"), strings.NewReader("t_hidden1\nsk-ant-hidden2\n-----BEGIN EC PRIVATE KEY-----\nhidden3\n-----END EC PRIVATE KEY-----\nend")), &fsutil.CappedFile{Path: path, Max: 1024, Keep: 1})
+	b, err := os.ReadFile(path)
+	if err != nil || bytes.Contains(b, []byte("hidden")) || !bytes.Contains(b, []byte("end")) {
+		t.Fatalf("terminal log redaction failed: %v", err)
+	}
+}

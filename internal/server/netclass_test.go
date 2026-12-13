@@ -73,9 +73,9 @@ func TestClassifyThisMac(t *testing.T) {
 			served = append(served, a.IP.String())
 		}
 	}
-	// --lan serves the Wi-Fi's IPv4 and the tailnet, never the VM bridge,
+	// --lan serves the Wi-Fi and tailnet private addresses, never the VM bridge,
 	// a link-local, an interface that is down, or a public address.
-	if want := []string{"192.168.50.16", "100.80.0.7"}; !reflect.DeepEqual(served, want) {
+	if want := []string{"192.168.50.16", "fd12:3456:789a::16", "100.80.0.7", "fd7a:115c:a1e0::57"}; !reflect.DeepEqual(served, want) {
 		t.Errorf("served %v, want %v (all: %v)", served, want, all)
 	}
 	if strings.Contains(strings.Join(all, ","), "10.0.0.5") {

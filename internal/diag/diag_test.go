@@ -216,22 +216,24 @@ func TestFormat(t *testing.T) {
 func TestStoreRedactsSecrets(t *testing.T) {
 	dir := t.TempDir()
 	s := NewStore(dir)
-	if _, err := s.Append("iPhone", []json.RawMessage{
-		raw(t, map[string]any{"ev": "a", "token": "tok-named", "head": "say sbt_AAAAbbbbCCCCdddd", "nested": map[string]any{"pair_code": "ABCD2345"}}),
+	if _, err := s.Append("iPhone-sbt_hidepath", []json.RawMessage{
+		raw(t, map[string]any{"ev": "a", "sba_hidden.field": "x", "token": "tok-named", "head": "say sbt_AAAAbbbbCCCCdddd", "nested": map[string]any{"pair_code": "ABCD2345"}}),
 	}); err != nil {
 		t.Fatal(err)
 	}
-	s.Log("b", map[string]any{"api_key": "named-key", "err": "Authorization: Bearer sk-ant-api03-zzz"})
+	s.Log("b", map[string]any{"note": "-----BEGIN PRIVATE KEY-----\nprivatebody\n-----END PRIVATE KEY-----", "api_key": "named-key", "err": "Authorization: Bearer sk-ant-api03-zzz"})
+	s.Log("sbt_hideevent", map[string]any{"sbt_hidefield": "value"})
 	var all strings.Builder
 	_ = filepath.Walk(dir, func(p string, fi os.FileInfo, err error) error {
 		if err == nil && !fi.IsDir() {
+			all.WriteString(filepath.Base(filepath.Dir(p)))
 			b, _ := os.ReadFile(p)
 			all.Write(b)
 		}
 		return nil
 	})
 	out := all.String()
-	for _, secret := range []string{"tok-named", "sbt_AAAAbbbbCCCCdddd", "ABCD2345", "named-key", "sk-ant-api03-zzz"} {
+	for _, secret := range []string{"sba_hidden.field", "sbt_hidepath", "sbt_hidefield", "sbt_hideevent", "privatebody", "tok-named", "sbt_AAAAbbbbCCCCdddd", "ABCD2345", "named-key", "sk-ant-api03-zzz"} {
 		if strings.Contains(out, secret) {
 			t.Errorf("diag has %q:\n%s", secret, out)
 		}

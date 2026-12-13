@@ -22,6 +22,7 @@ import (
 	"time"
 
 	"switchboard/internal/fsutil"
+	"switchboard/internal/tlsx"
 )
 
 var (
@@ -63,7 +64,7 @@ type RestoreResult struct {
 // anything at all listens on its address. It sends
 // no token and checks no certificate: it only asks whether a server is up.
 func ServerAnswers(url string) bool {
-	c := &http.Client{Timeout: 2 * time.Second, Transport: &http.Transport{
+	c := &http.Client{CheckRedirect: tlsx.NoRedirect, Timeout: 2 * time.Second, Transport: &http.Transport{
 		TLSClientConfig: &tls.Config{InsecureSkipVerify: true}, // a liveness probe, nothing is sent
 		Proxy:           nil,
 	}}

@@ -140,6 +140,59 @@ struct APIError: LocalizedError {
     var errorDescription: String? { message }
 }
 
+/// All views of one paired client share a reader and a replay cursor.
+/// A disconnect ends all subscriptions so callers keep their existing
+/// resync and backoff behavior. The first to retry opens the next socket.
+@MainActor
+final class EventFeed {
+    typealias Events = AsyncThrowingStream<ServerEvent, Error>
+    private var listeners: [UUID: Events.Continuation] = [:]
+    private var reader: Task<Void, Never>?
+    private var last: Int64?
+
+    nonisolated init() {}
+
+    func subscribe(_ read: @escaping @MainActor (Int64?, @MainActor (ServerEvent?) -> Void) async throws -> Void) -> Events {
+        let id = UUID()
+        let (events, sink) = Events.makeStream()
+        listeners[id] = sink
+        sink.onTermination = { [weak self] _ in
+            Task { @MainActor in self?.remove(id) }
+        }
+        if reader == nil {
+            reader = Task {
+                do {
+                    try await read(last) { event in
+                        guard !Task.isCancelled else { return }
+                        self.last = event?.seq
+                        if let event {
+                            for listener in self.listeners.values { listener.yield(event) }
+                        }
+                    }
+                    finish(nil)
+                } catch {
+                    finish(error)
+                }
+            }
+        }
+        return events
+    }
+
+    private func remove(_ id: UUID) {
+        guard listeners.removeValue(forKey: id) != nil, listeners.isEmpty else { return }
+        reader?.cancel()
+        reader = nil
+        last = nil
+    }
+
+    private func finish(_ error: Error?) {
+        guard !Task.isCancelled else { return }
+        reader = nil
+        for listener in listeners.values { listener.finish(throwing: error) }
+        listeners.removeAll()
+    }
+}
+
 /// A thin client of the switchboard server's HTTP API: HTTPS only, trusting
 /// only the server key it paired with, and showing this iPhone's token.
 struct API: Sendable {
@@ -207,11 +260,13 @@ struct API: Sendable {
         let _: [String: String] = try await call("POST", "/sessions/\(session)/\(allow ? "approve" : "deny")\(query)")
     }
 
-    /// The server's live events, until the connection drops (then it throws
-    /// or ends; the caller reconnects). `after`: the last event seen, so a
-    /// reconnect first gets what was missed (TN-472).
-    func events(after: Int64? = nil) -> AsyncThrowingStream<ServerEvent, Error> {
-        conn.stream(API.eventsPath(after: after), token: token)
+    private let feed = EventFeed()
+
+    @MainActor
+    func events() -> EventFeed.Events {
+        feed.subscribe { [conn, token] after, send in
+            try await conn.readEvents(after: after, token: token, send: send)
+        }
     }
 
     static func eventsPath(after: Int64?) -> String {
@@ -402,9 +457,49 @@ final class Connection: Sendable {
         return error
     }
 
-    /// Server-sent events: each `data: {json}` line, decoded.
-    func stream(_ path: String, token: String?) -> AsyncThrowingStream<ServerEvent, Error> {
-        stream(path, token: token, as: ServerEvent.self)
+    static func eventRequest(base: String, after: Int64?, token: String) throws -> URLRequest {
+        guard base.hasPrefix("https://"),
+              var parts = URLComponents(string: base + API.eventsPath(after: after)), parts.host != nil
+        else { throw APIError(message: "Bad server address") }
+        parts.scheme = "wss"
+        guard let url = parts.url else { throw APIError(message: "Bad server address") }
+        var request = URLRequest(url: url, timeoutInterval: 40)
+        request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+        return request
+    }
+
+    /// Receives JSON events and the same colon-prefixed controls as SSE.
+    @MainActor
+    func readEvents(after: Int64?, token: String, send: @MainActor (ServerEvent?) -> Void) async throws {
+        let request = try Self.eventRequest(base: base, after: after, token: token)
+        let socket = session.webSocketTask(with: request)
+        socket.maximumMessageSize = 16 << 20
+        socket.resume()
+        defer { socket.cancel() }
+        do {
+            try await withTaskCancellationHandler {
+                while !Task.isCancelled {
+                    // Heartbeats arrive every 15 s. A silent connection can
+                    // otherwise linger after the phone changes networks.
+                    let watchdog = Task {
+                        try await Task.sleep(for: .seconds(40))
+                        socket.cancel()
+                    }
+                    defer { watchdog.cancel() }
+                    guard case .string(let frame) = try await socket.receive() else { continue }
+                    if frame == ": reset" { send(nil) }
+                    if !frame.hasPrefix(":") {
+                        send(try JSONDecoder().decode(ServerEvent.self, from: Data(frame.utf8)))
+                    }
+                }
+            } onCancel: {
+                socket.cancel()
+            }
+        } catch {
+            try Task.checkCancellation()
+            if bases.count > 1 { await repick() }
+            throw Connection.explain(error, keyMismatch: check.mismatched)
+        }
     }
 
     /// Server-sent events of any shape: each `data: {json}` line decoded as
@@ -506,7 +601,12 @@ final class Connection: Sendable {
 /// and no host name check: the pin names the one server paired with. A server
 /// with another key is refused, and reported once (onMismatch) until it
 /// presents the right key again.
-final class PinCheck: NSObject, URLSessionDelegate, Sendable {
+final class PinCheck: NSObject, URLSessionTaskDelegate, Sendable {
+    // Keep every request on the pinned endpoint, including the WebSocket handshake.
+    func urlSession(_ session: URLSession, task: URLSessionTask,
+                    willPerformHTTPRedirection response: HTTPURLResponse,
+                    newRequest request: URLRequest) async -> URLRequest? { nil }
+
     let pin: String
     private let onMismatch: @Sendable () -> Void
     private let state = OSAllocatedUnfairLock(initialState: false)

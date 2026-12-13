@@ -103,7 +103,7 @@ final class Diag: @unchecked Sendable {
     func log(_ ev: String, _ fields: [String: any Sendable] = [:], text: String? = nil) {
         guard enabled else { return }
         var obj: [String: Any] = [:]
-        for (k, v) in fields { obj[k] = Self.clean(key: k, v) }
+        for (k, v) in fields { obj[Self.redact(k)] = Self.clean(key: k, v) }
         if let text {
             obj["len"] = text.count
             obj["head"] = Self.redact(String(text.prefix(Self.headLength)))
@@ -117,7 +117,7 @@ final class Diag: @unchecked Sendable {
         lock.unlock()
         obj["t"] = stamp.string(from: clock())
         obj["mono"] = (((now - launch) * 1000).rounded()) / 1000
-        obj["ev"] = ev
+        obj["ev"] = Self.redact(ev)
         guard JSONSerialization.isValidJSONObject(obj),
               let line = try? JSONSerialization.data(withJSONObject: obj, options: [.sortedKeys, .withoutEscapingSlashes])
         else { return }
@@ -154,14 +154,15 @@ final class Diag: @unchecked Sendable {
         case let f as Float: return value(Double(f))
         case let s as String: return redact(String(s.prefix(maxString)))
         case let a as [Any]: return a.prefix(50).map { value($0) }
-        case let d as [String: Any]: return d.mapValues { value($0) }
+        case let d as [String: Any]: return d.reduce(into: [String: Any]()) { $0[redact($1.key)] = clean(key: $1.key, $1.value) }
         default: return redact(String(String(describing: v).prefix(maxString)))
         }
     }
 
     /// A pairing link or a token never reaches a log, whatever field it is in.
     static func redact(_ s: String) -> String {
-        if s.contains("switchboard://") || s.contains("sbt_") || s.localizedCaseInsensitiveContains("bearer ") {
+        let lower = s.lowercased()
+        if ["switchboard://", "sbt_", "sba_", "sk-ant-", "bearer ", "bearer\t", "-----begin "].contains(where: { lower.contains($0) }) {
             return "[redacted]"
         }
         return s

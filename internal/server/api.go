@@ -11,6 +11,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/coder/websocket"
+
 	"switchboard/internal/auth"
 	"switchboard/internal/diag"
 	"switchboard/internal/machines"
@@ -962,13 +964,9 @@ func allowed(role auth.Role, need right) bool {
 	return false
 }
 
-// serveEvents streams events as Server-Sent Events, one JSON object each.
+// Both transports subscribe before acknowledging the connection, and
+// share visibility, replay, heartbeats and drain behavior.
 func (s *Server) serveEvents(w http.ResponseWriter, r *http.Request) {
-	fl, okf := w.(http.Flusher)
-	if !okf {
-		http.Error(w, "streaming unsupported", http.StatusInternalServerError)
-		return
-	}
 	session := r.URL.Query().Get("session")
 	main := callerOf(r).Role != auth.Owner
 	ch, cancel := s.Subscribe()
@@ -978,10 +976,39 @@ func (s *Server) serveEvents(w http.ResponseWriter, r *http.Request) {
 	defer func() {
 		s.dlog("srv.sse.disconnect", map[string]any{"client": who, "session": session, "secs": time.Since(since).Seconds()})
 	}()
-	w.Header().Set("Content-Type", "text/event-stream")
-	w.Header().Set("Cache-Control", "no-cache")
-	fmt.Fprint(w, ": connected\n\n")
-	fl.Flush()
+	ctx := r.Context()
+	var write func(string) bool
+	if strings.EqualFold(r.Header.Get("Upgrade"), "websocket") {
+		ws, err := websocket.Accept(w, r, nil)
+		if err != nil {
+			return
+		}
+		if release, ok := ctx.Value(releaseUpgradeKey{}).(func()); ok {
+			defer release()
+		}
+		defer ws.CloseNow()
+		// Only control frames are accepted. Commands stay on authenticated HTTP routes.
+		ctx = ws.CloseRead(context.WithoutCancel(ctx))
+		write = func(frame string) bool {
+			timeout, cancel := context.WithTimeout(ctx, 10*time.Second)
+			defer cancel()
+			return ws.Write(timeout, websocket.MessageText, []byte(frame)) == nil
+		}
+	} else {
+		w.Header().Set("Content-Type", "text/event-stream")
+		w.Header().Set("Cache-Control", "no-cache")
+		rc := http.NewResponseController(w)
+		write = func(frame string) bool {
+			if !strings.HasPrefix(frame, ":") {
+				frame = "data: " + frame
+			}
+			_, err := fmt.Fprint(w, frame+"\n\n")
+			return err == nil && rc.Flush() == nil
+		}
+	}
+	if !write(": connected") {
+		return
+	}
 	// A comment now and then, so a quiet stream isn't taken for a dead one.
 	ping := time.NewTicker(15 * time.Second)
 	defer ping.Stop()
@@ -997,9 +1024,7 @@ func (s *Server) serveEvents(w http.ResponseWriter, r *http.Request) {
 			return false
 		}
 		data, _ := json.Marshal(e)
-		fmt.Fprintf(w, "data: %s\n\n", data)
-		fl.Flush()
-		return last
+		return !write(string(data)) || last
 	}
 	// ?after=<seq>: the stored events after it first (from the rotated
 	// files too), then live ones, none twice (retention.go).
@@ -1007,42 +1032,46 @@ func (s *Server) serveEvents(w http.ResponseWriter, r *http.Request) {
 	if q := r.URL.Query(); q.Has("after") {
 		after, err := strconv.ParseInt(q.Get("after"), 10, 64)
 		if err != nil || after < 0 {
-			fmt.Fprint(w, ": bad after\n\n")
-			fl.Flush()
+			write(": bad after")
 			return
 		}
 		first := true
 		var gap bool
 		last, gap = s.replayEvents(after, func(e Event) bool {
 			if first && after > 0 && e.Seq > after+1 {
-				fmt.Fprint(w, ": gap\n\n") // the ones between were rotated away
+				if !write(": gap") {
+					return false
+				}
 			}
 			first = false
-			if e.Type != EventRestarting { // a past restart, not this one
-				send(e)
+			if e.Type != EventRestarting && send(e) {
+				return false
 			}
-			return r.Context().Err() == nil
+			return ctx.Err() == nil
 		})
 		if gap && first {
-			fmt.Fprint(w, ": gap\n\n")
-			fl.Flush()
+			if !write(": gap") {
+				return
+			}
 		}
 		// A seq ahead of this server's (a client that remembers another
 		// server, or state restored from an older backup) would mute every
 		// live event up to it: say so, and go on from now (TN-472).
 		if cur := s.currentSeq(); last > cur {
 			last = cur
-			fmt.Fprint(w, ": reset\n\n")
-			fl.Flush()
+			if !write(": reset") {
+				return
+			}
 		}
 	}
 	for {
 		select {
-		case <-r.Context().Done():
+		case <-ctx.Done():
 			return
 		case <-ping.C:
-			fmt.Fprint(w, ": ping\n\n")
-			fl.Flush()
+			if !write(": ping") {
+				return
+			}
 		case e := <-ch:
 			if e.Seq <= last && e.Type != EventRestarting {
 				continue // replayed already

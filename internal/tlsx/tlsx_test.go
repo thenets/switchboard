@@ -4,6 +4,7 @@ import (
 	"crypto/ecdsa"
 	"crypto/tls"
 	"crypto/x509"
+	"net/http"
 	"os"
 	"path/filepath"
 	"testing"
@@ -64,5 +65,14 @@ func TestRotateServesANewKey(t *testing.T) {
 	_, again, err := LoadOrCreate(dir, nil)
 	if err != nil || again != pin {
 		t.Fatalf("after a restart: %s, %v; want %s", again, err, pin)
+	}
+}
+
+func TestNoRedirect(t *testing.T) {
+	for _, target := range []string{"http://example.invalid", "https://other.invalid"} {
+		req, _ := http.NewRequest("GET", target, nil)
+		if NoRedirect(req, nil) != http.ErrUseLastResponse {
+			t.Errorf("followed %s", target)
+		}
 	}
 }

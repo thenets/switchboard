@@ -165,14 +165,12 @@ func Classify(ifs []Iface) []LocalAddr {
 	return out
 }
 
-// Servable says whether --lan listens on a: a LAN or tailnet IPv4
-// address, never link-local (169.254/16 changes). IPv6 is left out as
-// before step 5: the clients use IPv4 (and this Mac cannot reach its own
-// tailnet IPv6 address to check it).
+// Servable includes private IPv4 and IPv6 addresses on LANs and tunnels.
+// Link-local addresses need an interface scope and do not belong in a QR.
 func (a LocalAddr) Servable() bool {
 	switch a.Class {
 	case ClassLAN, ClassTailnet:
-		return a.IP.Is4() && !a.IP.IsLinkLocalUnicast()
+		return !a.IP.IsLinkLocalUnicast()
 	}
 	return false
 }

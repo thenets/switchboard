@@ -98,3 +98,16 @@ func TestPickTakesTheAddressThatAnswersWithThePin(t *testing.T) {
 		t.Fatal("no addresses: no error")
 	}
 }
+
+func TestPinnedClientsRejectRedirects(t *testing.T) {
+	c, err := New(Credentials{URL: "https://example.invalid", Pin: "test"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, h := range []*http.Client{c.HTTP, c.eventHTTP()} {
+		req, _ := http.NewRequest("GET", "http://example.invalid", nil)
+		if h.CheckRedirect == nil || h.CheckRedirect(req, nil) == nil {
+			t.Error("client allows HTTP redirect")
+		}
+	}
+}

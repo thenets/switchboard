@@ -74,11 +74,8 @@ final class ServerLine: Line {
         AsyncStream { cont in
             let task = Task { @MainActor in
                 var delay = 1.0
-                // The last event seen: a reconnect resumes after it, so what
-                // came while the line was down arrives too (TN-472).
-                var lastSeq: Int64?
                 while !Task.isCancelled {
-                    let stream = api.events(after: lastSeq)
+                    let stream = api.events()
                     Diag.log("line.connect", ["retry_in": delay])
                     // Read the state just after subscribing: whatever the
                     // stream missed shows up here, and repeats are harmless.
@@ -89,7 +86,6 @@ final class ServerLine: Line {
                     do {
                         for try await e in stream {
                             delay = 1
-                            lastSeq = max(lastSeq ?? 0, e.seq)
                             for out in await self.map(e) { cont.yield(out) }
                         }
                     } catch {

@@ -17,7 +17,8 @@ var patterns = []struct {
 	re   *regexp.Regexp
 	with string
 }{
-	{regexp.MustCompile(`switchboard://\S+`), Mark},              // a pairing link: its one-time code
+	{regexp.MustCompile(`(?s)-----BEGIN [A-Z ]*PRIVATE KEY-----.*?(?:-----END [A-Z ]*PRIVATE KEY-----|$)`), Mark},
+	{regexp.MustCompile(`(?i)switchboard://\S+`), Mark},          // a pairing link: its one-time code
 	{regexp.MustCompile(`(?i)\bbearer\s+\S+`), "Bearer " + Mark}, // an Authorization header
 	{regexp.MustCompile(`sbt_[A-Za-z0-9_-]+`), Mark},             // a device token
 	{regexp.MustCompile(`sba_[A-Za-z0-9._-]+`), Mark},            // an agent token
@@ -39,7 +40,7 @@ func String(s string) string {
 // maybe is a cheap test before the expressions run.
 func maybe(s string) bool {
 	l := strings.ToLower(s)
-	for _, w := range []string{"switchboard://", "bearer", "sbt_", "sba_", "sk-ant-"} {
+	for _, w := range []string{"-----begin ", "switchboard://", "bearer", "sbt_", "sba_", "sk-ant-"} {
 		if strings.Contains(l, w) {
 			return true
 		}
@@ -72,6 +73,7 @@ func Value(v any) any {
 	case map[string]any:
 		out := make(map[string]any, len(x))
 		for k, e := range x {
+			k = String(k)
 			if Key(k) {
 				out[k] = Mark
 			} else {
@@ -87,4 +89,74 @@ func Value(v any) any {
 		return out
 	}
 	return v
+}
+
+// Stream handles terminal output split across reads. Keep only a possible
+// marker prefix, never the secret. Suppress the rest of a sensitive line,
+// or a whole PEM block, even if the log rotates in the middle.
+type Stream struct {
+	pending string
+	until   string
+}
+
+func (s *Stream) Filter(chunk string) string {
+	// A partial marker is safe to emit immediately. Match it again
+	// on the next read without duplicating those bytes.
+	written := len(s.pending)
+	chunk = s.pending + chunk
+	s.pending = ""
+	var out strings.Builder
+	for chunk != "" {
+		if s.until != "" {
+			_, rest, found := strings.Cut(chunk, s.until)
+			if !found {
+				s.pending = partial(chunk, s.until)
+				break
+			}
+			if s.until == "\n" {
+				out.WriteByte('\n')
+				s.until = ""
+			} else {
+				s.until = "\n"
+			}
+			written = 0
+			chunk = rest
+			continue
+		}
+		match := streamStart.FindStringIndex(chunk)
+		if match == nil {
+			for _, m := range streamMarkers {
+				if tail := partial(chunk, m); len(tail) > len(s.pending) {
+					s.pending = tail
+				}
+			}
+			out.WriteString(chunk[written:])
+			break
+		}
+		if match[0] > written {
+			out.WriteString(chunk[written:match[0]])
+		}
+		written = 0
+		marker := chunk[match[0]:match[1]]
+		out.WriteString(Mark)
+		chunk = chunk[match[1]:]
+		s.until = "\n"
+		if strings.EqualFold(marker, "-----begin ") {
+			s.until = "-----END "
+		}
+	}
+	return out.String()
+}
+
+var streamMarkers = []string{"switchboard://", "bearer ", "bearer\t", "sbt_", "sba_", "sk-ant-", "-----begin "}
+
+var streamStart = regexp.MustCompile("(?i)" + strings.Join(streamMarkers, "|"))
+
+func partial(text, marker string) string {
+	for n := min(len(text), len(marker)-1); n > 0; n-- {
+		if tail := text[len(text)-n:]; strings.EqualFold(tail, marker[:n]) {
+			return tail
+		}
+	}
+	return ""
 }

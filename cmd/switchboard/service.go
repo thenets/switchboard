@@ -188,14 +188,13 @@ func cmdInstall(args []string) error {
 		warnAnyAddress(os.Stdout)
 		serveArgs = append(serveArgs, "--any-address")
 	}
-	addr := defaultAddr
-	for i, a := range addrs {
+	for _, a := range addrs {
 		serveArgs = append(serveArgs, "--addr", a)
-		if h, _, err := net.SplitHostPort(a); err == nil && i == 0 {
-			if ip := net.ParseIP(h); h == "localhost" || (ip != nil && ip.IsLoopback()) {
-				addr = a
-			}
-		}
+	}
+	addr := defaultAddr
+	fixed, _ := privateListeners(addrs)
+	if h, _, err := net.SplitHostPort(fixed[0]); err == nil && (h == "localhost" || net.ParseIP(h).IsLoopback()) {
+		addr = fixed[0]
 	}
 	if *logFile != "" {
 		abs, err := filepath.Abs(*logFile)

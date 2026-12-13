@@ -24,7 +24,7 @@ Needs Go, tmux and Docker (Colima here).
 
 ```sh
 make build agent-images
-bin/switchboard serve &                          # 127.0.0.1:7317, state in ~/.local/state/switchboard
+bin/switchboard serve &                          # port 7317 on loopback and private networks
                                                  # log: ~/Library/Logs/Switchboard/server.log (bin/switchboard logs -f)
 
 bin/switchboard start opencode --dir ~/projects/foo --name foo
@@ -189,8 +189,10 @@ without both, loopback included.
   id that may only `speak` for that session. Container agents have no network
   path to the server at all; they reply through their outbox file.
 
-The server also still refuses to listen on anything but loopback, private
-LAN, link-local or Tailscale (100.64/10) addresses.
+The default includes loopback and private LAN and tunnel addresses.
+Use `--addr 127.0.0.1:7317` for local access only. See
+[security and pairing](docs/security.md) for address selection and the
+risks of `--any-address`.
 
 ## Layout
 

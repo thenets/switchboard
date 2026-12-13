@@ -1,6 +1,7 @@
 package server
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"log/slog"
@@ -110,8 +111,18 @@ type Conns struct {
 	m  map[net.Conn]struct{}
 }
 
-// Track follows hs's connections (it sets hs.ConnState).
+type releaseUpgradeKey struct{}
+
+// Track keeps hijacked connections until their WebSocket handler exits.
+// net/http never sends StateClosed for those connections.
 func (c *Conns) Track(hs *http.Server) {
+	prevContext := hs.ConnContext
+	hs.ConnContext = func(ctx context.Context, conn net.Conn) context.Context {
+		if prevContext != nil {
+			ctx = prevContext(ctx, conn)
+		}
+		return context.WithValue(ctx, releaseUpgradeKey{}, func() { c.remove(conn) })
+	}
 	prev := hs.ConnState
 	hs.ConnState = func(conn net.Conn, st http.ConnState) {
 		c.mu.Lock()
@@ -121,7 +132,7 @@ func (c *Conns) Track(hs *http.Server) {
 		switch st {
 		case http.StateNew:
 			c.m[conn] = struct{}{}
-		case http.StateClosed, http.StateHijacked:
+		case http.StateClosed:
 			delete(c.m, conn)
 		}
 		c.mu.Unlock()
@@ -129,6 +140,12 @@ func (c *Conns) Track(hs *http.Server) {
 			prev(conn, st)
 		}
 	}
+}
+
+func (c *Conns) remove(conn net.Conn) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	delete(c.m, conn)
 }
 
 // Len is how many connections are open.

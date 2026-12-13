@@ -93,8 +93,9 @@ func Handler(w io.Writer) slog.Handler {
 // pairing links replaced (the message too: slog hands it here as "msg").
 func redactAttr(a slog.Attr) slog.Attr {
 	if a.Key != slog.MessageKey && redact.Key(a.Key) {
-		return slog.String(a.Key, redact.Mark)
+		return slog.String(redact.String(a.Key), redact.Mark)
 	}
+	a.Key = redact.String(a.Key)
 	switch a.Value.Kind() {
 	case slog.KindString:
 		if s := a.Value.String(); redact.String(s) != s {
@@ -108,7 +109,8 @@ func redactAttr(a slog.Attr) slog.Attr {
 		case fmt.Stringer:
 			s = v.String()
 		default:
-			return a
+			s = fmt.Sprint(redact.Value(v))
+			return slog.String(a.Key, redact.String(s))
 		}
 		if r := redact.String(s); r != s {
 			return slog.String(a.Key, r)
@@ -141,9 +143,10 @@ func (h trimHandler) WithGroup(name string) slog.Handler {
 // line, at level. Serve points os.Stderr at one (through a pipe), so the
 // older fmt.Fprintln(os.Stderr, …) lines land in the log too.
 type LineWriter struct {
-	Log   *slog.Logger
-	Level slog.Level
-	buf   []byte
+	Log    *slog.Logger
+	Level  slog.Level
+	buf    []byte
+	filter redact.Stream
 }
 
 func (w *LineWriter) Write(p []byte) (int, error) {
@@ -168,7 +171,7 @@ func (w *LineWriter) Flush() {
 }
 
 func (w *LineWriter) emit(line string) {
-	line = strings.TrimRight(line, "\r")
+	line = strings.TrimRight(w.filter.Filter(line+"\n"), "\r\n")
 	if strings.TrimSpace(line) == "" {
 		return
 	}

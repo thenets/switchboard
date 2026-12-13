@@ -68,7 +68,7 @@ var unsafeName = regexp.MustCompile(`[^A-Za-z0-9._-]+`)
 // SafeName makes a device name a folder name: letters, digits, . _ - only,
 // never the server's own folder or a hidden one.
 func SafeName(name string) string {
-	n := strings.Trim(unsafeName.ReplaceAllString(strings.TrimSpace(name), "-"), "-.")
+	n := strings.Trim(unsafeName.ReplaceAllString(strings.TrimSpace(redact.String(name)), "-"), "-.")
 	if n == "" {
 		n = "device"
 	}
@@ -180,6 +180,7 @@ func (s *Store) Log(ev string, fields map[string]any) {
 	now := s.Now()
 	obj := make(map[string]any, len(fields)+3)
 	for k, v := range fields {
+		k = redact.String(k)
 		switch {
 		case redact.Key(k):
 			obj[k] = redact.Mark
@@ -195,7 +196,7 @@ func (s *Store) Log(ev string, fields map[string]any) {
 	}
 	obj["t"] = now.UTC().Format(timeLayout)
 	obj["mono"] = float64(now.Sub(s.start).Milliseconds()) / 1000
-	obj["ev"] = ev
+	obj["ev"] = redact.String(ev)
 	line, err := json.Marshal(obj)
 	if err != nil {
 		return

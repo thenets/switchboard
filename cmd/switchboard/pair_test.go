@@ -46,3 +46,20 @@ func TestLinkURLs(t *testing.T) {
 		t.Errorf("loopback only: %v", got)
 	}
 }
+
+func TestPrivateListenDefaults(t *testing.T) {
+	for _, tc := range []struct {
+		in, want []string
+		follow   bool
+	}{
+		{nil, []string{defaultAddr}, true},
+		{[]string{"10.1.2.3:8123"}, []string{"127.0.0.1:8123", "10.1.2.3:8123"}, false},
+		{[]string{"127.0.0.1:7777"}, []string{"127.0.0.1:7777"}, false},
+		{[]string{defaultAddr, "10.1.2.3:7317"}, []string{defaultAddr, "10.1.2.3:7317"}, false},
+	} {
+		got, follow := privateListeners(tc.in)
+		if !reflect.DeepEqual(got, tc.want) || follow != tc.follow {
+			t.Errorf("%v => %v, follow=%v", tc.in, got, follow)
+		}
+	}
+}

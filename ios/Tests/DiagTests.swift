@@ -79,6 +79,16 @@ final class DiagTests: XCTestCase {
         wait(for: [done], timeout: 5)
     }
 
+    func testSecretsStayOutOfFile() throws {
+        let d = make()
+        d.log("sbt_hidden5", ["nested": ["api_key": "hidden1", "sba_hidden6":"ok"], "sbt_hidden7":"ok", "note": "sba_hidden2.mac",
+                       "detail": "-----BEGIN PRIVATE KEY-----hidden3"], text: "sk-ant-hidden4")
+        d.drain()
+        let file = try String(contentsOf: d.fileURL, encoding: .utf8)
+        XCTAssertTrue(file.contains("redacted"))
+        XCTAssertFalse(file.contains("hidden"))
+    }
+
     func testEventShape() {
         let up = FakeUptime()
         let d = make(uptime: up)

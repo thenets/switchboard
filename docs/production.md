@@ -1011,17 +1011,18 @@ that is up:
 | Class | What | Served with `--lan` |
 |---|---|---|
 | `loopback` | 127/8, ::1 | the `--addr` (default 127.0.0.1:7317), always |
-| `lan` | RFC 1918, IPv6 ULA, link-local, on any other interface | IPv4, not link-local |
-| `tailnet` | 100.64.0.0/10 or fd7a:115c:a1e0::/48 **on a tunnel** (`utun*`, `tailscale*`) | IPv4 |
+| `lan` | RFC 1918, IPv6 ULA, link-local, on any other interface | private IPv4 and IPv6, excluding link-local |
+| `tailnet` | 100.64.0.0/10 or fd7a:115c:a1e0::/48 **on a tunnel** (`utun*`, `tailscale*`, `wg*`, `tun*`) | IPv4 and IPv6 |
 | `docker-vm` | any address on a VM/container bridge: `bridge100`+, `vmenet*`, `vmnet*`; Linux `docker*`, `br-*`, `veth*`, `virbr*`, `cni*`, `podman*`, `lxcbr*`, `lxdbr*` | never |
 | `public` | anything else, including CGNAT on a non-tunnel interface (a phone hotspot) and IPv6 global addresses | never |
 
-IPv6 is not served (as before): the clients use IPv4, and this Mac
-cannot reach its own tailnet IPv6 address to test it.
+Discovery is the default for `serve` and `install`. Set `--addr 127.0.0.1:7317`
+for local access only. A single private `--addr` also keeps loopback on that
+port. Use `--lan` with fixed addresses to keep discovery enabled.
 
 `ListenerSet` (`internal/server/listeners.go`) listens on the `--addr`
 addresses (fixed: an error there stops serve, as before) and, with
-`--lan`, re-reads the interfaces every 5 s: a new LAN or tailnet address
+discovery enabled, re-reads the interfaces every 5 s: a new LAN or tailnet address
 gets a listener, a gone one's listener is shut (5 s grace), a listen that
 fails (the address not ready yet) is logged once and retried. So the
 service started at login before Wi-Fi or Tailscale has an address picks
@@ -1119,8 +1120,8 @@ tagged node then reaches tcp/7317; check that no broader rule (an
 
 - `netclass_test.go`: the classes of addresses on loopback, Wi-Fi,
   utun, vmnet and Linux bridges (CGNAT off a tunnel is public, IPv6
-  global is public); this Mac's snapshot (served: Wi-Fi IPv4 and the
-  tailnet IPv4; the VM nets: 192.168.64.0/24 and the bridge's ULA);
+  global is public); this Mac's snapshot (served: private Wi-Fi and
+  tailnet IPv4 and IPv6; the VM nets: 192.168.64.0/24 and the bridge's ULA);
   `RemoteAllowed` as a table (loopback, LAN, tailnet, zones, IPv4-mapped
   for all four classes, the VM subnet refused, internet v4/v6, 0.0.0.0,
   garbage); the guard's 403, one log line per source per minute (fake
@@ -1128,7 +1129,7 @@ tagged node then reaches tcp/7317; check that no broader rule (an
 - `listeners_test.go` (fake interfaces, real loopback sockets): start
   with loopback only, Wi-Fi and Tailscale come later, a listen that fails
   is retried, a gone address's listener stops accepting, the guard's VM
-  nets follow, the fixed listener stays; without `--lan` only loopback;
+  nets follow, the fixed listener stays; an explicit loopback address alone stays local;
   a fixed listener's failure is reported to serve, a LAN one's is
   retried; the check flags public and stopped listeners.
 - `limits_test.go`: 413 for a 300 KiB body (with Content-Length and
