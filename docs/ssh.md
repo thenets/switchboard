@@ -307,11 +307,16 @@ Never use real machines, the user's SSH files or an inherited agent.
    side effects and no exhausted retries. Repeat disconnect and journal
    replay against the disposable container.
 
-## Open questions for Luiz
+## Decisions (Luiz, 2026-12-13)
 
-1. Should an approved enrollment expire after ten minutes? Recommend yes.
-   Reconfirm the target if setup takes longer.
-2. Should a blocked schedule catch up every missed tick? Recommend resuming
-   just the interrupted run, then following the normal schedule.
-3. Should a second phone be able to take over immediately? Recommend one
-   signer and explicit CA rotation using independent recovery access.
+1. The main session asks for a `machine.enroll` approval card on the phone
+   before it adds a machine. Yes, as designed.
+2. An approved enrollment that hasn't finished expires after ten minutes.
+   If setup takes longer, the target is confirmed again.
+3. A schedule blocked by an expired certificate resumes only the
+   interrupted run after renewal, then follows its normal schedule. Missed
+   ticks are not caught up.
+4. One owner phone signs. Multiple signing phones, each able to provide a
+   valid certificate, are tracked separately in TN-513 and are out of scope
+   here; until then, moving to another phone means explicit CA rotation
+   using independent recovery access.
