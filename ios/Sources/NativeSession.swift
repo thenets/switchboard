@@ -390,10 +390,13 @@ struct NativeTranscript: Equatable, Sendable {
     }
 
     /// Every item, decoded; ones the app can't read are skipped.
-    var items: [NativeItem] {
+    var items: [NativeItem] { decoded(order) }
+
+    func decoded(_ ids: [String]) -> [NativeItem] {
+        let enc = JSONEncoder()
         let dec = JSONDecoder()
-        return order.compactMap { id in
-            guard let v = raw[id], let data = try? JSONEncoder().encode(v) else { return nil }
+        return ids.compactMap { id in
+            guard let v = raw[id], let data = try? enc.encode(v) else { return nil }
             return try? dec.decode(NativeItem.self, from: data)
         }
     }

@@ -431,7 +431,6 @@ struct ChatScreen: View {
     @State private var loaded = false
     @State private var error: String?
     @State private var answering = false
-    @State private var follow = ChatScrollFollow()
     #if DEBUG
     @State private var arrivals = 0
     #endif
@@ -468,78 +467,38 @@ struct ChatScreen: View {
                 .zIndex(1)
             }
             #endif
-            ScrollViewReader { proxy in
-                ScrollView {
-                    VStack(alignment: .leading, spacing: 0) {
-                        if callSessionID == nil && loaded && lines.isEmpty && asks.isEmpty
-                            && stops.isEmpty && actions.isEmpty && pendingChannels.isEmpty {
-                            Text("Nothing here yet.")
-                                .typeStyle(Typography.callout)
-                                .foregroundStyle(Theme.textSecondary)
-                                .frame(maxWidth: .infinity)
-                                .padding(.top, 60)
-                        }
-                        ForEach(Array(lines.enumerated()), id: \.element.id) { i, line in
-                            row(line, at: i)
-                                .padding(.top, line.gap(after: i > 0 ? lines[i - 1].kind : nil))
-                        }
-                        ForEach(asks) { s in
-                            askRows(s).padding(.top, Theme.gapMessages)
-                        }
-                        ForEach(stops) { s in
-                            stopAskRows(s).padding(.top, Theme.gapMessages)
-                        }
-                        ForEach(actions) { r in
-                            actionAskRows(r).padding(.top, Theme.gapMessages)
-                        }
-                        ForEach(pendingChannels) { c in
-                            channelAskRows(c).padding(.top, Theme.gapMessages)
-                        }
-                        if let error {
-                            Text(error).typeStyle(Typography.footnote).foregroundStyle(Theme.destructive)
-                                .padding(.top, Theme.space12)
-                        }
-                        Color.clear.frame(height: Theme.space16).id("bottom")
+            ChatScroll {
+                VStack(alignment: .leading, spacing: 0) {
+                    if callSessionID == nil && loaded && lines.isEmpty && asks.isEmpty
+                        && stops.isEmpty && actions.isEmpty && pendingChannels.isEmpty {
+                        Text("Nothing here yet.")
+                            .typeStyle(Typography.callout)
+                            .foregroundStyle(Theme.textSecondary)
+                            .frame(maxWidth: .infinity)
+                            .padding(.top, 60)
                     }
-                    .padding(.horizontal, Theme.marginScreen)
-                }
-                .scrollIndicators(.hidden)
-                .defaultScrollAnchor(.bottom, for: .initialOffset)
-                .defaultScrollAnchor(.bottom, for: .alignment)
-                .onScrollPhaseChange { old, phase, context in
-                    // A reply may have grown during the animated jump.
-                    if old == .animating, phase == .idle, follow.following,
-                       context.geometry.contentSize.height - context.geometry.visibleRect.maxY > 1 {
-                        proxy.scrollTo("bottom", anchor: .bottom)
+                    ForEach(Array(lines.enumerated()), id: \.element.id) { i, line in
+                        row(line, at: i)
+                            .padding(.top, line.gap(after: i > 0 ? lines[i - 1].kind : nil))
+                    }
+                    ForEach(asks) { s in
+                        askRows(s).padding(.top, Theme.gapMessages)
+                    }
+                    ForEach(stops) { s in
+                        stopAskRows(s).padding(.top, Theme.gapMessages)
+                    }
+                    ForEach(actions) { r in
+                        actionAskRows(r).padding(.top, Theme.gapMessages)
+                    }
+                    ForEach(pendingChannels) { c in
+                        channelAskRows(c).padding(.top, Theme.gapMessages)
+                    }
+                    if let error {
+                        Text(error).typeStyle(Typography.footnote).foregroundStyle(Theme.destructive)
+                            .padding(.top, Theme.space12)
                     }
                 }
-                .onScrollGeometryChange(for: ChatScrollFollow.Geometry.self) { g in
-                    // visibleRect accounts for the header inset. The composer
-                    // is a sibling and already reduces the visible height.
-                    ChatScrollFollow.Geometry(
-                        gap: g.contentSize.height - g.visibleRect.maxY,
-                        contentHeight: g.contentSize.height,
-                        containerHeight: g.containerSize.height,
-                        topInset: g.contentInsets.top,
-                        bottomInset: g.contentInsets.bottom
-                    )
-                } action: { old, now in
-                    if follow.update(from: old, to: now) {
-                        proxy.scrollTo("bottom", anchor: .bottom)
-                    }
-                }
-                .scrollsUnderTopBarOnly()
-                .overlay(alignment: .bottomTrailing) {
-                    if !follow.following {
-                        ScrollToLatest {
-                            follow.jumpToLatest()
-                            withAnimation(Motion.panel.animation) { proxy.scrollTo("bottom", anchor: .bottom) }
-                        }
-                        .padding(.trailing, Theme.marginScreen).padding(.bottom, 13)
-                        .transition(.opacity.combined(with: .scale(scale: 0.9)))
-                    }
-                }
-                .animation(Motion.fade, value: follow.following)
+                .padding(.horizontal, Theme.marginScreen)
             }
             .overlay {
                 FloatingSessions(api: api, workers: workers,
@@ -936,6 +895,68 @@ private struct SentRowView: View {
         }
         .buttonStyle(.plain)
         .accessibilityIdentifier("sentRow")
+    }
+}
+
+/// The composer stays outside the scroll view. Both chat and the task page
+/// follow layout changes until the reader scrolls back (TN-512).
+struct ChatScroll<Content: View>: View {
+    var enabled = true
+    var topInset: CGFloat = 0
+    @ViewBuilder let content: Content
+    @State private var follow = ChatScrollFollow()
+
+    var body: some View {
+        ScrollViewReader { proxy in
+            ScrollView {
+                content
+                Color.clear.frame(height: Theme.space16).id("bottom")
+            }
+            .safeAreaPadding(.top, topInset)
+            .onChange(of: enabled) { _, active in
+                if active {
+                    follow.jumpToLatest()
+                    proxy.scrollTo("bottom", anchor: .bottom)
+                }
+            }
+            .scrollIndicators(.hidden)
+            .defaultScrollAnchor(enabled ? .bottom : nil, for: .initialOffset)
+            .defaultScrollAnchor(enabled ? .bottom : nil, for: .alignment)
+            .onScrollPhaseChange { old, phase, context in
+                // A reply may have grown during the animated jump.
+                if old == .animating, phase == .idle, follow.following,
+                   context.geometry.contentSize.height - context.geometry.visibleRect.maxY > 1 {
+                    proxy.scrollTo("bottom", anchor: .bottom)
+                }
+            }
+            .onScrollGeometryChange(for: ChatScrollFollow.Geometry.self) { g in
+                // visibleRect accounts for the header inset. The composer
+                // is a sibling and already reduces the visible height.
+                ChatScrollFollow.Geometry(
+                    gap: g.contentSize.height - g.visibleRect.maxY,
+                    contentHeight: g.contentSize.height,
+                    containerHeight: g.containerSize.height,
+                    topInset: g.contentInsets.top,
+                    bottomInset: g.contentInsets.bottom
+                )
+            } action: { old, now in
+                if enabled && follow.update(from: old, to: now) {
+                    proxy.scrollTo("bottom", anchor: .bottom)
+                }
+            }
+            .scrollsUnderTopBarOnly()
+            .overlay(alignment: .bottomTrailing) {
+                if enabled && !follow.following {
+                    ScrollToLatest {
+                        follow.jumpToLatest()
+                        withAnimation(Motion.panel.animation) { proxy.scrollTo("bottom", anchor: .bottom) }
+                    }
+                    .padding(.trailing, Theme.marginScreen).padding(.bottom, 13)
+                    .transition(.opacity.combined(with: .scale(scale: 0.9)))
+                }
+            }
+            .animation(Motion.fade, value: follow.following)
+        }
     }
 }
 

@@ -383,9 +383,29 @@ private struct SessionSheetRow: View {
 // MARK: - A session's page
 
 /// "Ran N commands" opened, as a sheet item.
-private struct CommandList: Identifiable {
+struct CommandList: Identifiable {
     let id = UUID()
     let members: [NativeItem]
+}
+
+extension View {
+    func nativeDetails(toolItem: Binding<NativeItem?>, commandList: Binding<CommandList?>) -> some View {
+        self
+            .sheet(item: toolItem) { item in
+                ToolSheet(item: item)
+                    .presentationDetents([.medium, .large])
+                    .presentationBackground(Theme.sheet)
+                    .presentationDragIndicator(.visible)
+                    .preferredColorScheme(.dark)
+            }
+            .sheet(item: commandList) { list in
+                CommandListSheet(members: list.members)
+                    .presentationDetents([.medium, .large])
+                    .presentationBackground(Theme.sheet)
+                    .presentationDragIndicator(.visible)
+                    .preferredColorScheme(.dark)
+            }
+    }
 }
 
 struct SessionPage: View {
@@ -492,20 +512,7 @@ struct SessionPage: View {
                 showMore = false
             }
         }
-        .sheet(item: $toolItem) { item in
-            ToolSheet(item: item)
-                .presentationDetents([.medium, .large])
-                .presentationBackground(Theme.sheet)
-                .presentationDragIndicator(.visible)
-                .preferredColorScheme(.dark)
-        }
-        .sheet(item: $commandList) { list in
-            CommandListSheet(members: list.members)
-                .presentationDetents([.medium, .large])
-                .presentationBackground(Theme.sheet)
-                .presentationDragIndicator(.visible)
-                .preferredColorScheme(.dark)
-        }
+        .nativeDetails(toolItem: $toolItem, commandList: $commandList)
         .sheet(isPresented: $showHost) {
             HostDetailsSheet(api: api, host: hostName, online: session?.isLive ?? true)
                 .preferredColorScheme(.dark)
@@ -656,10 +663,9 @@ struct SessionPage: View {
                                 .padding(.top, 20)
                         }
                     } else if let native {
-                        NativeTranscriptView(transcript: native,
+                        NativeTranscriptView(rows: native.rows,
                                              onTool: { toolItem = $0 },
-                                             onGroup: { commandList = CommandList(members: $0) },
-                                             onHelper: { panel = .details($0.id) })
+                                             onGroup: { commandList = CommandList(members: $0) })
                     } else {
                         if shownTasks.isEmpty {
                             Text("Nothing sent yet.")

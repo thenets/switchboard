@@ -183,3 +183,22 @@ decision 3):
 
 A session on another machine (no outbox) gets the plan and the step, not
 the tools: the steps still run, driven by the server.
+
+### Conversation on iOS (TN-518)
+
+The page keeps the order of `GET /plans/{id}/messages`, including run
+steps. Each delivery identifies its worker by `session`. For a structured
+worker the page reads `/sessions/{id}/items` and follows `/sessions/{id}/stream` from
+that snapshot's sequence while work is in progress. A spoken reply can
+finish a message before the worker finishes its turn.
+
+Within that worker, a `user_message` whose `task` matches a delivery ID
+opens the turn. The next input (even untagged) or a top-level `turn`
+closes it. Helper output follows the original helper. The page renders
+the selected items with the session transcript views. If the journal
+is unavailable, the message's `final` or `reply` can still supply the answer.
+
+A structured permission is actionable when its request ID is waiting
+both in the selected items and on that worker. Allow and Deny use the
+session approval endpoints with that ID. Terminal workers use the waiting
+message and session prompt. Run step approvals remain separate.

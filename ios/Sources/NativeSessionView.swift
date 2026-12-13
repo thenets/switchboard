@@ -126,13 +126,11 @@ struct Clamped<Content: View>: View {
 // MARK: - The transcript
 
 struct NativeTranscriptView: View {
-    let transcript: NativeTranscript
+    let rows: [NativeRow]
     let onTool: (NativeItem) -> Void
     let onGroup: ([NativeItem]) -> Void
-    let onHelper: (NativeItem) -> Void
 
     var body: some View {
-        let rows = transcript.rows
         ForEach(Array(rows.enumerated()), id: \.element.id) { i, row in
             rowView(row)
                 .padding(.top, i == 0 ? Theme.space8 : gap(rows[i - 1], row))

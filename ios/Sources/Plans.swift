@@ -212,8 +212,69 @@ struct PlanMessage: Decodable, Identifiable, Hashable, Sendable {
     var step: String? = nil
     var created: String? = nil
 
+    var session: String? = nil
+    var final: String? = nil
+
     var isPlanning: Bool { (run ?? "").isEmpty }
     var isOpen: Bool { ["queued", "running", "waiting"].contains(status) }
+}
+
+/// One delivery in a plan, in message order even when its worker changed.
+struct PlanTurn: Identifiable {
+    let message: PlanMessage
+    let items: [NativeItem]
+    /// A spoken reply can close the plan message before the harness ends its turn.
+    var ownsTail = false
+    var id: String { message.id }
+
+    var requests: Set<String> {
+        Set(items.compactMap { $0.type == "permission" && $0.status == "waiting" ? $0.request : nil })
+    }
+
+    /// A terminal or missing journal can still have a full answer. Avoid
+    /// echoing the same text already displayed by the native transcript.
+    var fallback: String? {
+        let candidates = [message.final, message.reply].compactMap { $0?.trimmingCharacters(in: .whitespacesAndNewlines) }
+        guard let text = candidates.first(where: { !$0.isEmpty }) else { return nil }
+        let shown = items.contains {
+            $0.parent == nil && $0.type == "assistant_text" && $0.text?.trimmingCharacters(in: .whitespacesAndNewlines) == text
+        }
+        return shown ? nil : text
+    }
+
+    static func map(_ messages: [PlanMessage], transcripts: [String: NativeTranscript]) -> [PlanTurn] {
+        var replies: [String: [NativeItem]] = [:]
+        var tails: Set<String> = []
+        for (session, group) in Dictionary(grouping: messages, by: { $0.session ?? "" }) {
+            guard !session.isEmpty, let transcript = transcripts[session] else { continue }
+            let ids = Set(group.map(\.id))
+            var owner: String?
+            var helpers: [String: String] = [:]
+            var selected: [String: [String]] = [:]
+            // Read boundaries before decoding display fields. Even an unreadable
+            // or untagged input ends the preceding message's claim on the stream.
+            for id in transcript.order {
+                guard let fields = transcript.raw[id]?.object else { continue }
+                let type = fields["type"]?.string
+                if type == "user_message" {
+                    owner = fields["task"]?.string.flatMap { ids.contains($0) ? $0 : nil }
+                    continue // the plan message supplies the bubble
+                }
+                // A helper may report back after another delivery has started.
+                let helper = type == "subagent_message" ? fields["subagent"]?.string : fields["parent"]?.string
+                let task: String?
+                if let helper { task = helpers[helper] } else { task = owner }
+                if let task {
+                    if type == "subagent" { helpers[id] = task }
+                    selected[task, default: []].append(id)
+                }
+                if type == "turn" && fields["parent"]?.string == nil { owner = nil }
+            }
+            if let owner { tails.insert(owner) }
+            for (task, keys) in selected { replies[task] = transcript.decoded(keys) }
+        }
+        return messages.map { PlanTurn(message: $0, items: replies[$0.id] ?? [], ownsTail: tails.contains($0.id)) }
+    }
 }
 
 /// One change Luiz makes (POST /plans/{id}/edit). nil fields stay as they are.

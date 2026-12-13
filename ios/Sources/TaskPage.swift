@@ -16,6 +16,12 @@ struct TaskPage: View {
     @Environment(\.dismiss) private var dismiss
     @State private var plan: Plan?
     @State private var messages: [PlanMessage] = []
+    @State private var workers: [String: AgentSession] = [:]
+    @State private var replies: [String: [String: [NativeItem]]] = [:]
+    @State private var toolItem: NativeItem?
+    @State private var commandList: CommandList?
+    @State private var answering = false
+    @State private var answerError: String?
     @State private var allChannels: [Channel] = []
     @State private var error: String?
     /// What the server said about the last change ("step s1 is already done…").
@@ -33,7 +39,7 @@ struct TaskPage: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            ScrollView {
+            ChatScroll(enabled: !messages.isEmpty, topInset: Self.barHeight) {
                 VStack(alignment: .leading, spacing: 0) {
                     if let plan {
                         content(plan)
@@ -47,12 +53,7 @@ struct TaskPage: View {
                     }
                 }
                 .padding(.horizontal, Theme.marginScreen)
-                .padding(.bottom, Theme.space20)
             }
-            .scrollIndicators(.hidden)
-            .safeAreaPadding(.top, Self.barHeight)
-            // Under the top bar only: never under the composer (TN-498).
-            .scrollsUnderTopBarOnly()
             .scrollDismissesKeyboard(.interactively)
             if let plan {
                 Composer(api: api, sessionID: nil, channelID: plan.channel,
@@ -75,6 +76,7 @@ struct TaskPage: View {
             .ignoresSafeArea()
         }
         .toolbar(.hidden, for: .navigationBar)
+        .nativeDetails(toolItem: $toolItem, commandList: $commandList)
         .sheet(item: $editing) { d in
             StepEditor(draft: d, plan: plan) { e in await apply(e) }
                 .presentationDetents([.large])
@@ -113,7 +115,10 @@ struct TaskPage: View {
     /// This task's events, its channel's (the conversation's replies) and
     /// every approval's.
     private func refreshes(_ e: ServerEvent) -> Bool {
-        e.plan == planID || e.type.hasPrefix("request.")
+        if let id = e.session, e.type.hasPrefix("session."), messages.contains(where: { $0.session == id }) {
+            return ["session.status", "session.prompt", "session.permissions"].contains(e.type)
+        }
+        return e.plan == planID || e.type.hasPrefix("request.")
             || (e.channel != nil && e.channel == plan?.channel && e.type.hasPrefix("task."))
             || (e.type == "speak" && e.channel != nil && e.channel == plan?.channel)
     }
@@ -187,11 +192,6 @@ struct TaskPage: View {
         }
         section("Plan", trailing: AnyView(addStepButton(p)))
         steps(p)
-        let talk = messages.filter(\.isPlanning)
-        if !talk.isEmpty {
-            section("Conversation")
-            conversation(talk, p)
-        }
         if !p.runs.isEmpty {
             section("Runs")
             runs(p)
@@ -203,6 +203,10 @@ struct TaskPage: View {
         if !p.log.isEmpty {
             section("Log")
             logLines(p)
+        }
+        if !messages.isEmpty {
+            section("Conversation")
+            conversation(p)
         }
     }
 
@@ -384,28 +388,108 @@ struct TaskPage: View {
 
     // MARK: conversation
 
-    private func conversation(_ talk: [PlanMessage], _ p: Plan) -> some View {
+    private func conversation(_ p: Plan) -> some View {
         let fill = allChannels.first { $0.id == p.channel }
             .map { Theme.bubbleUser(for: Color(sidebarHex: SidebarStore.look($0).color)) } ?? Theme.bubbleUserMain
+        let deliveries = Dictionary(grouping: messages, by: { $0.session ?? "" })
         return VStack(alignment: .leading, spacing: Theme.gapMessages) {
-            ForEach(talk) { m in
+            ForEach(messages) { m in
+                let turn = PlanTurn(message: m, items: replies[m.session ?? ""]?[m.id] ?? [])
                 VStack(alignment: .leading, spacing: Theme.gapSameReply) {
-                    UserBubble(text: m.text, fill: fill, voice: m.voice == true)
-                    if let reply = m.reply, !reply.isEmpty {
+                    if m.isPlanning {
+                        UserBubble(text: m.text, fill: fill, voice: m.voice == true)
+                    } else {
+                        Label("Step \(m.step ?? "")", systemImage: "play.circle")
+                            .typeStyle(Typography.footnote).foregroundStyle(Theme.textSecondary)
+                        ReplyCard(text: m.text)
+                    }
+                    NativeTranscriptView(rows: NativeRow.build(turn.items),
+                                         onTool: { toolItem = $0 },
+                                         onGroup: { commandList = CommandList(members: $0) })
+                    if let reply = turn.fallback {
                         ReplyCard(text: reply)
-                    } else if m.isOpen {
-                        Text("The channel is on it…")
-                            .typeStyle(Typography.footnote)
-                            .foregroundStyle(Theme.textTertiary)
-                            .padding(.leading, Theme.cardPadH)
-                    } else if let n = m.note, !n.isEmpty {
+                    }
+                    if let worker = workers[m.session ?? ""], worker.status == "waiting" {
+                        ForEach(worker.pendingPermissions.filter { turn.requests.contains($0.request) }) { permission in
+                            PromptCard(session: worker, busy: answering, permission: permission, allowLabel: "Allow") {
+                                await answerWorker(worker, allow: $0, request: permission.request)
+                            }
+                        }
+                        if !worker.isStructured && m.status == "waiting" && worker.pendingPermissions.isEmpty {
+                            PromptCard(session: worker, busy: answering, allowLabel: "Allow") {
+                                await answerWorker(worker, allow: $0, request: nil)
+                            }
+                        }
+                    }
+                    if turn.items.isEmpty && turn.fallback == nil && m.isOpen {
+                        Text(m.status == "queued" ? "Queued" : "Working…")
+                            .typeStyle(Typography.footnote).foregroundStyle(Theme.textTertiary)
+                    } else if let n = m.note, !n.isEmpty,
+                              m.status == "failed" || (turn.fallback == nil && !turn.items.contains { $0.type == "assistant_text" }) {
                         Text(n).typeStyle(Typography.footnote).foregroundStyle(Theme.textSecondary)
-                            .padding(.leading, Theme.cardPadH)
                     }
                 }
                 .accessibilityElement(children: .contain)
                 .accessibilityIdentifier("message-\(m.id)")
             }
+            if let answerError {
+                Text(answerError).typeStyle(Typography.footnote).foregroundStyle(Theme.destructive)
+            }
+        }
+        .background {
+            // One snapshot per worker, one stream for each active worker.
+            ForEach(deliveries.keys.sorted(), id: \.self) { id in
+                if let worker = workers[id], worker.isStructured, let group = deliveries[id] {
+                    Color.clear.task(id: group) { await follow(worker, messages: group) }
+                }
+            }
+        }
+    }
+
+    /// Keep the full journal local to its reader. Only this plan's items
+    /// survive in view state once an old worker's snapshot has been read.
+    private func follow(_ worker: AgentSession, messages: [PlanMessage]) async {
+        let id = worker.id
+        let live = messages.contains(where: \.isOpen)
+        func display(_ transcript: NativeTranscript) -> Bool {
+            let turns = PlanTurn.map(messages, transcripts: [id: transcript])
+            replies[id] = Dictionary(uniqueKeysWithValues: turns.map { ($0.id, $0.items) })
+            return worker.isLive && (live || turns.contains(where: \.ownsTail))
+        }
+
+        var current: NativeTranscript?
+        while !Task.isCancelled {
+            if current == nil {
+                current = await api.nativeTranscript(session: id, known: true)
+                guard !Task.isCancelled else { return }
+                if let current, !display(current) { return }
+            }
+            if let seq = current?.seq {
+                do {
+                    for try await op in api.nativeStream(session: id, after: seq) {
+                        guard !Task.isCancelled else { return }
+                        if op.op == "reset" { current = nil; break }
+                        current?.apply(op)
+                        if let current, !display(current) { return }
+                    }
+                } catch {}
+                if current == nil { continue }
+            }
+            try? await Task.sleep(for: .seconds(2))
+        }
+    }
+
+    private func answerWorker(_ worker: AgentSession, allow: Bool, request: String?) async {
+        guard !answering else { return }
+        answering = true
+        defer { answering = false }
+        do {
+            try await api.answer(session: worker.id, allow: allow,
+                                 prompt: request == nil ? worker.prompt : nil, request: request)
+            answerError = nil
+            await load()
+        } catch {
+            answerError = error.localizedDescription
         }
     }
 
@@ -537,6 +621,11 @@ struct TaskPage: View {
             plan = try await p
             messages = (try? await m) ?? messages
             if let chans = try? await c { allChannels = chans }
+            if source.live, messages.contains(where: { !($0.session ?? "").isEmpty }),
+               let sessions = try? await api.sessions() {
+                let ids = Set(messages.compactMap(\.session))
+                workers = Dictionary(uniqueKeysWithValues: sessions.filter { ids.contains($0.id) }.map { ($0.id, $0) })
+            }
             error = nil
         } catch {
             self.error = "Can't read this task: \(error.localizedDescription)"

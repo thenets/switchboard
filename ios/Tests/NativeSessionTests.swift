@@ -211,3 +211,89 @@ final class NativeSessionTests: XCTestCase {
         XCTAssertEqual(NativeCache.merged(entry(3, full: true), entry(9, full: true)), entry(9, full: true))
     }
 }
+
+final class PlanTurnTests: XCTestCase {
+    private func transcript(_ json: String) throws -> NativeTranscript {
+        let items = try JSONDecoder().decode([JSONValue].self, from: Data(json.utf8))
+        return NativeTranscript(snapshot: NativeSnapshot(seq: 1, items: items))
+    }
+
+    func testSharedWorkersAndRestarts() throws {
+        let messages = try JSONDecoder().decode([PlanMessage].self, from: Data("""
+        [{"id":"a","session":"old","text":"same","status":"done","final":"**Answer**"},
+         {"id":"b","session":"new","text":"same","status":"running","run":"r","step":"s1"},
+         {"id":"q","text":"next","status":"queued"}]
+        """.utf8))
+        let old = try transcript("""
+        [{"id":"before","type":"assistant_text"},
+         {"id":"u","type":"user_message","task":"a"},
+         {"id":"t","type":"tool_call"},
+         {"id":"r","type":"assistant_text","text":"**Answer**"},
+         {"id":"e","type":"turn"},
+         {"id":"after","type":"assistant_text"},
+         {"id":"other","type":"user_message","task":"b"},
+         {"id":"private","type":"assistant_text"}]
+        """)
+        var new = try transcript("""
+        [{"id":"u","type":"user_message","task":"other","text":"same"},
+         {"id":"p","type":"permission","status":"waiting","request":"other"},
+         {"id":"v","type":"user_message","task":"b"},
+         {"id":"t","type":"tool_call","status":"running"},
+         {"id":"r","type":"assistant_text","text":"Hello"},
+         {"id":"ask","type":"permission","status":"waiting","request":"ours"}]
+        """)
+        new.apply(NativeOp(seq: 2, op: "delta", id: "r", field: "text", append: "!"))
+        let turns = PlanTurn.map(messages, transcripts: ["old": old, "new": new])
+        XCTAssertEqual(turns.map(\.id), ["a", "b", "q"])
+        XCTAssertEqual(turns.map { $0.items.map(\.id) }, [["t", "r", "e"], ["t", "r", "ask"], []])
+        XCTAssertNil(turns[0].fallback)
+        XCTAssertEqual(turns[1].items[1].text, "Hello!")
+        XCTAssertEqual(turns[1].requests, ["ours"])
+        XCTAssertEqual(PlanTurn.map(messages, transcripts: [:])[0].fallback, "**Answer**")
+    }
+
+    func testUntaggedInputEndsOwnershipAndAnsweredRequestsDisappear() throws {
+        let message = PlanMessage(id: "a", text: "hi", status: "waiting", session: "s")
+        let t = try transcript("""
+        [{"id":"u","type":"user_message","task":"a"},
+         {"id":"p","type":"permission","status":"done","request":"old"},
+         {"id":"terminal","type":"user_message"},
+         {"id":"p2","type":"permission","status":"waiting","request":"other"}]
+        """)
+        let turn = PlanTurn.map([message], transcripts: ["s": t])[0]
+        XCTAssertEqual(turn.items.map(\.id), ["p"])
+        XCTAssertTrue(turn.requests.isEmpty)
+    }
+
+    func testLateHelperAndUnreadableBoundaryCannotLeakIntoTurn() throws {
+        let message = PlanMessage(id: "a", text: "hi", status: "done", session: "s", final: "OK")
+        let t = try transcript("""
+        [{"id":"h","type":"subagent"},
+         {"id":"u","type":"user_message","task":"a"},
+         {"id":"late","type":"subagent_message","subagent":"h","text":"unrelated"},
+         {"id":"r","type":"assistant_text","text":" OK "},
+         {"id":"boundary","type":"user_message","text":42},
+         {"id":"wrong","type":"assistant_text"}]
+        """)
+        let turn = PlanTurn.map([message], transcripts: ["s": t])[0]
+        XCTAssertEqual(turn.items.map(\.id), ["r"])
+        XCTAssertNil(turn.fallback)
+    }
+
+    func testSpokenReplyCanPrecedeTheEndOfTheNativeTurn() throws {
+        let m = PlanMessage(id: "a", text: "hi", status: "done", reply: "Spoken", session: "s")
+        var t = try transcript("""
+        [{"id":"u","type":"user_message","task":"a"},
+         {"id":"h","type":"subagent"},
+         {"id":"p","type":"permission","parent":"h","status":"waiting","request":"req"}]
+        """)
+        let open = PlanTurn.map([m], transcripts: ["s": t])[0]
+        XCTAssertTrue(open.ownsTail)
+        XCTAssertEqual(open.requests, ["req"])
+        t.apply(NativeOp(seq: 2, op: "update", id: "p", patch: ["status": .string("done")]))
+        t.apply(NativeOp(seq: 3, op: "add", item: .object(["id": .string("e"), "type": .string("turn")])))
+        let closed = PlanTurn.map([m], transcripts: ["s": t])[0]
+        XCTAssertFalse(closed.ownsTail)
+        XCTAssertTrue(closed.requests.isEmpty)
+    }
+}

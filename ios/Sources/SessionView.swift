@@ -398,6 +398,7 @@ struct PromptCard: View {
     /// The main session's request to close it, not a prompt on its screen.
     var stop = false
     var permission: WorkerPermission? = nil
+    var allowLabel = "Approve"
     let answer: (Bool) async -> Void
 
     var body: some View {
@@ -435,7 +436,7 @@ struct PromptCard: View {
                 Button {
                     Task { await answer(true) }
                 } label: {
-                    Text(stop ? StopRequests.allow : "Approve").frame(maxWidth: .infinity)
+                    Text(stop ? StopRequests.allow : allowLabel).frame(maxWidth: .infinity)
                 }
                 .buttonStyle(.borderedProminent)
                 .tint(.green)
