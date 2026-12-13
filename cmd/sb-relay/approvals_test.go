@@ -148,3 +148,18 @@ func TestHostOpenCodePermissions(t *testing.T) {
 		}
 	}
 }
+
+func TestOpenCodeResume(t *testing.T) {
+	checked := false
+	client := &http.Client{Transport: permissionTransport(func(req *http.Request) (*http.Response, error) {
+		if req.Method != "GET" || req.URL.Path != "/api/session/ses_previous/message" {
+			t.Fatalf("unexpected %s %s", req.Method, req.URL.Path)
+		}
+		checked = true
+		return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader("[]"))}, nil
+	})}
+	r := relay{client: client, base: "http://example.com", session: "ses_previous"}
+	if err := r.createSession(nil); err != nil || !checked || r.session != "ses_previous" {
+		t.Fatalf("resume: %v", err)
+	}
+}

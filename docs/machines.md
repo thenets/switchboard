@@ -401,9 +401,11 @@ sessions themselves do in their folders.
 - **On reconnect**: copy sb-node if needed, attach, resync every session
   (§5.2), send waiting tasks, clear the stale marks.
 - If the **machine itself rebooted**, the daemon and its sessions are gone,
-  but the journal isn't. The server pulls what was saved, marks those
-  sessions "ended: lab restarted", and shows them that way. That is the one
-  case where a session ends because of the machine, and it says why.
+  but the journal survives. The server reads the saved output and marks the
+  old sessions lost. A daemon loss or a missing session record also counts
+  as a loss. The watcher can restart the same terminal command in the same
+  folder on that machine under the [recovery rules](contract.md#restarts).
+  Remote terminals have no structured relay session ID to resume.
 
 ## 8. Risk warnings (CLI and app)
 

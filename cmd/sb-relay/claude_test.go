@@ -11,6 +11,10 @@ import (
 	"testing"
 )
 
+func claudeArgs(session, model string, ask []string) []string {
+	return claudeSessionArgs(session, model, ask, false)
+}
+
 func TestClaudeArgs(t *testing.T) {
 	all := strings.Join(claudeArgs("s-1", "", nil), " ")
 	for _, want := range []string{"claude -p", "--input-format stream-json", "--output-format stream-json",
@@ -148,6 +152,13 @@ func TestClaudeHostArgs(t *testing.T) {
 	}
 	args := strings.Join(claudeArgs("s", "", nil), " ")
 	if strings.Contains(args, "setting-sources") || strings.Contains(args, "bypassPermissions") || !strings.Contains(args, "--permission-mode acceptEdits") {
+		t.Fatal(args)
+	}
+}
+
+func TestClaudeResume(t *testing.T) {
+	args := strings.Join(claudeSessionArgs("previous", "", nil, true), " ")
+	if !strings.Contains(args, "--resume previous") || strings.Contains(args, "--session-id") {
 		t.Fatal(args)
 	}
 }

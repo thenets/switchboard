@@ -68,6 +68,9 @@ type Host interface {
 
 // Config sets up a Server.
 type Config struct {
+	RecoveryWindow time.Duration   // zero defaults to 24h, negative disables
+	ImagesChecked  <-chan struct{} // closed after startup Docker preparation and image pulls
+
 	StateDir string                // registry.json, events.jsonl, sessions/<id>/terminal.log
 	URL      string                // how sessions reach this server (SWITCHBOARD_URL)
 	Exe      string                // absolute path of the switchboard binary, for `speak`
@@ -166,8 +169,10 @@ type Sandbox interface {
 
 // Server holds the registry and drives sessions.
 type Server struct {
-	cfg Config
-	mu  sync.Mutex
+	startMu    sync.Mutex // serialize user starts with automatic replacements
+	recovering bool       // protected by mu
+	cfg        Config
+	mu         sync.Mutex
 	// routes is every pattern Handler registered (Routes).
 	routes []string
 	// pinMu guards cfg.Pin, which a rotation changes (rotate.go).
@@ -217,6 +222,9 @@ type Server struct {
 // New loads the registry and reconciles it with the terminals that are
 // really alive: sessions whose terminal is gone are marked lost, never guessed.
 func New(cfg Config) (*Server, error) {
+	if cfg.RecoveryWindow == 0 {
+		cfg.RecoveryWindow = 24 * time.Hour
+	}
 	if cfg.Poll == 0 {
 		cfg.Poll = time.Second
 	}
@@ -268,6 +276,7 @@ func New(cfg Config) (*Server, error) {
 				_ = cfg.Sandbox.Remove(sess.Terminal)
 			}
 			sess.Launching = false
+			sess.RecoveryAttempted = true // return its work to the ordinary queue
 			s.endSession(sess, SessLost, "", TaskLost, "the server restarted while it started")
 		}
 	}
@@ -276,6 +285,7 @@ func New(cfg Config) (*Server, error) {
 			continue
 		}
 		if sess.Machine != "" {
+			sess.LostPrompt = sess.LostPrompt || sess.Status == SessWaiting
 			// Stale until its machine is attached again; the resync then
 			// says how it is (machines.go). Never lost for being away.
 			sess.Status, sess.Prompt, sess.PromptTxt = SessStarting, "", ""
@@ -299,6 +309,12 @@ func New(cfg Config) (*Server, error) {
 				}
 			}
 			s.emit(Event{Type: "session.reattached", Session: sess.ID})
+		}
+	}
+	// A main may already have been replaced manually before this upgrade.
+	for _, sess := range reg.Sessions {
+		if def := cfg.Agents[sess.Agent]; def != nil && def.IsMain() && sess.live() {
+			s.linkMainLocked(sess)
 		}
 	}
 	s.truncateMachineLogsLocked()
@@ -454,6 +470,12 @@ func (s *Server) StartSession(agentName, dir, name string, caller auth.Caller) (
 // "" for the machine's default (docs/harnesses.md); a harness that isn't
 // installed or signed in there is refused with the reason.
 func (s *Server) StartSessionOn(agentName, dir, name, machine string, caller auth.Caller) (Session, error) {
+	s.startMu.Lock()
+	defer s.startMu.Unlock()
+	return s.startSessionOn(agentName, dir, name, machine, caller, nil)
+}
+
+func (s *Server) startSessionOn(agentName, dir, name, machine string, caller auth.Caller, old *Session) (Session, error) {
 	if isThisServer(machine) {
 		machine = ""
 	}
@@ -538,11 +560,24 @@ func (s *Server) StartSessionOn(agentName, dir, name, machine string, caller aut
 		}
 	}
 	s.mu.Unlock()
+	if old != nil {
+		if err := restoreLaunch(sess, old, def); err != nil {
+			return Session{}, err
+		}
+	}
 	if err := s.launch(sess, def); err != nil {
 		return Session{}, err
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if old != nil {
+		if prior, err := s.findLocked(old.ID); err == nil {
+			prior.ReplacedBy, prior.ModeNote = sess.ID, old.ModeNote
+			s.emit(Event{Type: "session.replaced", Session: prior.ID, Text: sess.ID})
+		}
+	} else if def.IsMain() {
+		s.linkMainLocked(sess)
+	}
 	s.reg.Sessions = append(s.reg.Sessions, sess)
 	s.started(sess)
 	s.saveLocked()
@@ -622,6 +657,9 @@ func (s *Server) launch(sess *Session, def *agent.Def) error {
 		return s.launchOnMachine(sess, def)
 	}
 	onHost := s.hostWorker(def)
+	if sess.Recovering && ((def.Container != nil && !onHost) != sess.wasContainer || onHost && !sess.structured()) {
+		return errors.New("worker isolation or mode changed")
+	}
 	if def.Container != nil && !onHost {
 		if s.cfg.Sandbox == nil {
 			return fmt.Errorf("agent %q needs the container sandbox, which this server has not set up", def.Name)
@@ -659,7 +697,9 @@ func (s *Server) launch(sess *Session, def *agent.Def) error {
 	if onHost {
 		return s.launchHostWorker(sess, def, env)
 	}
-	s.chooseMode(sess, def)
+	if !sess.Recovering {
+		s.chooseMode(sess, def)
+	}
 	exe := s.cfg.Exe
 	if def.Container != nil {
 		exe = "switchboard" // the image's own, which writes to the outbox
@@ -669,7 +709,7 @@ func (s *Server) launch(sess *Session, def *agent.Def) error {
 		argv[i] = strings.ReplaceAll(a, ExePlaceholder, exe)
 	}
 	if sess.structured() {
-		argv = relayCommand(def)
+		argv = sess.relayArgs(relayCommand(def))
 	}
 	cwd := sess.Dir
 	if def.Container != nil {
@@ -705,6 +745,11 @@ func (s *Server) launch(sess *Session, def *agent.Def) error {
 			// read-only, never in argv or env; the image reads it itself.
 			spec.Mounts = append(spec.Mounts,
 				host.Mount{Host: key, Container: "/run/anthropic/api-key", ReadOnly: true})
+		}
+		if sess.structured() {
+			if err := sess.mountHistory(&spec); err != nil {
+				return err
+			}
 		}
 		argv = s.cfg.Sandbox.Command(spec)
 		env = map[string]string{}
@@ -807,6 +852,11 @@ func (s *Server) sendSpoken(ref, text string, conversation, interrupted bool) (T
 	if text == "" {
 		return Task{}, errors.New("empty message")
 	}
+	s.mu.Lock()
+	if target, err := s.messageTargetLocked(ref); err == nil {
+		ref = target.ID
+	}
+	s.mu.Unlock()
 	// A short spoken "allow" to the main session answers what waits for
 	// Luiz instead (stop.go): decided from his words, before any model.
 	// It comes first: when its rule matches, it wins.
@@ -859,7 +909,7 @@ func (s *Server) send(ref, text string, sp *spoken) (Task, error) {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	sess, err := s.findLocked(ref)
+	sess, err := s.messageTargetLocked(ref)
 	if err != nil {
 		return Task{}, err
 	}
@@ -1154,6 +1204,10 @@ func (s *Server) Stop(ref string) error {
 			why = noteStopped
 		}
 		s.killLocked(sess, TaskFailed, why)
+	} else if s.recoverableLocked(sess) {
+		// An explicit stop while waiting for Docker or a machine cancels recovery.
+		sess.Status = SessExited
+		s.emit(Event{Type: "session.status", Session: sess.ID, Status: SessExited, Text: "recovery cancelled"})
 	}
 	s.saveLocked()
 	return nil
@@ -1480,6 +1534,7 @@ func (s *Server) Tick() {
 		s.saveLocked()
 	}
 	s.mu.Unlock()
+	s.scheduleRecovery()
 	s.progressTick() // voice jobs' progress updates (pacing.go)
 }
 
@@ -1505,6 +1560,9 @@ func (s *Server) observeLocked(sess *Session, screen string) *dispatch {
 		// Unrecognised screen: keep what we knew, unless we knew nothing.
 	}
 	if status != sess.Status || (r.Prompt != nil && r.Prompt.Name != sess.Prompt) {
+		if status != SessStarting {
+			sess.Recovering, sess.LostPrompt = false, false
+		}
 		sess.Status, sess.Updated, sess.ActiveAt = status, time.Now(), time.Now()
 		sess.Prompt, sess.PromptTxt = "", ""
 		if r.Prompt != nil {
@@ -1646,7 +1704,24 @@ func (s *Server) endSession(sess *Session, status, code, taskStatus, why string)
 		_ = s.cfg.Auth.Revoke(sess.MainDevice) // the token dies with its session
 		sess.MainDevice = ""
 	}
-	sess.Status, sess.ExitCode, sess.Updated, sess.ActiveAt = status, code, time.Now(), time.Now()
+	if sess.structured() && (status == SessLost || sess.Recovering && code != "") {
+		// The final batch may include ready, a permission request or a relay error.
+		s.pumpLocked(sess)
+	}
+	if sess.Recovering && (status == SessLost || code != "" && code != "0") {
+		if strings.HasPrefix(sess.ModeNote, "the structured stream ended: ") {
+			why = sess.ModeNote
+		}
+		status, taskStatus = SessLost, TaskLost
+		sess.RecoveryAttempted = true
+		sess.ModeNote = "recovery failed before ready: " + why
+		why = sess.ModeNote
+	}
+	sess.Recovering = false
+	if status == SessLost {
+		sess.LostPrompt = sess.LostPrompt || sess.Status == SessWaiting || len(sess.Permissions) > 0
+	}
+	sess.Status, sess.ExitCode, sess.Updated, sess.ActiveAt = status, code, s.now(), s.now()
 	sess.setPermissions(nil)
 	sess.StopAsked, sess.StopWhy = nil, "" // nothing left to close
 	s.emit(Event{Type: "session.status", Session: sess.ID, Status: status, Text: why})

@@ -154,6 +154,10 @@ func (s *Server) restoreStructuredLocked(sess *Session) {
 	switch tr.State.Status {
 	case "busy", "idle", "waiting":
 		sess.Status = tr.State.Status
+		sess.Recovering = false
+		if tr.State.HarnessSession != "" {
+			sess.HarnessSession = tr.State.HarnessSession
+		}
 		sess.syncPermissions(tr)
 		if n := len(sess.Permissions); n > 0 && tr.State.Activity != native.WaitingActivity(n) {
 			st := tr.State
@@ -300,9 +304,11 @@ func (s *Server) signalLocked(sess *Session, sig native.Signal) {
 	t := s.runningTaskLocked(sess.ID)
 	switch sig.Kind {
 	case "ready":
+		sess.Recovering = false
 		sess.HarnessSession, sess.HarnessVersion = sig.Session, sig.Version
 		if want := native.AdapterVersions[sess.Harness]; sig.Version != "" && want != "" && !strings.HasPrefix(sig.Version, want) {
-			sess.ModeNote = fmt.Sprintf("%s %s is untested (the adapter knows %sx)", agent.DisplayName(sess.Harness), sig.Version, want)
+			warning := fmt.Sprintf("%s %s is untested (the adapter knows %sx)", agent.DisplayName(sess.Harness), sig.Version, want)
+			sess.ModeNote = strings.TrimSpace(sess.ModeNote + " " + warning)
 		}
 		s.dirty = true
 		if sess.Status == SessStarting {

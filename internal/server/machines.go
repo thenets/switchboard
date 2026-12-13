@@ -196,7 +196,14 @@ func (s *Server) MachineRecords(machine, terminal string, recs []node.Record) ui
 				case node.ReasonStopped:
 					why = "session stopped"
 				}
-				s.endSession(sess, SessExited, r.Code, TaskFailed, why)
+				if r.Reason == node.ReasonRestarted || r.Reason == node.ReasonDaemon {
+					s.endSession(sess, SessLost, r.Code, TaskLost, why)
+					if !r.Time.IsZero() {
+						sess.ActiveAt, sess.Updated = r.Time, r.Time
+					}
+				} else {
+					s.endSession(sess, SessExited, r.Code, TaskFailed, why)
+				}
 			}
 		case node.KindLost:
 			s.emit(Event{Type: "machine.history_lost", Session: sess.ID,

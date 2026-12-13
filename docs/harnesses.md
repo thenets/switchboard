@@ -311,8 +311,10 @@ as before.
 
 **Codex CLI** uses `sb-relay codex` and the
 [Codex app-server](https://developers.openai.com/codex/app-server/)
-stdio protocol. One ephemeral thread handles successive `turn/start`
-requests. Item events provide assistant text, reasoning summaries, plans,
+stdio protocol. One persistent thread handles successive `turn/start`
+requests. On recovery the relay uses `thread/resume` with the saved
+`threadId` and the replacement worker's sandbox and tool paths. Older
+ephemeral threads have no saved conversation and restart fresh. Item events provide assistant text, reasoning summaries, plans,
 commands with output and exit status, and file changes with diffs.
 `turn/completed` supplies success, failure or interruption. Stop sends
 `turn/interrupt`. Account notifications and initialization replies are

@@ -140,7 +140,7 @@ events after that seq, oldest first and across the rotated files, then
 streams live ones, none twice; when some after it were already rotated
 away it sends a `: gap` control before the first. Past
 `server.restarting` events are not replayed. Types today: `session.started`, `session.status`,
-`session.prompt`, `session.answered`, `session.interrupted`,
+`session.replaced`, `session.prompt`, `session.answered`, `session.interrupted`,
 `session.reattached`, `session.stop_requested`, `session.stop_answered`,
 `session.withdrawn`, `session.title`, `request.filed`, `request.answered`,
 `request.withdrawn`, `request.dropped`, `voice.approved`, `voice.decision`, `voice.end`,
@@ -681,10 +681,28 @@ archive.
 ## Restarts
 
 `<state>/registry.json` holds sessions and tasks. On start the server checks
-each live session's terminal: gone → `lost` (its open tasks `lost`), exited →
-`exited`, alive → re-read from the screen, so a pending prompt is asked again
-from scratch. Queued tasks stay queued and are delivered once the session is
-idle.
+each live session's terminal. A surviving terminal reattaches and keeps its
+queue. A normal exit or explicit stop stays `exited`. A missing terminal
+becomes `lost`, including when it disappears while the server is running.
+
+The watcher recovers a lost main or worker once within
+`switchboard serve --recovery-window` (default `24h`, negative disables).
+Container sessions wait for Docker and the startup image check. Remote
+sessions wait for the machine to reconnect. A later manual start with the
+same name supersedes a loss. The channel dispatcher owns channel replacements
+and still honors tasks that request a fresh session.
+
+The old session keeps its history and gains `replaced_by`. The
+`session.replaced` event carries the old ID in `session` and the new one in
+`text`. `switchboard ls` shows the link. Posting a message to a lost main
+routes it to the live main and returns the actual session ID on the task.
+Approvals and terminal input remain tied to the requested ID.
+
+Recovery never resends a delivered task or answers a pending permission.
+The old session's open tasks become lost, except undelivered channel work
+which returns to the queue. The replacement starts with an empty input
+queue and records a cancelled permission in `mode_note`. Failed recovery
+leaves a lost session with the reason in `mode_note`.
 
 Stopping (SIGTERM or SIGINT; docs/production.md, step 1a) is graceful, within
 15 s: `GET /health` turns 503, event clients get `server.restarting` and

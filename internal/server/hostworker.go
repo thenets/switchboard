@@ -179,7 +179,7 @@ func (s *Server) launchHostWorker(sess *Session, def *agent.Def, env map[string]
 	if def.Name == "opencode" {
 		argv = append(argv, "--port", "0")
 	}
-	return s.startTerminal(sess, sess.Dir, env, argv)
+	return s.startTerminal(sess, sess.Dir, env, sess.relayArgs(argv))
 }
 
 // upgradeHostChannelLocked returns true if the old session ended. Check

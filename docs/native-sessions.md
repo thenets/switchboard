@@ -476,10 +476,17 @@ In words, not code:
 - **StopBackground(id).** Claude: `stop_task`. opencode: `DELETE /api/shell/{id}`
   or the job cancel. Pi: none.
 - **Resume(harnessSession).** After the container restarts:
-  - Claude: `--resume <id>`.
-  - opencode: the same session id, which needs opencode's data folder
-    (`~/.local/share/opencode`) mounted into the session folder. Today the
-    `--rm` container loses it.
+  - Claude uses `--resume <id>` and its saved `~/.claude/projects`.
+  - OpenCode reopens the saved session in `~/.local/share/opencode`.
+  - Codex resumes the thread in its existing persistent Codex home.
+
+  Claude and OpenCode container launches bind their data directory to
+  `<state>/sessions/<id>/history`. Recovery moves it into the replacement's
+  folder so pruning the old session preserves the conversation. Host relays
+  use each CLI's own storage. Update the host relay and rebuild worker images
+  alongside the server to deploy the new `--resume` option. Older disposable
+  containers without stored history start fresh.
+
   - Pi: `--session <id>` with `--session-dir` on the mount.
 - **Snapshot().** Rebuilds items from the harness's own history: opencode
   `GET …/message`, Pi `get_messages`, Claude's transcript file. Used to repair

@@ -24,7 +24,7 @@ enum CallTarget: Hashable, Sendable {
 @MainActor
 final class ServerLine: Line {
     let api: API
-    let target: CallTarget
+    private(set) var target: CallTarget
     /// The main session's id ("" in a task's conversation).
     var mainID: String {
         if case let .main(id) = target { return id }
@@ -51,8 +51,10 @@ final class ServerLine: Line {
             let id: String
             switch target {
             case let .main(mainID):
-                id = try await api.sendTask(session: mainID, text: text, voice: true, conversation: true,
-                                            interrupted: interrupted).id
+                let sent = try await api.sendTask(session: mainID, text: text, voice: true, conversation: true,
+                                                  interrupted: interrupted)
+                id = sent.id
+                if !sent.session.isEmpty { target = .main(sent.session) }
             case let .task(plan, _):
                 id = try await api.sendPlanMessage(plan, text: text, voice: true, conversation: true).id
                 mine.insert(id)
@@ -115,9 +117,9 @@ final class ServerLine: Line {
     private func resync(_ cont: AsyncStream<LineEvent>.Continuation) async {
         if case let .task(plan, _) = target { return await resyncTask(plan, cont) }
         do {
-            async let t = api.tasks(session: mainID)
-            async let s = api.sessions()
-            let (tasks, sessions) = try await (t, s)
+            let sessions = try await api.sessions()
+            if case .send(let id) = MainRetry.route(mainID, in: sessions) { target = .main(id) }
+            let tasks = try await api.tasks(session: mainID)
             let replied = tasks.filter { $0.status == "done" && !($0.reply ?? "").isEmpty }
             if history == nil { history = Set(replied.map(\.id)) }
             for task in tasks where task.status == "queued" || task.status == "running" {
@@ -179,6 +181,7 @@ final class ServerLine: Line {
             return Self.taskEvents(e, mine: mine)
         }
         if e.session == mainID {
+            if e.type == "session.replaced", let replacement = e.text { target = .main(replacement) }
             Diag.log("line.event", ["type": e.type, "task": e.task, "status": e.status, "seq": Int(e.seq),
                                     "since_send_ms": Diag.shared.sinceSent(e.task), "len": e.text?.count])
             return Self.mainEvents(e)

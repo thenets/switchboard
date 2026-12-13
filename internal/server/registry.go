@@ -39,6 +39,14 @@ const (
 
 // Session is one agent running in a terminal held by the host.
 type Session struct {
+	ReplacedBy          string `json:"replaced_by,omitempty"`
+	RecoveryAttempted   bool   `json:"recovery_attempted,omitempty"`
+	Recovering          bool   `json:"recovering,omitempty"` // replacement has not reached ready
+	LostPrompt          bool   `json:"lost_prompt,omitempty"`
+	Persistent          bool   `json:"persistent,omitempty"` // relay launched with persistent storage
+	resume, previousLog string // launch inputs only
+	wasContainer        bool
+
 	SSHError  string `json:"ssh_error,omitempty"`
 	ErrorCode string `json:"error_code,omitempty"`
 	ID        string `json:"id"`

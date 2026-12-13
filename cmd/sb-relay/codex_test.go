@@ -75,3 +75,16 @@ func TestCodexDefaultPolicy(t *testing.T) {
 		}
 	}
 }
+
+func TestCodexRecovery(t *testing.T) {
+	for _, id := range []string{"", "prior"} {
+		var in bytes.Buffer
+		c := newCodexRelay(&relay{dir: "/work", session: id}, &in)
+		if err := c.receive([]byte(`{"id":"init","result":{}}`)); err != nil {
+			t.Fatal(err)
+		}
+		if bytes.Contains(in.Bytes(), []byte(`"ephemeral":true`)) || id != "" && (!bytes.Contains(in.Bytes(), []byte(`"threadId":"prior"`)) || !bytes.Contains(in.Bytes(), []byte("thread/resume")) || bytes.Contains(in.Bytes(), []byte("ephemeral"))) {
+			t.Errorf("unexpected handshake: %s", in.String())
+		}
+	}
+}

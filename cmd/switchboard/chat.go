@@ -148,6 +148,13 @@ func cmdProfile(args []string) error {
 // cmdChat is a terminal stand-in for the iPhone: lines go to the main
 // session, its spoken replies and anything that needs Luiz come back.
 func cmdChat(args []string) error {
+	if len(args) > 0 {
+		if args[0] == "--help" || args[0] == "-h" {
+			fmt.Println("Usage: switchboard chat\nTalk to the main session, starting it if needed. Use /approve ID, /deny ID or /quit.")
+			return nil
+		}
+		return fmt.Errorf("usage: switchboard chat")
+	}
 	c := api()
 	m, err := mainSession(c)
 	if err != nil {

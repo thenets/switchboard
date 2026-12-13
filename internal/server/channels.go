@@ -451,6 +451,8 @@ func (s *Server) StopChannel(ref string) error {
 	for _, sess := range s.reg.Sessions {
 		if sess.Channel == ch.ID && sess.live() {
 			s.killLocked(sess, TaskFailed, noteStopped)
+		} else if sess.Channel == ch.ID && s.recoverableLocked(sess) {
+			sess.Status = SessExited
 		}
 	}
 	s.saveLocked()
@@ -472,6 +474,8 @@ func (s *Server) ArchiveChannel(ref string) error {
 	for _, sess := range s.reg.Sessions {
 		if sess.Channel == ch.ID && sess.live() {
 			s.killLocked(sess, TaskFailed, noteArchived)
+		} else if sess.Channel == ch.ID && s.recoverableLocked(sess) {
+			sess.Status = SessExited
 		}
 	}
 	s.failChannelTasksLocked(ch.ID, noteArchived)
@@ -711,7 +715,14 @@ func (s *Server) dispatchLocked(now time.Time) []*Session {
 			continue
 		}
 		t := s.nextChannelTaskLocked(ch.ID, now)
-		if t == nil {
+		var lost *Session
+		if sess == nil && (t == nil || !s.wantsFreshLocked(t)) {
+			lost = s.lostChannelLocked(ch)
+			if lost != nil && lost.Container != "" && !s.imagesReady() {
+				continue
+			}
+		}
+		if t == nil && lost == nil {
 			if sess != nil && sess.Status == SessIdle && now.Sub(sess.Updated) > s.cfg.ChannelIdleStop {
 				s.killLocked(sess, TaskFailed, fmt.Sprintf("idle for %s", s.cfg.ChannelIdleStop.Round(time.Minute)))
 			}
@@ -732,7 +743,13 @@ func (s *Server) dispatchLocked(now time.Time) []*Session {
 		}
 		def := s.cfg.Agents[ch.Agent]
 		if def == nil {
-			s.finishLocked(t, TaskFailed, "", fmt.Sprintf("could not start: unknown agent %q", ch.Agent))
+			why := fmt.Sprintf("could not start: unknown agent %q", ch.Agent)
+			if lost != nil {
+				s.failRecoveryLocked(lost, errors.New(why))
+			}
+			if t != nil {
+				s.finishLocked(t, TaskFailed, "", why)
+			}
 			continue
 		}
 		id := newID("s")
@@ -741,12 +758,22 @@ func (s *Server) dispatchLocked(now time.Time) []*Session {
 			Terminal: "sb-" + id, Log: filepath.Join(s.cfg.StateDir, "sessions", id, "terminal.log"),
 			Status: SessStarting, Launching: true, StartedBy: "channel", Created: now, Updated: now, ActiveAt: now,
 		}
+		if lost != nil {
+			if err := restoreLaunch(ns, lost, def); err != nil {
+				s.failRecoveryLocked(lost, err)
+				continue
+			}
+			lost.RecoveryAttempted, lost.ReplacedBy = true, ns.ID
+			s.emit(Event{Type: "session.replaced", Session: lost.ID, Text: ns.ID, Channel: ch.ID})
+		}
 		s.reg.Sessions = append(s.reg.Sessions, ns)
 		s.emit(Event{Type: "session.launching", Session: id, Text: ch.Agent + " in " + ch.Dir})
-		if strings.HasPrefix(t.Note, "waiting for ") {
-			t.Note = ""
+		if t != nil {
+			if strings.HasPrefix(t.Note, "waiting for ") {
+				t.Note = ""
+			}
+			s.assignLocked(t, ns)
 		}
-		s.assignLocked(t, ns)
 		launches = append(launches, ns)
 	}
 	return launches
@@ -871,6 +898,12 @@ func (s *Server) launchChannel(sess *Session) {
 				s.finishLocked(t, TaskFailed, "", "could not start: "+err.Error())
 			}
 		}
+		// Retain a failed replacement so the link resolves and it cannot loop.
+		if sess.Recovering {
+			sess.NodeDone = true
+			s.failRecoveryLocked(sess, err)
+			return
+		}
 		s.emit(Event{Type: "session.status", Session: sess.ID, Status: SessExited, Text: "could not start: " + err.Error()})
 		// It never had a terminal: no record of it is kept.
 		var keep []*Session
@@ -884,6 +917,7 @@ func (s *Server) launchChannel(sess *Session) {
 	}
 	sess.Container, sess.Outbox, sess.MainDevice = work.Container, work.Outbox, work.MainDevice
 	sess.Mode, sess.ModeNote, sess.Harness = work.Mode, work.ModeNote, work.Harness
+	sess.Persistent = work.Persistent
 	sess.LogPipe = work.LogPipe
 	s.started(sess)
 }

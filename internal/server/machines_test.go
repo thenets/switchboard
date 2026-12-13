@@ -186,7 +186,7 @@ func TestMachineRecordsLandExactlyOnce(t *testing.T) {
 
 	s2.MachineRecords("lab", sess.Terminal, []node.Record{{Seq: 4, Kind: node.KindExit, Reason: node.ReasonRestarted}})
 	got, _ := s2.Session(sess.ID)
-	if got.Status != SessExited || !got.NodeDone {
+	if got.Status != SessLost || !got.NodeDone {
 		t.Fatalf("after exit record: %+v", got)
 	}
 	if len(s2.MachineSeqs("lab")) != 0 {
@@ -195,6 +195,12 @@ func TestMachineRecordsLandExactlyOnce(t *testing.T) {
 	b, _ = os.ReadFile(filepath.Join(dir, "events.jsonl"))
 	if !strings.Contains(string(b), "ended: lab restarted") {
 		t.Fatal("no 'ended: lab restarted'")
+	}
+	tick(s2)
+	lost, _ := s2.Session(sess.ID)
+	replacement, err := s2.Session(lost.ReplacedBy)
+	if err != nil || lost.ReplacedBy == "" || replacement.Machine != "lab" || replacement.Dir != sess.Dir || !replacement.live() {
+		t.Fatal("machine reboot did not restore the worker")
 	}
 }
 

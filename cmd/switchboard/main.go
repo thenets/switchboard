@@ -57,6 +57,7 @@ Server:
         [--any-address]                    RISKY: listen on every address, public
                                            ones too (port of the first --addr);
                                            still TLS and pairing only
+        [--recovery-window DUR]            recover sessions lost within DUR (default 24h)
         [--no-sandbox] [--tmux-socket NAME] [--client-config FILE]
                                            a test server: no container agents,
                                            and the Docker VM's firewall left alone
@@ -403,6 +404,7 @@ func serve(args []string) (err error) {
 	state := fs.String("state", defaultStateDir(), "state directory")
 	agentsDir := fs.String("agents", filepath.Join(configDir(), "agents"), "extra agent key files")
 	socket := fs.String("tmux-socket", "switchboard", "tmux socket name holding the sessions")
+	recoveryWindow := fs.Duration("recovery-window", 24*time.Hour, "maximum age of a lost session to recover (negative disables recovery)")
 	allowHost := fs.Bool("allow-host-agents", false, "also run agents without a container (e.g. claude) directly on this Mac")
 	clientCfg := fs.String("client-config", clientConfigPath(), "where to write this Mac's CLI credentials")
 	noSandbox := fs.Bool("no-sandbox", false, "no container agents, and leave the Docker VM's firewall alone (a test server beside the real one)")
@@ -525,6 +527,7 @@ func serve(args []string) (err error) {
 	}
 	exe, _ = filepath.EvalSymlinks(exe)
 	var sandbox server.Sandbox
+	imagesChecked := make(chan struct{})
 	sandboxCtx, endSandboxWait := context.WithCancel(context.Background())
 	defer endSandboxWait()
 	sb, sbErr := host.SandboxFor(runtime.GOOS)
@@ -554,6 +557,7 @@ func serve(args []string) (err error) {
 		prepareSandbox(sandboxCtx, sb.Prepare, func() {
 			slog.Info("sandbox ready (LAN and Mac firewalled off)", "network", sb.Network)
 			go func() {
+				defer close(imagesChecked)
 				if err := sb.PullMissing(images, slog.Info); err != nil {
 					slog.Warn("agent images", "err", err)
 				}
@@ -618,6 +622,9 @@ func serve(args []string) (err error) {
 		return p, nil
 	}
 	srv, err := server.New(server.Config{
+		RecoveryWindow: *recoveryWindow,
+		ImagesChecked:  imagesChecked,
+
 		Machines:    server.Hub(mgr),
 		StateDir:    *state,
 		ForceSchema: *forceSchema,
@@ -895,6 +902,11 @@ func cmdList() error {
 	fmt.Fprintln(tw, "ID\tNAME\tAGENT\tSTATUS\tMACHINE\tISOLATION\tDIR")
 	for _, s := range ss {
 		st := s.Status
+		if s.ReplacedBy != "" {
+			st += " -> " + s.ReplacedBy
+		} else if s.Status == server.SessLost && s.ModeNote != "" {
+			st += " (" + s.ModeNote + ")"
+		}
 		if s.Prompt != "" {
 			st += " (" + s.Prompt + ")"
 		}
@@ -919,6 +931,11 @@ func cmdShow(args []string) error {
 		return err
 	}
 	fmt.Printf("%s  %s  %s\ndir: %s\nlog: %s\n", s.ID, s.Agent, s.Status, s.Dir, s.Log)
+	if s.ReplacedBy != "" {
+		fmt.Println("Replaced by", s.ReplacedBy)
+	} else if s.ModeNote != "" {
+		fmt.Println(s.ModeNote)
+	}
 	if s.Status == server.SessWaiting {
 		printPrompt(s)
 	}

@@ -51,11 +51,15 @@ var askTools = map[string][]string{
 // Host workers retain Claude’s local settings. With nothing to ask in a container,
 // the container is the boundary (as for opencode) and Claude asks
 // nothing; otherwise only the asked actions stop for Luiz's answer.
-func claudeArgs(session, model string, ask []string) []string {
+func claudeSessionArgs(session, model string, ask []string, resume bool) []string {
+	flag := "--session-id"
+	if resume {
+		flag = "--resume"
+	}
 	argv := []string{"claude", "-p",
 		"--input-format", "stream-json", "--output-format", "stream-json",
 		"--verbose", "--include-partial-messages",
-		"--session-id", session,
+		flag, session,
 		"--permission-prompt-tool", "stdio"}
 	if model != "" {
 		argv = append(argv, "--model", model)
@@ -118,10 +122,11 @@ func claudeMain(args []string) {
 	ioDir := fs.String("io", "/switchboard", "folder shared with the server")
 	ask := fs.String("ask", "", "actions Claude asks about (comma-separated: edit, bash, webfetch)")
 	model := fs.String("model", os.Getenv("SWITCHBOARD_CLAUDE_MODEL"), "the model (default: Claude Code's own)")
+	resume := fs.String("resume", "", "existing harness session id")
 	dir := fs.String("dir", "/work", "the project folder")
 	_ = fs.Parse(args)
 
-	r := &relay{io: *ioDir, dir: *dir}
+	r := &relay{session: *resume, io: *ioDir, dir: *dir}
 	if err := runClaude(r, *model, splitList(*ask)); err != nil {
 		r.write(map[string]any{"kind": "fatal", "error": err.Error()})
 		fmt.Fprintln(os.Stderr, "sb-relay:", err)
@@ -132,8 +137,11 @@ func claudeMain(args []string) {
 func runClaude(r *relay, model string, ask []string) error {
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, syscall.SIGHUP, syscall.SIGINT)
 	defer stop()
-	r.session = newUUID()
-	argv := claudeArgs(r.session, model, ask)
+	resume := r.session != ""
+	if !resume {
+		r.session = newUUID()
+	}
+	argv := claudeSessionArgs(r.session, model, ask, resume)
 	cmd := exec.CommandContext(ctx, argv[0], argv[1:]...)
 	cmd.Dir = r.dir
 	stdin, err := cmd.StdinPipe()

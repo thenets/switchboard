@@ -50,6 +50,7 @@ struct AgentSession: Decodable, Identifiable, Hashable, Sendable {
     var mode: String? = nil
     /// Why a session asked for structured mode runs in the terminal.
     var mode_note: String? = nil
+    var replaced_by: String? = nil
 
     var isStructured: Bool { mode == "structured" }
 
@@ -76,6 +77,19 @@ struct AgentSession: Decodable, Identifiable, Hashable, Sendable {
     }
     var isStale: Bool { stale == true && isLive }
     var isLive: Bool { status != "exited" && status != "lost" }
+}
+
+enum MainRetry: Equatable {
+    case send(String)
+    case start
+
+    // GET /sessions returns newest first. A later stop supersedes the loss.
+    static func route(_ id: String, in sessions: [AgentSession]) -> MainRetry? {
+        guard sessions.contains(where: { $0.id == id && $0.agent == "main" && $0.status == "lost" }) else { return nil }
+        let mains = sessions.filter { $0.agent == "main" }
+        if let live = mains.first(where: { $0.isLive }) { return .send(live.id) }
+        return mains.first?.status == "lost" ? .start : nil
+    }
 }
 
 /// "just now", "12 min ago", "4 hr ago", "2 days ago", "3 wk ago".
@@ -263,7 +277,26 @@ struct API: Sendable {
         var body = MessageBody(text: text, voice: voice ? true : nil, conversation: conversation ? true : nil)
         body.interrupted = interrupted ? true : nil
         body.heard = voice ? heard : nil
-        return try await call("POST", "/sessions/\(session)/messages", body: body)
+        do {
+            return try await call("POST", "/sessions/\(session)/messages", body: body)
+        } catch let failure as APIError where failure.message == "session \(session) is lost" {
+            // Retry only an explicit rejection. An ambiguous network error may
+            // have happened after the server accepted the message.
+            guard let route = MainRetry.route(session, in: try await sessions()) else { throw failure }
+            let target: String
+            switch route {
+            case .send(let id): target = id
+            case .start:
+                do {
+                    target = try await startSession(agent: "main", dir: "", name: "main", machine: nil).id
+                } catch {
+                    // Automatic recovery may have won the race.
+                    guard let live = try await sessions().first(where: { $0.agent == "main" && $0.isLive }) else { throw error }
+                    target = live.id
+                }
+            }
+            return try await call("POST", "/sessions/\(target)/messages", body: body)
+        }
     }
 
     /// `prompt` set: answers only if the session still waits on that prompt.

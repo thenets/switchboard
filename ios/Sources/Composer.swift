@@ -529,8 +529,8 @@ struct Composer: View {
         let env = ProcessInfo.processInfo.environment["SB_MAIN"].flatMap { $0.isEmpty ? nil : $0 }
         guard let all = try? await api.sessions() else { return }
         if let sessionID { agent = all.first { $0.id == sessionID }?.agent }
-        mainID = env ?? (sessionID.flatMap { id in agent == "main" ? id : nil })
-            ?? all.first { $0.agent == "main" && $0.isLive }?.id
+        mainID = env ?? all.first { $0.agent == "main" && $0.isLive }?.id
+            ?? (sessionID.flatMap { id in agent == "main" ? id : nil })
             ?? all.first { $0.agent == "main" }?.id
     }
 
@@ -548,11 +548,13 @@ struct Composer: View {
                 _ = try await api.sendChannel(channelID, text: text, voice: dictated, heard: edited)
             } else {
                 if mainID == nil && sessionID == nil { await resolve() }
-                guard let target = sessionID ?? mainID else {
+                let destination = agent == "main" ? (mainID ?? sessionID) : (sessionID ?? mainID)
+                guard let target = destination else {
                     error = "No main session to send to."
                     return
                 }
-                try await api.send(session: target, text: text, voice: dictated, heard: edited)
+                let task = try await api.sendTask(session: target, text: text, voice: dictated, heard: edited)
+                if (agent == "main" || sessionID == nil) && !task.session.isEmpty { mainID = task.session }
             }
             draft = ""
             dictated = false

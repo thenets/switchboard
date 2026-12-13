@@ -39,6 +39,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"os/exec"
 	"os/signal"
@@ -65,7 +66,7 @@ func main() {
 		return
 	}
 	if len(os.Args) < 2 || os.Args[1] != "opencode" {
-		fmt.Fprintln(os.Stderr, "usage: sb-relay opencode [--io DIR] [--port N] [--ask edit,bash] [--no-tui] | sb-relay claude [--io DIR] [--ask edit,bash] [--model M] | sb-relay codex [--io DIR] [--ask edit,bash] | sb-relay version")
+		fmt.Fprintln(os.Stderr, "usage: sb-relay opencode [--resume ID] [--io DIR] [--port N] [--ask edit,bash] [--no-tui] | sb-relay claude [--resume ID] [--io DIR] [--ask edit,bash] [--model M] | sb-relay codex [--resume ID] [--io DIR] [--ask edit,bash] | sb-relay version")
 		os.Exit(2)
 	}
 	fs := flag.NewFlagSet("sb-relay", flag.ExitOnError)
@@ -73,10 +74,11 @@ func main() {
 	port := fs.Int("port", 4096, "opencode serve's port on the container's loopback")
 	ask := fs.String("ask", "", "permissions opencode asks about (comma-separated actions: edit, bash, webfetch)")
 	noTUI := fs.Bool("no-tui", false, "print a log on the terminal instead of opencode's TUI")
+	resume := fs.String("resume", "", "existing harness session id")
 	dir := fs.String("dir", "/work", "the project folder")
 	_ = fs.Parse(os.Args[2:])
 
-	r := &relay{io: *ioDir, base: fmt.Sprintf("http://127.0.0.1:%d", *port), dir: *dir}
+	r := &relay{session: *resume, io: *ioDir, base: fmt.Sprintf("http://127.0.0.1:%d", *port), dir: *dir}
 	if err := r.run(*port, splitList(*ask), !*noTUI); err != nil {
 		r.write(map[string]any{"kind": "fatal", "error": err.Error()})
 		fmt.Fprintln(os.Stderr, "sb-relay:", err)
@@ -210,6 +212,13 @@ func (r *relay) version() string {
 }
 
 func (r *relay) createSession(ask []string) error {
+	if r.session != "" {
+		code, _, err := r.call("GET", "/api/session/"+url.PathEscape(r.session)+"/message", nil)
+		if err != nil || code != http.StatusOK {
+			return fmt.Errorf("opening the opencode session: %v (HTTP %d)", err, code)
+		}
+		return nil
+	}
 	perms := []map[string]string{}
 	askFor := func(action, resource string) {
 		perms = append(perms, map[string]string{"action": action, "resource": resource, "effect": "ask"})

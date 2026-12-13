@@ -38,10 +38,11 @@ func newCodexRelay(r *relay, in io.Writer) *codexRelay {
 func codexMain(args []string) {
 	fs := flag.NewFlagSet("sb-relay codex", flag.ExitOnError)
 	folder := fs.String("io", "/switchboard", "folder shared with the server")
+	resume := fs.String("resume", "", "existing harness session id")
 	dir := fs.String("dir", "/work", "project folder")
 	ask := fs.String("ask", "", "use Codex's untrusted policy when non-empty")
 	_ = fs.Parse(args)
-	r := &relay{io: *folder, dir: *dir}
+	r := &relay{session: *resume, io: *folder, dir: *dir}
 	if err := runCodex(r, *ask != ""); err != nil {
 		r.write(map[string]any{"kind": "fatal", "error": err.Error()})
 		fmt.Fprintln(os.Stderr, "sb-relay:", err)
@@ -192,7 +193,14 @@ func (c *codexRelay) receive(line []byte) error {
 			if err := c.enc.Encode(map[string]string{"method": "initialized"}); err != nil {
 				return err
 			}
-			params := map[string]any{"cwd": c.dir, "ephemeral": true, "approvalPolicy": "on-request", "sandbox": "workspace-write"}
+			params := map[string]any{"cwd": c.dir, "approvalPolicy": "on-request", "sandbox": "workspace-write"}
+			method := "thread/start"
+			if c.session != "" {
+				method = "thread/resume"
+				params["threadId"] = c.session
+			} else {
+				params["ephemeral"] = false
+			}
 			config := map[string]any{}
 			if c.ask {
 				params["approvalPolicy"], params["sandbox"] = "untrusted", "read-only"
@@ -214,9 +222,12 @@ func (c *codexRelay) receive(line []byte) error {
 			if len(config) > 0 {
 				params["config"] = config
 			}
-			return c.enc.Encode(map[string]any{"id": "start", "method": "thread/start", "params": params})
+			return c.enc.Encode(map[string]any{"id": "start", "method": method, "params": params})
 		case "start":
 			if msg.Error != nil || msg.Result.Thread.ID == "" {
+				if c.session != "" {
+					return errors.New("Codex thread resume failed")
+				}
 				return errors.New("Codex thread creation failed")
 			}
 			c.session = msg.Result.Thread.ID

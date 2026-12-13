@@ -477,6 +477,17 @@ struct SessionPage: View {
     var body: some View {
         VStack(spacing: 0) {
             header
+            if let replacement = session?.replaced_by {
+                Button("Open replacement session") { openRoute(Route(id: replacement)) }
+                    .foregroundStyle(Theme.accentBright)
+                    .padding(.vertical, 8)
+            } else if let note = session?.mode_note, !note.isEmpty {
+                Text(note)
+                    .typeStyle(Typography.footnote)
+                    .foregroundStyle(Theme.textSecondary)
+                    .padding(.horizontal)
+                    .padding(.vertical, 6)
+            }
             transcript
         }
         .background(Theme.bg.ignoresSafeArea())

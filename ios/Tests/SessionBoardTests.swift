@@ -22,6 +22,16 @@ final class SessionBoardTests: XCTestCase {
         return s
     }
 
+    func testLostMainRouting() {
+        let lost = session("old", "lost", agent: "main")
+        let live = session("new", "idle", agent: "main")
+        let worker = session("worker", "lost")
+        XCTAssertEqual(MainRetry.route("old", in: [lost, live]), .send("new"))
+        XCTAssertEqual(MainRetry.route("old", in: [lost]), .start)
+        XCTAssertNil(MainRetry.route("worker", in: [worker, live]))
+        XCTAssertNil(MainRetry.route("old", in: [session("end", "exited", agent: "main"), lost]))
+    }
+
     func testParallelPermissions() throws {
         let data = Data(#"{"id":"w","agent":"codex","dir":"/work","status":"waiting","permissions":[{"request":"7","name":"bash","text":"Run pwd"},{"request":"8","name":"bash","text":"Run ls"}]}"#.utf8)
         var worker = try JSONDecoder().decode(AgentSession.self, from: data)
