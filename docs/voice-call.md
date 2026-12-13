@@ -34,7 +34,8 @@ anything. The call goes on until he ends it.
   with a short tone and a light haptic.
 - **Waiting**: while the main session has an open task or its screen is
   busy, the microphone stays closed, so the room's noise doesn't become
-  messages. A tap on the screen opens it to add something.
+  messages. A tap on the screen opens it to add something. A task the
+  server acknowledged aloud doesn't keep it closed ("Pacing", below).
 - **Speaking**: every reply of the main session (an answer, or said on its
   own when a worker finishes) is read in order; a turn that ends with no
   reply is said too ("That didn't work: …"). A reply that arrives while the
@@ -217,6 +218,179 @@ probe's slot in the gate, `MicEar.recognizer` (shared with the probe).
 `CallController.bargeIn()`: the cut and the turn. `VoiceMode` only
 creates and stops the watcher.
 
+## Pacing: acknowledgment, progress, results (TN-485)
+
+Luiz: when he asks for something that goes to the machine ("check if this
+project is working", "build the app"), there was a long silence while the
+prompt was sent and the answer came back. "It feels like a prompt being
+sent, not a conversation." Now three kinds of line keep it a conversation:
+an instant acknowledgment, sparse progress updates, and the result.
+
+### Who does what
+
+| Piece | Where | Why there |
+|---|---|---|
+| Decide "is this machine work?", word the acknowledgment | **server** (`internal/server/pacing.go`), Haiku | It already has the key, the profile and his last turns; the phone has no model. It starts the moment his turn arrives, in parallel with the cleanup and the dispatch. |
+| Track the job and its steps | **server** | Only the server sees the workers' tasks, prompts and structured activity. |
+| The update rate limit (quiet 10 s, one per 25 s, only on a new step) | **server** (`ProgressPace`, a pure value) | It knows the steps and the clock; the phone only has to say what it gets. |
+| "How's it going?" | **server**, a word rule like goodbye | Answered from the latest step at once, without waiting for the main session's turn. |
+| The result's wording (one or two sentences, a next step only when obvious, details on screen) | **main session** (`containers/main/main.mjs`) | It has the result; its prompt and its `speak` tool's new `details` field. |
+| Never cutting in: the queue | **app** (`CallController`) | Only the phone knows when Luiz or the phone is talking. |
+
+### The acknowledgment
+
+1. His conversation turn reaches `POST /sessions/{main}/messages` (owner,
+   `voice` and `conversation`). Voice approval, then goodbye, then the
+   status question ("How's it going?" below) come first, as before; any of
+   them consumes the turn and there is no acknowledgment.
+2. Otherwise the server picks the turn's task id at once and, **in
+   parallel** with the voice cleanup and the queueing, asks Haiku for the
+   line. Haiku gets only his words, his last three turns to the main
+   session, the names of the live workers and channels (the projects), his
+   name and the language: never the whole session, so the first token comes
+   fast.
+3. Haiku either answers `NONE` (small talk, thanks, a question the main
+   session answers from what it knows: no acknowledgment, the turn goes on
+   as before) or one short sentence that names the task: "Sure, I'll see if
+   the build goes through." The call is **streamed**; the line is taken at
+   its first sentence end and the stream is cancelled, so nothing waits for
+   the end of the message.
+4. **Hard timeout 0.8 s** (`AckTimeout`). On a timeout, an error, no key, or
+   a line that fails the guard, the server says a **neutral line** that only
+   says it heard him: "Got it, one moment." (Portuguese: "Entendi, um
+   momento."). It never claims anything.
+5. **The guard** (`ackFits`): at most 120 characters and two sentences, no
+   question, no markup, **no digits**, no session, channel or machine name
+   that is neither in his words nor live, and **no result**: no "passed",
+   "failed", "works fine", "builds fine", "no errors", "looks good", "it's
+   done", "fixed", "green"… (and the Portuguese), unless an "if"/"whether"/
+   "se" before it makes it a question to check ("I'll see if it builds
+   fine"). The prompt says the same: it knows nothing about the result.
+6. The server emits `voice.ack` (session: main, task: the turn's task,
+   text: the line, status `model` or `fallback`), keeps the line on the task
+   (`ack`) and pastes it under his message as `[acknowledged aloud: "…"]`
+   when it was there in time, so the main session doesn't say it again. If
+   the main session answered before the line was ready, nothing is said.
+   `srv.voice.ack` in diag has `ms` (from his turn arriving to the line) and
+   `source`; the phone logs `call.ack` with `since_send_ms`.
+
+Budget, end of speech to sound: the phone's 1.2 s pause ends his turn; the
+POST, then ≤ 0.8 s of model (Haiku's first sentence is typically 0.4–0.6 s),
+then the event and the phone's speech render. The test
+`TestAckTimeToLine` measures the server's part with a fake model.
+
+### Progress updates
+
+A **job** opens with an acknowledgment (a `NONE` turn opens none) and is
+the work that turn set off. Its **steps** are the machine's real steps, as
+the server sees them:
+
+- the main session hands work to a worker (`send_to_worker`, a task with
+  origin `main`) or to a channel (`send_to_channel`): `handoff`;
+- that task starts running: `start`;
+- a structured worker's activity line changes ("Running go test ./...",
+  "Editing main.go"; the vague "Working…", "Thinking…" and "Writing…" are
+  not steps): `activity`;
+- the worker waits for Luiz (a permission prompt): `prompt`;
+- the worker's task ends: `done` or `failed`.
+
+The rule (`ProgressPace`, tested with a fake clock):
+
+- **quiet for the first 10 s** of the job: a quick task gets no update;
+- after that, an update only when the latest step **differs from the last
+  one spoken**;
+- **at most one every 25 s**;
+- never on `done`/`failed` (the result follows; an update would only delay
+  it), never after the job ended.
+
+The line is worded by Haiku from the step alone (one sentence, no filler
+like "still working", no result the step doesn't say), streamed, with a
+1.5 s budget, or by a template from the step ("Vita is running go test.").
+It is emitted as `voice.progress` (task: the job's task).
+
+The job ends when its result is spoken: the main session's `speak` for that
+turn, or, when the main session said the result follows (`wait_for_result`,
+below), its next spoken line on its own (the job whose worker just finished
+first, else the oldest); after 30 minutes; or when the main session ends.
+The server emits `voice.job` (status `done`) then.
+
+Before, the main session had to call `speak` once per voice message, so for
+delegated work it said "I've asked vita to do it" right after the
+acknowledgment, which was the same thing twice. Now it has
+`wait_for_result`: for a message that was acknowledged aloud whose work it
+handed on, it ends its turn with that instead of speaking (nothing is read;
+the task closes with the note "result follows"; the server emits
+`voice.later` first), and speaks the result when the worker's event comes.
+
+### "How's it going?"
+
+While a job is open, a short status question in a conversation is answered
+by the server at once, like goodbye: decided from his words (`IsStatusQuestion`:
+"how's it going", "any update", "is it done yet", "what's it doing now",
+"como está indo", "já terminou"…, with filler and his name, at most 8
+words), never pasted to the main session. The answer is the latest step,
+worded like a progress update (or "It's only just started, nothing to report
+yet."), as a finished task with a `speak`. It counts as the update for the
+rate limit. With no job open, the words go to the main session as usual.
+
+### Results and the queue (the app)
+
+- Every line, whatever its kind, goes through the call's one queue, and the
+  queue is only read at a pause: a line never cuts the one playing, and
+  while Luiz talks it waits until his turn is sent (the existing rules,
+  now also for acknowledgments and updates). A line that arrives while the
+  microphone has heard nothing yet takes the turn.
+- His turn's POST no longer holds the loop: the server returns it only
+  after the voice cleanup (up to 1.2 s), and the acknowledgment usually
+  comes before that, so it is said at once while the POST is in flight.
+  Until a line or the response comes, the call waits as before.
+- An **acknowledgment** is dropped if that task's reply already came, or the
+  task is stale (barge-in; a turn still in flight across a barge-in is
+  stale too).
+- An **update** replaces any update still queued, is dropped once any reply
+  is queued after it or its job has ended, and is dropped for a stale task.
+- **After an acknowledgment the microphone opens again**: the acknowledged
+  task no longer keeps the call in "waiting" (an unacknowledged turn still
+  does, as before). So he can say "how's it going?" or ask something else
+  while the machine works, and the result plays at the next pause. While a
+  job is open the call doesn't hang up on the idle limit.
+- A task the main session closed with `wait_for_result` gets no "No spoken
+  answer came back".
+- Barge-in is unchanged: a cut makes acknowledgments and updates of earlier
+  tasks stale like their replies; replies to his new turn still play.
+- The result's **details** (logs, diffs, lists) go to the screen: the main
+  session's `speak` has a `details` field, kept on the task (`details`) and
+  shown under the reply in the chat, never read aloud.
+
+The setting `voice_pacing` (on by default; `switchboard settings
+voice-pacing on|off`) turns the acknowledgment, the updates and the status
+answers off; the main session's tools stay.
+
+### Tests
+
+- Go (`internal/server/pacing_test.go`): the acknowledgment in parallel with
+  a slow cleanup and its time with a fake model; `NONE`; the timeout and
+  error fallbacks; the guard (no result, no digits, no invented names, the
+  conditional exemption) on the fake model's output, and the prompt's rule;
+  `ProgressPace` (quiet 10 s, 25 s gap, only on a new step, never on done);
+  the job's steps from workers and the updates on a fake clock; the status
+  question's words and its answer from the latest step; `wait_for_result`
+  and `details` from the outbox.
+- iOS (`ios/Tests/PacingTests.swift`): an acknowledgment spoken at once
+  (also while his turn's POST is still in flight) and the microphone
+  opening after it; a result waiting while Luiz talks and
+  while a line plays, then played at the pause; updates replacing each
+  other and dropped by a result; stale acknowledgments after a barge-in; no
+  "No spoken answer came back" after `wait_for_result`; no idle hang-up
+  while a job is open.
+- Live, against the real Haiku (`go test -tags live -run TestLivePacing -v
+  ./internal/server/`, reads the key file at run time, never prints it):
+  on 2026-12-13 the first sentence came in 0.43–0.56 s for four requests
+  (one in Portuguese), all passing the guard, and `NONE` for "thanks,
+  that's great"; a progress line in 0.46 s.
+- On the phone: the real time to the acknowledgment and how the lines feel
+  (`docs/manual-checklist/composer.md`, "Pacing").
+
 ## Failure situations
 
 Luiz: "my microphone stopped working but it was expecting me to talk, or
@@ -383,6 +557,9 @@ What the app does:
 - `CallLine.swift`: `ServerLine`, the event stream turned into call events.
 - `CallView.swift`: the call screen (phone button on the main session).
 - `BargeIn.swift`: talking over a reply (see Barge-in).
+- `internal/server/pacing.go`: the acknowledgment, the jobs and their
+  updates, "how's it going?" (see Pacing); `ios/Tests/PacingTests.swift`
+  and `internal/server/pacing_test.go`.
 - `ios/Tests/CallTests.swift`: the controller with fakes (`make ios-test`),
   goodbye included (`GoodbyeCallTests`).
 - `ios/Tests/CallFailureTests.swift`: failure situations (see above).

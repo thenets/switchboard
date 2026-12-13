@@ -113,6 +113,41 @@ never noise.
 - [ ] **Locked screen.** Lock the phone during a reply and talk over it:
       it stops and your turn is sent.
 
+## Pacing (acknowledgment, updates, results)
+
+Spec: `docs/voice-call.md`, "Pacing". Needs the server and the main
+session's image from the same build. `switchboard diag --since 10m`
+shows `srv.voice.ack ms=…` (the server's part) and `call.say kind=ack
+since_send_ms=…` (send to sound) for each.
+
+- [ ] **Instant.** In a conversation, "check if the vita project is
+      working". A short line that names it ("On it, I'll check whether
+      the vita project is working.") starts about half a second after the
+      "sent" tone, before the main session has done anything, and the
+      "your turn" tone follows it. It never says how it went.
+- [ ] **Not for small talk.** "Thanks, that's great": no acknowledgment;
+      the main session answers as before.
+- [ ] **Talk while it works.** Right after the acknowledgment, ask
+      something else, or say "how's it going?": the answer is the latest
+      step ("Vita is running the tests."), at once.
+- [ ] **Updates.** Ask for something that takes a minute or more ("run the
+      whole test suite on vita"). Nothing for the first ten seconds; then
+      a short line only when something real changes (the worker starts,
+      starts running the tests, asks for approval), never two within
+      about 25 seconds, never "still working".
+- [ ] **Never cut in.** While it works, start a long sentence: the result
+      (or an update) never plays over you; it comes at your next pause,
+      after your turn is sent. A result that comes while another line
+      plays waits for it to end.
+- [ ] **The result.** Short: the answer in one or two sentences, then a
+      next step only when there is an obvious one ("Want me to fix
+      those?"). The logs or errors are in the chat under the reply, not
+      read aloud. The main session didn't say "I've asked vita to do it"
+      after the acknowledgment.
+- [ ] **Off.** `switchboard settings voice-pacing off`: no
+      acknowledgment, no updates, "how's it going?" goes to the main
+      session; on again restores them.
+
 ## Failure situations
 
 Spec: `docs/voice-call.md`, "Failure situations". In each, the

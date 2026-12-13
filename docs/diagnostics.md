@@ -78,7 +78,8 @@ Phone (`conv` set inside a voice conversation):
 | `call.interrupt` | a tap on the field (cuts a reply, or opens the mic while it works) | `phase`, `queued` |
 | `call.heard` | a listen ended | `result` (`said`, `silence`, `cancelled`, `failed(...)`), `partials`, `first_ms`, `ms`, `working`, `queued`, `idle_s`, `len`/`head` |
 | `call.reply` | a reply reached the controller | `task`, `skipped` (already read, or stale after a barge-in), `queued`, `phase`, `len`/`head` |
-| `call.say` | the loop starts reading one | `left`, `len`/`head` |
+| `call.say` | the loop starts reading one | `left`, `kind` (`reply`, `ack`, `progress`, `note`), `since_send_ms` (an acknowledgment: from his turn's send starting to its sound starting, the real time to the acknowledgment), `len`/`head` |
+| `call.ack`, `call.progress` | an acknowledgment or a progress update reached the controller | `task`, `skipped`, `queued`, `phase`, `since_send_ms` (ack), `len`/`head` |
 | `call.barge_in` | the controller took a barge-in | `dropped`, `open` |
 | `call.send_failed` | a turn couldn't be sent | `domain`, `code`, `error` |
 | `turn.sent` / `turn.send_failed` | `POST /sessions/<main>/messages` | `task`, `interrupted`, `ms`, `len`/`head` |
@@ -122,6 +123,9 @@ Server (`client` = `server`):
 | `srv.pasted`, `srv.paste.fail` | the text typed into the terminal | `terminal`, `task`, `machine`, `len`, `err` |
 | `srv.speak` | any spoken reply | `session`, `task`, `text_len`/`text_head` |
 | `srv.voice.end` | the goodbye ended the conversation | `task`, `status` |
+| `srv.voice.ack` | the acknowledgment of a conversation turn (docs/voice-call.md, "Pacing") | `task`, `source` (`model`, `fallback`, `none`), `ms` (his turn arriving to the line), `skipped` (`answered`), `err` |
+| `srv.voice.progress` | a progress update said | `task`, `kind`, `source` (`model`, `template`), `ms`, `job_s` |
+| `srv.voice.status` | "how's it going?" answered from the latest step | `task`, `job`, `kind`, `source`, `ms` |
 | `srv.task.*`, `srv.session.status` | the main session's tasks and busy/idle | `task`, `status`, `text_len`/`text_head` |
 | `srv.sse.connect` / `srv.sse.disconnect` | an event-stream client | `client`, `role`, `session`, `secs` |
 | `srv.sse.drop` | an event not delivered to a slow client | `type`, `session`, `task` |

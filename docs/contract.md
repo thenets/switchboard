@@ -72,6 +72,15 @@ the server: `switchboard speak` in the image appends `{"text": ...}` to
 `/switchboard/outbox.jsonl`, a per-session folder the server reads each
 tick.
 
+Two optional fields (the main session's `speak` and `wait_for_result`
+tools; also on `POST /speak`): `"details"` is kept on the task
+(`details`) and shown on the screen under the reply, never read aloud;
+`{"later": true, "text": note}` ends the running task with nothing said
+(note `result follows: <note>`, event `voice.later` first) when that task
+was acknowledged aloud, and the result is spoken later as a line of its
+own; on a task nobody acknowledged it is said like a reply ("Voice
+pacing" below).
+
 ## Events
 
 Every change is an event: appended to `<state>/events.jsonl` (rotated at
@@ -106,6 +115,8 @@ channel, so the main session gets them.
   answered it ("Voice goodbye" below). Text: `Luiz said goodbye by voice
   ("ok bye") and the voice conversation ended. He heard: "<line>"`. The app
   ends the conversation; the main session takes it as a note, not a turn.
+- `voice.ack`, `voice.progress`, `voice.later`, `voice.job` (session: the
+  main session, task: the acknowledged turn's task): "Voice pacing" below.
 - `profile` (no session): Luiz changed his profile; text is the profile in
   one line ("Name: Luiz. Call him Luiz. Spoken lines are in English.").
 
@@ -406,6 +417,59 @@ The main session itself is never mentioned. The rules for the line:
    queued count; the machines), dropping its last parts to fit 220
    characters. The template speaks English, or Portuguese when the
    language starts with "pt" or "Portug".
+
+## Voice pacing
+
+docs/voice-call.md, "Pacing" (TN-485); `internal/server/pacing.go`. All of
+it applies to a message to the **live main session** with `voice` and
+`conversation` from an **owner** token, after voice approval and goodbye,
+while the setting `voice_pacing` is on (default; `PUT /settings
+{"voice_pacing": false}`, `switchboard settings voice-pacing on|off`) and
+the server has a line model (Haiku, the key file the cleanup uses).
+
+1. **"How's it going?"** While the main session has an open job (below), a
+   message that is only a status question (`IsStatusQuestion`: *how's it
+   going, how is that going, any update(s), any news, any progress, what's
+   the status, status, is it done (yet), done yet, are you done, what's it
+   doing, where are we, how far along*; *como está indo, como tá indo,
+   alguma novidade, e aí, já terminou, já acabou, qual o status*; with
+   filler, *now, yet, so far, then, agora, isso*, his names; at most 8
+   words) is consumed like a goodbye: a finished task with the answer as
+   its reply, `speak` then `task.done`, never pasted. The answer is the
+   job's latest step, worded like a progress update within 0.8 s.
+2. **The acknowledgment.** Otherwise the server picks the task's id and,
+   in parallel with the cleanup and the queueing, streams Haiku
+   (`claude-haiku-5-5`, thinking off, low effort, 80 max tokens) with his
+   words, his last 3 turns to the main session, the live workers' and
+   channels' names, his name and the language. `NONE` means no
+   acknowledgment. Otherwise the first sentence is taken as soon as it is
+   complete, within **0.8 s**, and must pass the guard (≤ 120 characters,
+   ≤ 2 sentences, no `?`, markup, path or digit, no name not in play, no
+   result words unless after *if/whether/se*); else, and on a timeout or an
+   error, the neutral line "Got it, one moment." / "Entendi, um momento.".
+   Unless the task already finished, it is emitted as **`voice.ack`**
+   (status `model` or `fallback`, text the line, `data.ms`), kept on the
+   task (`ack`), and pasted as `[acknowledged aloud: "…"]` under the
+   message when it came before the paste. It opens a **job**.
+3. **Steps.** A job follows every worker and channel the main session
+   hands work to while it is open (a worker task with origin `main`, a
+   channel task the main role sent). Its latest step is one of: `handoff`,
+   `start` (that task running), `activity` (a structured session's
+   activity line changed, not "Working…", "Thinking…" or "Writing…"),
+   `prompt` (waiting for Luiz), `done`, `failed`.
+4. **Updates** (`voice.progress`, status the step's kind, text the line,
+   `data.who`): checked every tick; due when the job is at least **10 s**
+   old, the step differs from the last one said, the last update was at
+   least **25 s** ago, and the step is not `done`/`failed`. Worded by
+   Haiku from the request and the step alone (≤ 140 characters, about the
+   step, no result unless the step is final, no name not in play) within
+   1.5 s, or by a template ("Vita is running go test.").
+5. **The end.** The job ends (`voice.job`, status `done`) when its result
+   is spoken: the main session's `speak` while that task runs; or, after
+   `voice.later`, its next line said on its own (the job whose worker just
+   finished first, else the oldest). Also when the task ends without a
+   reply and without `later`, after 30 minutes, and never survives a
+   restart (jobs live in memory).
 
 ## Diagnostics
 
