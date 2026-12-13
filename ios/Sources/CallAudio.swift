@@ -224,25 +224,25 @@ final class CallAudio {
     /// the microphone, so he can talk over a reply (BargeIn.swift).
     private(set) var echoCancelled = false
 
+    /// The audio session's configuration, and route changes (earbuds in or
+    /// out) applied to it.
+    let router: AudioRouter
+
     init(files: [URL] = [], microphone: Bool = true, echoCancel: Bool = false) {
         self.files = files
         usesMicrophone = microphone && files.isEmpty
         self.echoCancel = echoCancel
+        router = AudioRouter(session: SystemAudioSession(), echoCancel: microphone && files.isEmpty && echoCancel)
     }
 
     /// A reply is playing through the engine (so it is echo-cancelled).
     var playingThroughEngine: Bool { speechDone != nil && speechHeard }
 
     func start() throws {
-        let session = AVAudioSession.sharedInstance()
-        // .default, not .voiceChat: voice chat lowers the speech volume and
-        // forces Bluetooth into narrow-band (HFP), which also hurts recognition.
-        try session.setCategory(.playAndRecord, mode: .default,
-                                options: [.defaultToSpeaker, .allowBluetoothA2DP])
-        try session.setActive(true)
-        Diag.log("audio.session", Diag.session())
+        // Where the sound goes, from the ports there are (AudioRoute.swift).
+        let plan = try router.start()
         echoCancelled = false
-        if usesMicrophone && echoCancel {
+        if usesMicrophone && plan.voiceProcessing {
             // Before the engine starts and before the input format is read.
             do {
                 try engine.inputNode.setVoiceProcessingEnabled(true)
@@ -281,6 +281,7 @@ final class CallAudio {
         Diag.log("audio.stop", ["running": running])
         observers.forEach(NotificationCenter.default.removeObserver)
         observers = []
+        router.onDeviceChange = nil
         gate.open(nil)
         if usesMicrophone { engine.inputNode.removeTap(onBus: 0) }
         engine.mainMixerNode.removeTap(onBus: 0)
@@ -301,6 +302,16 @@ final class CallAudio {
         let nc = NotificationCenter.default
         observers.append(nc.addObserver(forName: .AVAudioEngineConfigurationChange, object: engine, queue: .main) { [weak self] _ in
             MainActor.assumeIsolated { self?.restartEngine() }
+        })
+        // Earbuds in or out: the router re-applies the microphone and output
+        // for the new ports and, for a device change, restarts the engine.
+        router.onDeviceChange = { [weak self] _ in self?.restartEngine() }
+        observers.append(nc.addObserver(forName: AVAudioSession.routeChangeNotification, object: nil, queue: .main) { [weak self] note in
+            let raw = note.userInfo?[AVAudioSessionRouteChangeReasonKey] as? UInt
+            MainActor.assumeIsolated {
+                guard let self, self.running, let reason = raw.flatMap(AVAudioSession.RouteChangeReason.init) else { return }
+                self.router.routeChanged(reason)
+            }
         })
         observers.append(nc.addObserver(forName: AVAudioSession.interruptionNotification, object: nil, queue: .main) { [weak self] note in
             let began = (note.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt) == AVAudioSession.InterruptionType.began.rawValue
@@ -335,7 +346,9 @@ final class CallAudio {
     /// session back on, the engine and its tap restarted.
     func recover() {
         guard running else { return }
-        do { try AVAudioSession.sharedInstance().setActive(true) } catch { Diag.log("audio.reactivate_failed", Diag.error(error)) }
+        // The whole configuration again, not only the session back on: the
+        // interruption may have left the route elsewhere (TN-491).
+        do { try router.configure(activate: true, trigger: "recover") } catch { Diag.log("audio.reactivate_failed", Diag.error(error)) }
         restartEngine()
     }
 

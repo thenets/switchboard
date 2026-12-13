@@ -113,6 +113,41 @@ never noise.
 - [ ] **Locked screen.** Lock the phone during a reply and talk over it:
       it stops and your turn is sent.
 
+## Earbuds: where the call's sound goes (TN-491)
+
+Only the iPhone can show this. Spec: `docs/voice-call.md`, "Audio: where
+the sound goes". Bluetooth earbuds (the soundcore Liberty 5 Pro, or
+AirPods) and, if there is one, a wired headset. After each check, `switchboard
+diag` shows an `audio.session` event with `output` (`bluetooth_hfp`,
+`bluetooth_a2dp`, `wired`, `speaker`), `why` and `trigger`, and the
+`audio.route` events show the route (`… → soundcore Liberty 5 Pro
+(BluetoothHFP)`); never `→ Speaker (Speaker)` while earbuds are connected.
+
+- [ ] **Start with earbuds.** Earbuds connected, barge-in on, start a
+      conversation: the tones and every reply play in the earbuds, nothing
+      from the phone's speaker, from the first tone to the end of the call.
+      Talk over a reply: it stops, your words are heard (the earbuds'
+      microphone). The sound is a bit narrower than music (a headset call),
+      that is expected.
+- [ ] **Barge-in off.** Long-press the mic disc, turn "Interrupt by
+      talking" off, start a new conversation: replies play in the earbuds
+      at full (music) quality; the phone's microphone hears you.
+- [ ] **Connect mid-call.** Start a conversation with the earbuds in their
+      case (the speaker plays). Take them out and put them in mid-reply:
+      within a second or two the sound moves to them, the call goes on (no
+      "Connecting", no restart), and your next turn is heard.
+- [ ] **Disconnect mid-call.** With the earbuds playing, put them back in
+      the case mid-reply: the sound moves to the phone's loudspeaker (not
+      the earpiece), the call goes on, your next turn is heard, and barge-in
+      still works.
+- [ ] **No earbuds.** Bluetooth off: the call plays on the loudspeaker,
+      as before, and barge-in works.
+- [ ] **Wired** (if a headset is at hand). Plug it in mid-call: the sound
+      moves to it and its microphone hears you; unplug: back to the
+      loudspeaker.
+- [ ] **After the call.** End the call and play music: it plays in the
+      earbuds, in full quality.
+
 ## Pacing (acknowledgment, updates, results)
 
 Spec: `docs/voice-call.md`, "Pacing". Needs the server and the main

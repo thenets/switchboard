@@ -97,8 +97,9 @@ plays (the reply and the tones) from the microphone's signal. That is why
 the reply is played through the engine and not by the synthesizer: only
 audio played through the voice-processing unit is cancelled. The session
 keeps `.playAndRecord` with mode `.default` (not `.voiceChat`: same
-cancellation, but it would also force Bluetooth to narrow-band and lower
-the volume further). Other apps' audio is ducked as little as allowed
+cancellation, but it would lower the volume further). With Bluetooth
+earbuds, voice processing needs their HFP microphone, so the session
+allows HFP (TN-491; "Audio: where the sound goes"). Other apps' audio is ducked as little as allowed
 (`duckingLevel .min`). The cost: voice processing plays a little quieter.
 If the engine refuses voice processing, the call runs without barge-in,
 as before. A reply the synthesizer has to speak itself (it rendered
@@ -532,16 +533,18 @@ What the app does:
 
 - One audio session and one `AVAudioEngine` for the whole call:
   `.playAndRecord`, mode `.default` (`.voiceChat` would lower the speech
-  volume and force Bluetooth to narrow-band), `.defaultToSpeaker`,
-  `.allowBluetoothA2DP`. With barge-in on, the engine's input node has
-  voice processing (echo cancellation) on; see Barge-in. The input tap is installed once; a lock-guarded
+  volume), `.defaultToSpeaker`, `.allowBluetoothA2DP`, and with barge-in on
+  `.allowBluetoothHFP` too; where the sound goes is below. With barge-in
+  on, the engine's input node has voice processing (echo cancellation) on;
+  see Barge-in. The input tap is installed once; a lock-guarded
   gate decides which recognition request gets the buffers. Restarting
   input between turns fails in the background, so it isn't done.
 - The tones are synthesized and played by a player node on the same engine
   (system sounds follow the ringer switch).
-- AirPods in or out (`AVAudioEngineConfigurationChange`) reinstall the tap
-  and give the listen a fresh request; an interruption (a phone call, Siri)
-  pauses the call until it ends (see Failure situations).
+- AirPods in or out (`AVAudioEngineConfigurationChange`, and the route
+  change below) reinstall the tap and give the listen a fresh request; an
+  interruption (a phone call, Siri) pauses the call until it ends (see
+  Failure situations), and its end applies the whole configuration again.
 - Background audio (`UIBackgroundModes: audio`) keeps the call going with
   the screen locked; the screen doesn't dim while the call screen is shown.
 - On the iPhone, recognition is on-device whenever the language supports
@@ -549,6 +552,59 @@ What the app does:
 - Each listen's request carries the project's word list as
   `contextualStrings`, from the phone's cache, never waited for; a new
   list counts from the next listen (docs/vocab.md).
+
+### Audio: where the sound goes (TN-491)
+
+The bug: with Bluetooth earbuds connected, the call played on the phone's
+speaker. The session allowed Bluetooth only as A2DP (output only, no
+microphone). Turning on voice processing (barge-in's echo cancellation)
+needs input and output on one device, which A2DP can't give, so iOS
+reconfigured the route (`audio.route` `config_change`, then
+`category_change`) to the built-in microphone and, because of
+`.defaultToSpeaker`, the loudspeaker, for the rest of the call.
+
+**Decision.** The configuration is a pure function of the ports there are
+(`AudioRoute.plan`, `AudioRoute.swift`), applied by `AudioRouter`:
+
+- Always `.playAndRecord`, mode `.default`, and never
+  `overrideOutputAudioPort(.speaker)`. `.defaultToSpeaker` stays: it only
+  chooses the loudspeaker over the earpiece when nothing is connected; a
+  headset still wins.
+- **Barge-in on, Bluetooth earbuds with a microphone:** the category also
+  allows Bluetooth HFP, and the earbuds' HFP microphone is the preferred
+  input, so the output follows to them. Echo cancellation keeps working
+  on the earbuds and so does barge-in. The price is HFP's narrower sound
+  (wide-band on current earbuds), accepted: speech, not music, and the
+  call's recognizer runs at 16 kHz anyway.
+- **Barge-in off:** no HFP. The earbuds play in A2DP (full quality) and the
+  phone's microphone listens; nothing needs the earbuds' microphone.
+- **Bluetooth output with no microphone (A2DP only), barge-in on:** voice
+  processing stays off for that call, or it would move the sound to the
+  speaker the same way. Headphones hardly echo, but barge-in needs the
+  echo canceller, so that call has no barge-in (logged).
+- **Wired headset:** its microphone; wired headphones without one: the
+  phone's microphone. Voice processing as the setting says.
+- **Nothing connected:** the loudspeaker and the phone's microphone.
+
+**Mid-call.** `AVAudioSession.routeChangeNotification`: for
+`newDeviceAvailable` and `oldDeviceUnavailable` the router decides again
+for the new ports, sets the preferred input, and restarts the engine
+(`restartEngine`: tap back on with the new format, players playing again).
+The session stays active and the call isn't restarted. Any other reason
+(the category, voice processing reconfiguring the route, our own changes)
+only puts back a preferred input that drifted from the plan; an unchanged
+route touches nothing, so the router's own changes can't loop. Voice
+processing is set when the engine starts and isn't toggled mid-call: a
+change the new ports would want is logged as `audio.voice_processing.kept`.
+`restartEngine` (the "Connecting" fix) never touches the session, so it
+can't lose the route; `recover` (after an interruption) applies the whole
+configuration again instead of only reactivating the session.
+
+**Diagnostics.** Every decision is an `audio.session` event: the session
+(category, mode, route) plus `output` (`bluetooth_hfp`, `bluetooth_a2dp`,
+`wired`, `speaker`), `why`, `preferred_input`, `voice_processing`, the
+options, and `trigger` (`start`, `recover`, or the route change's reason).
+The `audio.route` events show each route the system actually took.
 
 ## Code
 
@@ -560,6 +616,10 @@ What the app does:
 - `CallLine.swift`: `ServerLine`, the event stream turned into call events.
 - `CallView.swift`: the call screen (phone button on the main session).
 - `BargeIn.swift`: talking over a reply (see Barge-in).
+- `AudioRoute.swift`: the audio session's configuration (`AudioRoute.plan`)
+  and its route-change handling (`AudioRouter`), behind
+  `AudioSessionControl`; `ios/Tests/AudioRouteTests.swift` tests both with
+  a fake session.
 - `Vocab.swift`: the recognizer's word list, cached per target
   (docs/vocab.md); `MicEar.hints` reads it at each listen.
 - `internal/server/pacing.go`: the acknowledgment, the jobs and their
@@ -586,8 +646,12 @@ What the app does:
   start one; a reply arriving mid-barge-in waits; with three replies
   pending, a cut drops the queued ones and the late ones, reads only the
   reply to his new turn, and sends that turn with `interrupted`.
-- Echo cancellation can only be checked on the iPhone:
-  `docs/manual-checklist/composer.md`, "Barge-in".
+- `AudioRouteTests`: the configuration for earbuds (HFP with barge-in,
+  A2DP without), A2DP-only headphones, wired, nothing; earbuds connected
+  and disconnected mid-call; a configuration change putting back only what
+  drifted.
+- Echo cancellation and earbuds can only be checked on the iPhone:
+  `docs/manual-checklist/composer.md`, "Barge-in" and "Earbuds".
 - `SB_OPEN=<main> SB_CALL=1 SB_CALL_SAY="first|second|End call."`: a real
   call against the server and the main session, with scripted turns instead
   of recognition (speech recognition doesn't work in the iOS 27 Simulator).
