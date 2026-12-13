@@ -213,3 +213,57 @@ func (c *Client) Events(ctx context.Context, session string, fn func([]byte)) er
 	}
 	return sc.Err()
 }
+
+// Pick tries every address of a server at once (a pairing link names them
+// all: LAN, tailnet, VPN; TN-472) and returns the first that answers GET
+// /health with the pinned key. When none does, the error is a key mismatch
+// if some address answered with another key (pair again), else "not
+// reachable".
+func Pick(urls []string, pin string, timeout time.Duration) (string, error) {
+	if len(urls) == 0 {
+		return "", errors.New("no server address to try")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	defer cancel()
+	type result struct {
+		url string
+		err error
+	}
+	results := make(chan result, len(urls))
+	for _, u := range urls {
+		go func(u string) {
+			c, err := New(Credentials{URL: u, Pin: pin})
+			if err != nil {
+				results <- result{u, err}
+				return
+			}
+			req, _ := http.NewRequestWithContext(ctx, "GET", c.Base+"/health", nil)
+			resp, err := c.HTTP.Do(req)
+			if err != nil {
+				results <- result{u, c.connErr(err)}
+				return
+			}
+			resp.Body.Close()
+			results <- result{c.Base, nil}
+		}(u)
+	}
+	var mismatch, last error
+	for range urls {
+		r := <-results
+		if r.err == nil {
+			return r.url, nil
+		}
+		var km *tlsx.KeyMismatch
+		if errors.As(r.err, &km) {
+			mismatch = r.err
+		}
+		last = r.err
+	}
+	if mismatch != nil {
+		return "", mismatch
+	}
+	if len(urls) > 1 {
+		return "", fmt.Errorf("server not reachable at any of %s: %w", strings.Join(urls, ", "), last)
+	}
+	return "", last
+}
