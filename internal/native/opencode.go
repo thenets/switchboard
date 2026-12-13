@@ -51,6 +51,9 @@ type Adapter interface {
 // NewAdapter is the adapter for a harness ("" and unknown: opencode, the
 // first one, which older sessions ran).
 func NewAdapter(harness string) Adapter {
+	if harness == "codex" {
+		return &Codex{}
+	}
 	if harness == "claude" {
 		return &Claude{}
 	}
@@ -59,7 +62,7 @@ func NewAdapter(harness string) Adapter {
 
 // AdapterVersions are the harness versions each adapter was tested on (a
 // prefix); another version runs, with a note.
-var AdapterVersions = map[string]string{"opencode": "2.5.", "claude": "2.1."}
+var AdapterVersions = map[string]string{"opencode": "2.5.", "claude": "2.1.", "codex": "0.177."}
 
 // Command is one line of in.jsonl: what the server asks the relay to do.
 type Command struct {

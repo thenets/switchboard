@@ -23,11 +23,13 @@ type HarnessInfo struct {
 }
 
 // Known are the harnesses Switchboard supports equally (TN-488). Later
-// ones (Codex TN-489, Gemini CLI TN-490) are added here with their key file.
+// ones are added here with their key file.
 var Known = []HarnessInfo{
 	{Name: "claude", Display: "Claude Code", Link: "https://code.claude.com/docs/en/setup",
 		Says: []string{"claude code", "claude-code", "claudecode", "claude", "cloud code", "clod code", "claud code",
 			"clawed code", "cloud coat", "claude coat"}},
+	{Name: "codex", Display: "Codex CLI", Link: "https://developers.openai.com/codex/cli/",
+		Says: []string{"codex", "codex cli", "openai codex", "codecs", "code x", "kodex"}},
 	{Name: "opencode", Display: "opencode", Link: "https://opencode.ai/docs",
 		Says: []string{"opencode", "open code", "open-code", "open coat", "open cold"}},
 }

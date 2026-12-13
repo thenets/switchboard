@@ -9,7 +9,9 @@
 // only channel, as for `switchboard speak`. Because they live on the host,
 // the stream outlives a server restart.
 //
-// Two harnesses (docs/harnesses.md):
+// Three harnesses (docs/harnesses.md):
+//
+//   - codex: app-server v2 over stdio (codex.go).
 //
 //   - opencode: `opencode serve` on the container's loopback (password
 //     from the relay, never published), its HTTP API for commands and its
@@ -53,12 +55,16 @@ func main() {
 		fmt.Printf("sb-relay %s, relay proto %d\n", version.String(), version.RelayProto)
 		return
 	}
+	if len(os.Args) >= 2 && os.Args[1] == "codex" {
+		codexMain(os.Args[2:])
+		return
+	}
 	if len(os.Args) >= 2 && os.Args[1] == "claude" {
 		claudeMain(os.Args[2:])
 		return
 	}
 	if len(os.Args) < 2 || os.Args[1] != "opencode" {
-		fmt.Fprintln(os.Stderr, "usage: sb-relay opencode [--io DIR] [--port N] [--ask edit,bash] [--no-tui] | sb-relay claude [--io DIR] [--ask edit,bash] [--model M] | sb-relay version")
+		fmt.Fprintln(os.Stderr, "usage: sb-relay opencode [--io DIR] [--port N] [--ask edit,bash] [--no-tui] | sb-relay claude [--io DIR] [--ask edit,bash] [--model M] | sb-relay codex [--io DIR] [--ask edit,bash] | sb-relay version")
 		os.Exit(2)
 	}
 	fs := flag.NewFlagSet("sb-relay", flag.ExitOnError)

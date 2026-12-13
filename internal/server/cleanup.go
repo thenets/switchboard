@@ -59,7 +59,7 @@ type spoken struct {
 
 // glossaryTerms are always in the glossary.
 var glossaryTerms = []string{
-	"Switchboard", "opencode", "Pi", "Claude Code", "Claude", "Haiku", "Sonnet", "Opus",
+	"Switchboard", "opencode", "Codex CLI", "Pi", "Claude Code", "Claude", "Haiku", "Sonnet", "Opus",
 	"subagents", "tmux", "Tailscale", "Forgejo", "OpenLinear", "Docker", "SwiftUI",
 	"Xcode", "iPhone", "worktree", "repo",
 }

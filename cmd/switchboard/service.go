@@ -292,7 +292,9 @@ func cmdDoctor(args []string) error {
 	_ = fs.Parse(args)
 
 	var images []string
+	var codexHome string
 	if defs, err := agent.LoadAll(*agentsDir); err == nil {
+		codexHome = defs["codex"].CodexDir(configDir())
 		seen := map[string]bool{}
 		for _, n := range agent.Names(defs) {
 			if d := defs[n]; d.Container != nil && !seen[d.Container.Image] {
@@ -313,7 +315,7 @@ func cmdDoctor(args []string) error {
 	e := doctor.Env{
 		GOOS: runtime.GOOS, User: loginName(), Version: version.Version,
 		StateDir: *state, ConfigDir: configDir(), RepoDir: repoDir(), Layout: userLayout(),
-		Addr: defaultAddr, Addrs: addrs, Images: images, Registry: host.ImageRegistry(version.ReleaseRepo),
+		Addr: defaultAddr, Addrs: addrs, Images: images, CodexHome: codexHome, Registry: host.ImageRegistry(version.ReleaseRepo),
 		LookPath: exec.LookPath, Run: timeoutRunner{10 * time.Second}, Stat: os.Stat, Busy: sys.Busy,
 		Health: localHealth, FreeBytes: freeBytes,
 	}

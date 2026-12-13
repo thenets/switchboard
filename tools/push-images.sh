@@ -32,6 +32,7 @@ for spec in "$@"; do
 		echo "push-images: $remote for linux/$arch"
 		CGO_ENABLED=0 GOOS=linux GOARCH=$arch go build -trimpath -ldflags "$LDFLAGS" -o containers/opencode/sb-relay ./cmd/sb-relay
 		cp containers/opencode/sb-relay containers/claude/sb-relay
+		cp containers/opencode/sb-relay containers/codex/sb-relay
 		if [ "$dir" = containers/main ]; then
 			CGO_ENABLED=0 GOOS=linux GOARCH=$arch go build -trimpath -ldflags "$LDFLAGS" -o containers/main/switchboard ./cmd/switchboard
 		fi

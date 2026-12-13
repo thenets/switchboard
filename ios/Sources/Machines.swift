@@ -595,6 +595,8 @@ enum MachineSamples {
     static func harnesses(user: String, machine: String, found: Set<String>) -> [MachineHarness] {
         [harness("opencode", "opencode", found: found.contains("opencode"), version: "0.15.2", logged: "yes",
                  user: user, machine: machine, link: "https://opencode.ai/docs"),
+         harness("codex", "Codex CLI", found: found.contains("codex"), version: "0.177.4", logged: "yes",
+                 user: user, machine: machine, link: "https://developers.openai.com/codex/cli/"),
          harness("pi", "Pi", found: found.contains("pi"), version: "0.9.1", logged: "can't tell",
                  user: user, machine: machine, link: "https://github.com/earendil-works/pi")]
     }

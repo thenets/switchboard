@@ -4,7 +4,7 @@ import SwiftUI
 // Not in the reference video: decided in docs/design/sessions.md §6c, the
 // New channel sheet's sibling (§6b): Name (optional), Machine (only when
 // the server lists machines), Folder (a picker pushed inside the sheet)
-// and Harness (Claude Code or opencode, the machine's default preselected;
+// and Harness (Claude Code, Codex CLI or opencode, the machine's default preselected;
 // one that isn't installed or signed in there says why: docs/harnesses.md);
 // Start sends POST /sessions.
 

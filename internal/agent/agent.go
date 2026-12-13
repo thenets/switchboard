@@ -44,11 +44,13 @@ type Container struct {
 	// Claude settings read it (apiKeyHelper). Switchboard never reads it
 	// (docs/harnesses.md §4).
 	APIKeyFile string `toml:"api_key_file"`
+	// CodexHome is the writable directory for container Codex sessions.
+	CodexHome string `toml:"codex_home"`
 }
 
 // Structured is a key file's [structured] table.
 type Structured struct {
-	// Adapter folds the harness's events into items: "opencode" or
+	// Adapter folds the harness's events into items: "opencode", "codex" or
 	// "claude". An unknown adapter leaves the agent in its terminal.
 	Adapter string `toml:"adapter"`
 	// Command runs the relay inside the container (it starts the harness).
@@ -61,7 +63,7 @@ type Structured struct {
 }
 
 // Adapters the server knows.
-var adapters = map[string]bool{"opencode": true, "claude": true}
+var adapters = map[string]bool{"opencode": true, "claude": true, "codex": true}
 
 // StructuredOn says whether new sessions of d run structured: a known
 // adapter, a relay command, a container, and not turned off.

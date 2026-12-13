@@ -42,7 +42,7 @@ func TestContainerSpeakScript(t *testing.T) {
 	if _, err := exec.LookPath("python3"); err != nil {
 		t.Skip("python3 not here")
 	}
-	for _, image := range []string{"opencode", "claude"} {
+	for _, image := range []string{"opencode", "claude", "codex"} {
 		box := filepath.Join(t.TempDir(), "outbox.jsonl")
 		script := filepath.Join("..", "..", "containers", image, "switchboard")
 		run := func(args ...string) {

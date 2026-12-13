@@ -360,3 +360,23 @@ func TestListenersByClass(t *testing.T) {
 		}
 	}
 }
+
+func TestCodexLogin(t *testing.T) {
+	w := healthyMac()
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	w.env.CodexHome = filepath.Join(home, ".config", "switchboard", "codex")
+	const login = "mkdir -m 700 -p ~/.config/switchboard/codex && CODEX_HOME=~/.config/switchboard/codex codex login --device-auth"
+	if r := find(t, w.results(), "codex-login"); r.Level != Warn || r.Fix != login {
+		t.Fatalf("missing login %+v", r)
+	}
+	if err := os.MkdirAll(w.env.CodexHome, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(w.env.CodexHome, "auth.json"), nil, 0000); err != nil {
+		t.Fatal(err)
+	}
+	if r := find(t, w.results(), "codex-login"); r.Level != OK {
+		t.Fatalf("signed in %+v", r)
+	}
+}

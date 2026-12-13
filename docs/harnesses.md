@@ -1,7 +1,7 @@
-# Harnesses: Claude Code and opencode
+# Harnesses: Claude Code, Codex CLI and opencode
 
 A *harness* is the coding agent a worker session runs. Switchboard supports
-two, equally: **Claude Code** (agent `claude`) and **opencode** (agent
+**Codex CLI** (agent `codex`), **Claude Code** (agent `claude`) and **opencode** (agent
 `opencode`). This page says how one is chosen, how a machine reports what it
 has, how sign-in works (Switchboard never handles it), and how each harness's
 output becomes the same steps, results and approvals (TN-488).
@@ -13,15 +13,17 @@ Luiz names one, or names none and gets the machine's default.
 | Where | Named | Not named |
 |---|---|---|
 | Voice, to the main session | "new session on the MacBook with Claude Code" → `start_worker` with `harness: "Claude Code"`, `machine: "macbook"` | "new session on the MacBook" → no `harness`: the MacBook's default |
-| The app, New session | the Harness row (Claude Code, opencode) | the row starts on the chosen machine's default |
+| The app, New session | the Harness row (Claude Code, Codex CLI, opencode) | the row starts on the chosen machine's default |
 | CLI | `switchboard start claude …` or `--harness "Claude Code"` | `switchboard start --dir …` |
 | API | `POST /sessions {"harness": "Claude Code", …}` (or `agent`) | neither field |
 
-Any spelling works: `claude`, `Claude Code`, `claude-code`, and the usual
+"New session on the MacBook with Codex" selects `codex`. Switchboard also
+recognizes "Codex CLI", "OpenAI Codex", "codecs", "code x" and "kodex".
+Other names include `claude`, `Claude Code`, `claude-code`, and the usual
 mishearings ("cloud code", "clod code"); `opencode`, `open code`
 (`internal/agent/harness.go`, `ResolveHarness` and `ParseHarness`). A name
 Switchboard doesn't know is refused: *Switchboard has no harness called
-"vim"; it has Claude Code and opencode.* Channels follow the same rule
+"vim"; it has Claude Code, Codex CLI and opencode.* Channels follow the same rule
 (`channel new … [--agent H]`, `create_channel` with `harness`).
 
 The main session never picks another harness or machine on its own: if the
@@ -30,7 +32,7 @@ one Luiz named can't start, it says the server's one-line reason and stops.
 ## 2. The default, per machine
 
 - **This server:** the setting `default_harness` (`switchboard settings
-  default-harness claude`, or `switchboard machines default this claude`).
+  default-harness claude`, or `switchboard machines default this codex`).
 - **A remote machine:** its record's `default_harness` in `machines.json`
   (`switchboard machines default NAME claude`, `POST
   /machines/{name}/default-harness {"harness": "claude"}`, or Default on the
@@ -51,13 +53,17 @@ Nothing reads a secret's value:
 - **Remote machine:** sb-node's probe (`internal/node/probe.go`) finds the
   binary on the SSH user's PATH and runs its status command, keeping only
   the yes/no: `claude auth status` (its `loggedIn` field) and `opencode auth
-  list`. `switchboard machines check NAME` probes again.
+  list`. For Codex it checks for a regular file at `~/.codex/auth.json`
+  in the machine user's home. It never runs a Codex login command.
+  `switchboard machines check NAME` probes again.
 - **This server, in a container (the default):** installed means the image is
   built (`make agent-images`). opencode needs no sign-in (it uses free models,
   `sign_in = "not_needed"` in `opencode.toml`); Claude Code's container is
   signed in when this server has its API key file (§4, option D):
   `signed_in: yes` when `~/.config/switchboard/claude-api-key` exists and
   isn't empty (only its existence and size are checked), `no` otherwise.
+  Codex reports signed in when `auth.json` is a regular file in the dedicated
+  container home (§4). This check cannot detect expired tokens.
 - **This server, on the host** (`serve --allow-host-agents` and a key file
   without `[container]`): the binary on PATH and the same status command.
 
@@ -76,18 +82,53 @@ that says why:
 
 ## 4. Sign-in: never Switchboard's
 
-Switchboard never stores, copies or passes a credential to a harness. Each
-harness uses the login of the machine it runs on, set up there by hand.
+Set up each harness by hand where it runs. Switchboard never runs a login
+or reads the contents of a harness credential.
 
 - **Remote machines:** the session runs as the SSH user through sb-node, so
   the harness uses that user's own login. Nothing crosses from the server.
-- **This server (containers):** a container sees only `/work` and the
-  session's outbox. opencode needs no login. Claude Code's login on the Mac
+- **This server (containers):** a worker sees `/work`, the session's
+  outbox and its harness-specific mount below. opencode needs no login. Claude Code's login on the Mac
   lives in the macOS Keychain, which a Linux container can't reach, and
   Switchboard never reads or passes it. Claude Code in a container signs in
   with **an Anthropic API key file on this Mac** instead (option D below,
   chosen by Luiz), set up by hand like the main session's key: machine
   setup, not a Switchboard login.
+
+### Codex CLI on this server
+
+Give Switchboard containers a separate ChatGPT login. Run this once by
+hand on the server host and follow the device-code prompt.
+
+```sh
+mkdir -m 700 -p ~/.config/switchboard/codex && CODEX_HOME=~/.config/switchboard/codex codex login --device-auth
+```
+
+In `codex.toml`, `[container] codex_home = "codex"` selects a directory
+relative to the Switchboard config directory. An absolute path also works.
+Keep the directory private (mode `0700`). For a custom path, use it in
+both places in the command. If `auth.json` is missing, `switchboard harnesses`
+and `switchboard doctor` show the command for the configured directory.
+
+Switchboard mounts that directory read-write at `/home/node/.codex`, the
+image's `CODEX_HOME`. Codex can replace `auth.json` there during refresh.
+The Mac's own Codex home stays untouched. Never copy its login into the
+container home because both copies would compete for the same rotating
+refresh token.
+
+Use only trusted projects. Codex workers and the commands they run can
+read and change the shared login and any worker state Codex writes in
+this directory. Keep unrelated files out of it. Remote machines use
+their own login directly and require no mount setup.
+
+After building the images and deploying the updated server, check that
+Codex is ready before changing the Mac default.
+
+```sh
+switchboard harnesses --machine this
+switchboard machines default this codex
+switchboard start --dir "$PWD"
+```
 
 ### Claude Code on this server: the API key file (option D, built)
 
@@ -163,11 +204,27 @@ switchboard machines default <test-machine> claude
 
 ## 6. Adapters: the same steps, results and approvals
 
-Both harnesses run in structured mode in a container on this server: `sb-relay`
+All three harnesses run in structured mode in a container on this server: `sb-relay`
 inside the container talks to the harness and writes `raw.jsonl`; the server
 folds it into the common items (docs/native-sessions.md §3.3) with
-`native.NewAdapter(harness)`. On a remote machine both run in the terminal,
+`native.NewAdapter(harness)`. On a remote machine all run in the terminal,
 as before.
+
+**Codex CLI** uses `sb-relay codex` and the
+[Codex app-server](https://developers.openai.com/codex/app-server/)
+stdio protocol. One ephemeral thread handles successive `turn/start`
+requests. Item events provide assistant text, reasoning summaries, plans,
+commands with output and exit status, and file changes with diffs.
+`turn/completed` supplies success, failure or interruption. Stop sends
+`turn/interrupt`. Account notifications and initialization replies are
+excluded from the journal.
+
+With the built-in `ask = []`, the worker container provides isolation.
+A nonempty `ask` selects the CLI's untrusted policy with a read-only
+sandbox for the whole thread. Codex decides which actions require review.
+Command and file approval requests become the same approval cards as the
+other harnesses. Answers return `accept` once or `decline` with the
+original RPC ID.
 
 | | opencode | Claude Code |
 |---|---|---|
@@ -187,7 +244,14 @@ boundary, as for opencode).
 Tests replay recorded streams with no secrets
 (`internal/native/testdata/claude-*.jsonl`, `opencode-*.jsonl`).
 
-## 7. The image
+## 7. Images
+
+`make agent-images` builds `switchboard-codex:0.177.4` from
+`containers/codex` with Node 22, pinned `@openai/codex@0.177.4`, the same
+`sb-relay` and identical `switchboard` script (speak, plan, step, notes,
+history). `make agent-images-push` publishes both architectures. Recreate
+the main session with `switchboard-main:2` for the updated voice instructions.
+
 
 `containers/claude` (`make agent-images`, or `make claude-image`): node 22,
 `@anthropic-ai/claude-code@2.1.346` (`CLAUDE_VERSION` in the Makefile),
@@ -201,5 +265,6 @@ per session, the project at `/work`, the worker network.
 
 - A container restart starts a new Claude conversation (no `--resume` yet);
   a server restart doesn't (the journal is re-read).
-- Remote sessions are terminal-mode for both harnesses.
+- Codex starts a fresh thread on container restart.
+- Remote sessions use terminal mode for all three harnesses.
 - Pi is not a harness yet.

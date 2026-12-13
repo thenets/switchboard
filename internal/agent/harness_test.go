@@ -18,7 +18,7 @@ func TestResolveHarnessByName(t *testing.T) {
 			t.Errorf("ResolveHarness(%q) = %q, %v; want %q", in, got, ok, want)
 		}
 	}
-	for _, in := range []string{"", "codex", "gemini", "main"} {
+	for _, in := range []string{"", "gemini", "main"} {
 		if got, ok := ResolveHarness(in, defs); ok {
 			t.Errorf("ResolveHarness(%q) = %q; want not found", in, got)
 		}
@@ -53,22 +53,50 @@ func TestBuiltInHarnesses(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := Workers(defs); len(got) != 2 || got[0] != "claude" || got[1] != "opencode" {
-		t.Fatalf("workers %v, want claude and opencode", got)
+	if got := Workers(defs); len(got) != 3 || got[0] != "claude" || got[1] != "codex" || got[2] != "opencode" {
+		t.Fatalf("workers %v, want claude, codex and opencode", got)
 	}
-	for _, n := range []string{"claude", "opencode"} {
+	for _, n := range []string{"claude", "codex", "opencode"} {
 		d := defs[n]
 		if d.Container == nil || !d.StructuredOn() {
 			t.Errorf("%s: want a container and structured mode, like every harness", n)
 		}
 	}
-	if !defs["claude"].NeedsSignIn() || defs["opencode"].NeedsSignIn() {
-		t.Error("claude needs a sign-in, opencode (free models in its image) doesn't")
+	if !defs["codex"].NeedsSignIn() || !defs["claude"].NeedsSignIn() || defs["opencode"].NeedsSignIn() {
+		t.Error("codex and claude need a sign-in, opencode (free models in its image) doesn't")
 	}
 	if DisplayName("claude") != "Claude Code" || DisplayName("fake") != "fake" {
 		t.Error("display names")
 	}
 	if _, err := Parse([]byte("name = \"x\"\ncommand = [\"x\"]\nsign_in = \"maybe\"\n")); err == nil {
 		t.Error("a bad sign_in must be refused")
+	}
+}
+
+func TestCodexNames(t *testing.T) {
+	for _, name := range []string{"Codex", "codex cli", "OpenAI Codex", "codecs", "code x", "kodex"} {
+		if got, ok := ResolveHarness(name, nil); !ok || got != "codex" {
+			t.Errorf("resolve %s: %s", name, got)
+		}
+		if got, ok := ParseHarness("new session on X with " + name); !ok || got != "codex" {
+			t.Errorf("parse %s: %s", name, got)
+		}
+	}
+}
+
+func TestCodexTerminal(t *testing.T) {
+	defs, err := LoadAll("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for screen, want := range map[string]State{
+		"› Explain this codebase":                                         Idle,
+		"Working (2s • esc to interrupt)\n› ":                             Busy,
+		"Would you like to run the following command?\n› 1. Yes, proceed": Waiting,
+		"Do you trust the contents of this directory?":                    Waiting,
+	} {
+		if got := defs["codex"].Classify(screen); got.State != want {
+			t.Errorf("classify %q = %v, want %v", screen, got.State, want)
+		}
 	}
 }

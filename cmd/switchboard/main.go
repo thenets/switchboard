@@ -103,7 +103,7 @@ Sessions:
   start [HARNESS] [--dir DIR] [--name NAME] [--no-wait]
                                            start a session; waits until it is ready
                                            or a prompt needs an answer. HARNESS:
-                                           claude, opencode, "Claude Code" or any
+                                           claude, codex, opencode, "Claude Code" or any
                                            agent; none: the machine's default
   ls                                       list sessions
   show SESSION                             one session, with any pending prompt
@@ -139,7 +139,7 @@ Main session:
                                            start workers on its own, or ask first
   settings session-policy auto|continue|new
                                            which session a channel task gets
-  settings default-harness claude|opencode the harness a session on this server
+  settings default-harness claude|codex|opencode the harness a session on this server
                                            runs when none is named
   settings voice-cleanup on|off            fix misheard words in spoken messages
                                            with Haiku before they reach an agent
@@ -201,7 +201,7 @@ Remote machines (docs/machines.md):
   start [HARNESS] --machine NAME --dir DIR a session there (DIR is on the machine)
 
 Harnesses (docs/harnesses.md):
-  harnesses [--machine NAME|this]          per machine: Claude Code and opencode,
+  harnesses [--machine NAME|this]          per machine: Claude Code, Codex CLI and opencode,
                                            installed, signed in, ready, the default
 
 Updates (docs/production.md "Step 7"):
@@ -781,7 +781,7 @@ func cmdStart(args []string) error {
 	dir := fs.String("dir", ".", "working directory")
 	name := fs.String("name", "", "optional name to address the session by")
 	machine := fs.String("machine", "", "run it on this remote machine (DIR is a path there)")
-	harness := fs.String("harness", "", "the harness (claude, opencode, \"Claude Code\"); default: the machine's")
+	harness := fs.String("harness", "", "the harness (claude, codex, opencode, \"Claude Code\"); default: the machine's")
 	noWait := fs.Bool("no-wait", false, "return right away")
 	pos := parse(fs, args)
 	abs := *dir

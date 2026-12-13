@@ -1,0 +1,35 @@
+# Remote machines run the CLI as the machine user. For the local
+# container's separate sign-in and refresh setup see docs/harnesses.md §4.
+name = "codex"
+command = ["codex"]
+sign_in = "harness"
+
+[container]
+image = "switchboard-codex:0.177.4"
+# Dedicated directory relative to the Switchboard config directory or absolute.
+codex_home = "codex"
+
+[structured]
+adapter = "codex"
+command = ["sb-relay", "codex"]
+ask = [] # Any entry selects Codex's untrusted approval policy.
+
+[keys]
+submit = ["Enter"]
+interrupt = ["Escape"]
+
+[screen]
+busy = '(?i)esc\s+to\s+interrupt'
+ready = '(?m)^\s*›\s'
+
+[[prompts]]
+name = "trust"
+match = '(?i)do you trust (the contents of )?this (folder|directory)|yes, continue'
+allow = ["Enter"]
+deny = ["Escape"]
+
+[[prompts]]
+name = "permission"
+match = '(?i)would you like to (run|make|apply|allow)|yes, proceed'
+allow = ["Enter"]
+deny = ["Escape"]

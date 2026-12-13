@@ -1,15 +1,15 @@
 import Foundation
 
 // Harnesses (docs/harnesses.md): the coding agents a session can run,
-// Claude Code and opencode, per machine: installed, signed in, ready, and
+// Claude Code, Codex CLI and opencode, per machine: installed, signed in, ready, and
 // the machine's default. GET /harnesses; the New session sheet offers them
 // and a machine's page sets its default.
 
 /// One harness on one machine.
 struct HarnessState: Decodable, Hashable, Sendable, Identifiable {
-    /// The agent: claude, opencode.
+    /// The agent: claude, codex, opencode.
     let name: String
-    /// What Luiz sees and says: Claude Code, opencode.
+    /// What Luiz sees and says: Claude Code, Codex CLI, opencode.
     var display: String
     var installed: Bool
     var version: String?
@@ -145,10 +145,12 @@ enum HarnessRules {
         [MachineHarnesses(machine: "", defaultHarness: "opencode", harnesses: [
             HarnessState(name: "claude", display: "Claude Code", version: "2.1.346", signedIn: "no", ready: false,
                          message: "Claude Code isn't signed in on this server: its sessions run in containers, and Switchboard never carries a login into them."),
+            HarnessState(name: "codex", display: "Codex CLI", version: "0.177.4"),
             HarnessState(name: "opencode", version: "2.5.1", signedIn: "not needed", isDefault: true),
          ]),
          MachineHarnesses(machine: "lab", defaultHarness: "claude", harnesses: [
             HarnessState(name: "claude", display: "Claude Code", version: "2.1.346", isDefault: true),
+            HarnessState(name: "codex", display: "Codex CLI", version: "0.177.4"),
             HarnessState(name: "opencode", installed: false, signedIn: "no", ready: false,
                          message: "opencode isn't installed for luiz on lab."),
          ])]

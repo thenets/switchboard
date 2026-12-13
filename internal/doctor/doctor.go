@@ -15,6 +15,7 @@ import (
 	"strconv"
 	"strings"
 
+	"switchboard/internal/agent"
 	"switchboard/internal/service"
 )
 
@@ -69,6 +70,7 @@ type Env struct {
 	Version   string // this binary's
 	StateDir  string
 	ConfigDir string
+	CodexHome string
 	RepoDir   string // the switchboard checkout this binary was built in, if known
 	Layout    service.Layout
 	Addr      string    // serve's loopback address
@@ -129,6 +131,17 @@ func Run(e Env) []Result {
 	add(e.images(daemonUp))
 
 	add(e.apiKey())
+	if dir := e.CodexHome; dir != "" {
+		r := Result{Name: "codex-login", Level: OK, Detail: "signed in for containers"}
+		if !agent.CodexSignedIn(dir) {
+			r.Level, r.Detail = Warn, "Codex CLI isn't signed in for containers"
+			r.Fix = agent.CodexLoginCommand(dir)
+		} else if info, err := e.Stat(dir); err == nil && info.Mode().Perm() != 0700 {
+			r.Level, r.Detail = Warn, "Codex home should be private"
+			r.Fix = "chmod 700 " + shq(dir)
+		}
+		add(r)
+	}
 	add(e.tlsKey())
 	add(e.stateDir())
 	add(e.disk())

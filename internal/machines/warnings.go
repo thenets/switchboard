@@ -30,6 +30,7 @@ type HarnessDoc struct {
 var Harnesses = []HarnessDoc{
 	{"opencode", "opencode", "https://opencode.ai/docs"},
 	{"claude", "Claude Code", "https://code.claude.com/docs/en/setup"},
+	{"codex", "Codex CLI", "https://developers.openai.com/codex/cli/"},
 	{"pi", "Pi", "https://github.com/earendil-works/pi"},
 }
 

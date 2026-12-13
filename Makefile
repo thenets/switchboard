@@ -134,16 +134,20 @@ OPENCODE_IMAGE ?= switchboard-opencode:$(OPENCODE_VERSION)-relay1
 # names the tag.
 CLAUDE_VERSION ?= 2.1.346
 CLAUDE_IMAGE ?= switchboard-claude:$(CLAUDE_VERSION)-relay2
+# Codex CLI and its app-server protocol (internal/native/codex.go).
+CODEX_VERSION ?= 0.177.4
+CODEX_IMAGE ?= switchboard-codex:$(CODEX_VERSION)
 # The main session; internal/agent/agents/main.toml names the tag.
-MAIN_IMAGE ?= switchboard-main:1
+MAIN_IMAGE ?= switchboard-main:2
 .PHONY: agent-images claude-image agent-images-push print-images print-release-repo
 agent-images: sb-relay
+	docker build -t $(CODEX_IMAGE) --build-arg CODEX_VERSION=$(CODEX_VERSION) containers/codex
 	docker build -t $(OPENCODE_IMAGE) --build-arg OPENCODE_VERSION=$(OPENCODE_VERSION) containers/opencode
 	docker build -t $(CLAUDE_IMAGE) --build-arg CLAUDE_VERSION=$(CLAUDE_VERSION) containers/claude
 	GOOS=linux GOARCH=$(DOCKER_ARCH) CGO_ENABLED=0 go build -trimpath -ldflags "$(LDFLAGS)" -o containers/main/switchboard ./cmd/switchboard
 	docker build -t $(MAIN_IMAGE) containers/main
 
-# agent-images-push: build the three images for linux/amd64 and
+# agent-images-push: build the four images for linux/amd64 and
 # linux/arm64 and push them to REGISTRY (the release workflow:
 # ghcr.io/<owner>), where a fresh install pulls them (host.PullMissing).
 # A tag already in the registry is left as it is: tags are immutable, so
@@ -154,11 +158,12 @@ agent-images-push:
 	tools/push-images.sh '$(REGISTRY)' '$(LDFLAGS)' \
 		'$(OPENCODE_IMAGE)=containers/opencode=OPENCODE_VERSION=$(OPENCODE_VERSION)' \
 		'$(CLAUDE_IMAGE)=containers/claude=CLAUDE_VERSION=$(CLAUDE_VERSION)' \
+		'$(CODEX_IMAGE)=containers/codex=CODEX_VERSION=$(CODEX_VERSION)' \
 		'$(MAIN_IMAGE)=containers/main='
 
 # print-images: the agent images' tags, one a line (tests, CI).
 print-images:
-	@echo $(OPENCODE_IMAGE); echo $(CLAUDE_IMAGE); echo $(MAIN_IMAGE)
+	@echo $(OPENCODE_IMAGE); echo $(CLAUDE_IMAGE); echo $(CODEX_IMAGE); echo $(MAIN_IMAGE)
 
 print-release-repo:
 	@echo $(RELEASE_REPO)
@@ -173,6 +178,7 @@ claude-image: sb-relay
 sb-relay:
 	GOOS=linux GOARCH=$(DOCKER_ARCH) CGO_ENABLED=0 go build -trimpath -ldflags "$(LDFLAGS)" -o containers/opencode/sb-relay ./cmd/sb-relay
 	cp containers/opencode/sb-relay containers/claude/sb-relay
+	cp containers/opencode/sb-relay containers/codex/sb-relay
 
 DOCKER_ARCH ?= $(shell docker info --format '{{.Architecture}}' 2>/dev/null | sed 's/aarch64/arm64/; s/x86_64/amd64/')
 

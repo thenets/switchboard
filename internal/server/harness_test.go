@@ -94,10 +94,11 @@ func (h *harnessHub) Edit(name string, req machines.EditRequest) (machines.View,
 	return h.view(), nil
 }
 
-// newHarnessServer runs the built-in key files (claude, opencode, main) in
+// newHarnessServer runs the built-in key files in
 // the fake sandbox, with lab attached.
 func newHarnessServer(t *testing.T) (*Server, *harnessHub, *fakeSandbox) {
 	t.Helper()
+	t.Setenv("HOME", t.TempDir())
 	defs, err := agent.LoadAll("")
 	if err != nil {
 		t.Fatal(err)
@@ -136,8 +137,8 @@ func TestHarnessChosenByName(t *testing.T) {
 	if sess.Agent != "opencode" || sess.Machine != "" || sess.Mode != ModeStructured || sess.Harness != "opencode" {
 		t.Errorf("opencode here: %+v", sess)
 	}
-	if _, err := s.StartSessionOn("codex", t.TempDir(), "", "", luiz); err == nil ||
-		!strings.Contains(err.Error(), `no harness called "codex"`) || !strings.Contains(err.Error(), "Claude Code and opencode") {
+	if _, err := s.StartSessionOn("vim", t.TempDir(), "", "", luiz); err == nil ||
+		!strings.Contains(err.Error(), `no harness called "vim"`) || !strings.Contains(err.Error(), "Claude Code, Codex CLI and opencode") {
 		t.Errorf("an unknown harness: %v", err)
 	}
 	_ = hub
@@ -482,4 +483,114 @@ func readCommands(t *testing.T, sess Session) []struct{ ID, Op, Text, Request, D
 		out = append(out, c)
 	}
 	return out
+}
+
+func TestCodexDefaultAndApproval(t *testing.T) {
+	s, _, sb := newHarnessServer(t)
+	home := os.Getenv("HOME")
+	s.cfg.ConfigDir = filepath.Join(home, ".config", "switchboard")
+	dir := filepath.Join(s.cfg.ConfigDir, "codex")
+	state := func() HarnessState { m, _ := s.HarnessesOn(""); return findHarness(m, "codex") }
+	const login = "mkdir -m 700 -p ~/.config/switchboard/codex && CODEX_HOME=~/.config/switchboard/codex codex login --device-auth"
+	if h := state(); !h.Installed || h.SignedIn != SignedNo || h.Ready || !strings.Contains(h.Message, login) {
+		t.Fatalf("missing login %+v", h)
+	}
+	authPath := filepath.Join(dir, "auth.json")
+	if err := os.MkdirAll(authPath, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if h := state(); h.SignedIn != SignedNo || h.Ready {
+		t.Fatalf("directory counted as login %+v", h)
+	}
+	if err := os.Remove(authPath); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(authPath, nil, 0000); err != nil {
+		t.Fatal(err)
+	}
+	if h := state(); !h.Ready || h.SignedIn != SignedYes {
+		t.Fatalf("ready %+v", h)
+	}
+	if _, err := s.SetDefaultHarness("this", "codex"); err != nil {
+		t.Fatal(err)
+	}
+	sess, err := s.StartSessionOn("", t.TempDir(), "", "this", luiz)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if sess.Harness != "codex" || sess.Mode != ModeStructured || strings.Join(sb.last.Cmd, " ") != "sb-relay codex" {
+		t.Fatalf("start %s %v", sess.Harness, sb.last.Cmd)
+	}
+	real, err := filepath.EvalSymlinks(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(sb.last.Mounts) != 1 || sb.last.Mounts[0].Host != real || sb.last.Mounts[0].ReadOnly || sb.last.Mounts[0].Container != "/home/node/.codex" {
+		t.Fatalf("mounts %+v", sb.last.Mounts)
+	}
+	appendRaw(t, sess, `{"n":1,"kind":"ready","session":"th","version":"0.177.4"}`)
+	s.Pump()
+	task, err := s.Send(sess.ID, "edit")
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.Tick()
+	appendRaw(t, sess, `{"n":2,"kind":"reply","op":"prompt","id":"`+task.ID+`","ok":true}`,
+		`{"n":3,"kind":"event","event":{"method":"item/started","params":{"threadId":"th","item":{"type":"fileChange","id":"f","changes":[{"path":"/work/a","kind":{"type":"update"},"diff":"-old\n+new"}]}}}}`,
+		`{"n":4,"kind":"event","event":{"id":7,"method":"item/fileChange/requestApproval","params":{"threadId":"th","itemId":"f"}}}`)
+	s.Pump()
+	if got, _ := s.Session(sess.ID); got.Status != SessWaiting || got.Prompt != "edit" || !strings.Contains(got.PromptTxt, "+new") {
+		t.Fatalf("approval %s %q", got.Status, got.PromptTxt)
+	}
+	if _, err := s.Answer(sess.ID, true); err != nil {
+		t.Fatal(err)
+	}
+	appendRaw(t, sess, `{"n":5,"kind":"reply","op":"permission","ok":true,"request":"7","decision":"once"}`,
+		`{"n":6,"kind":"event","event":{"method":"item/completed","params":{"threadId":"th","item":{"type":"agentMessage","id":"m","text":"Edited."}}}}`,
+		`{"n":7,"kind":"event","event":{"method":"turn/completed","params":{"threadId":"th","turn":{"id":"t","status":"completed"}}}}`)
+	s.Pump()
+	if tk, _ := s.Task(task.ID); tk.Status != TaskDone || tk.Reply != "Edited." {
+		t.Fatalf("task %+v", tk)
+	}
+}
+
+func TestCodexCustomHomeRefresh(t *testing.T) {
+	s, _, sb := newHarnessServer(t)
+	s.cfg.ConfigDir = t.TempDir()
+	keys := t.TempDir()
+	key := "name='codex'\ncommand=['codex']\nsign_in='harness'\n[container]\nimage='test'\ncodex_home='worker login'\n"
+	if err := os.WriteFile(filepath.Join(keys, "codex.toml"), []byte(key), 0600); err != nil {
+		t.Fatal(err)
+	}
+	defs, err := agent.LoadAll(keys)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.cfg.Agents = defs
+	dir := filepath.Join(s.cfg.ConfigDir, "worker login")
+	if h := s.localHarness("codex"); !strings.Contains(h.Message, dir) {
+		t.Fatalf("custom login %+v", h)
+	}
+	if err := os.Mkdir(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	real, err := filepath.EvalSymlinks(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		tmp := filepath.Join(dir, "replacement")
+		if err := os.WriteFile(tmp, nil, 0600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Rename(tmp, filepath.Join(dir, "auth.json")); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := s.StartSessionOn("codex", t.TempDir(), "", "this", luiz); err != nil {
+			t.Fatal(err)
+		}
+		if len(sb.last.Mounts) != 1 || sb.last.Mounts[0].Host != real || sb.last.Mounts[0].ReadOnly {
+			t.Fatalf("mounts %+v", sb.last.Mounts)
+		}
+	}
 }

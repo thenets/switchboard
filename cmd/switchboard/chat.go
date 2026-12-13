@@ -46,7 +46,7 @@ func cmdSettings(args []string) error {
 			}
 			*retentionSetting(&in, args[0]) = &n
 		default:
-			return errors.New("usage: switchboard settings [main-starts-workers ask|free | session-policy auto|continue|new | default-harness claude|opencode | voice-cleanup on|off | voice-pacing on|off |\n" +
+			return errors.New("usage: switchboard settings [main-starts-workers ask|free | session-policy auto|continue|new | default-harness claude|codex|opencode | voice-cleanup on|off | voice-pacing on|off |\n" +
 				"  retention-days N (0 keeps everything) | terminal-log-mb N | events-mb N | tasks-archive-mb N]")
 		}
 		if err := c.Do("PUT", "/settings", in, &st); err != nil {

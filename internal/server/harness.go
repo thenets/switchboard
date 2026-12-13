@@ -78,6 +78,9 @@ func (s *Server) resolveHarness(said string) (string, error) {
 	for _, n := range agent.Workers(s.cfg.Agents) {
 		known = append(known, agent.DisplayName(n))
 	}
+	if len(known) > 2 {
+		known = []string{strings.Join(known[:len(known)-1], ", "), known[len(known)-1]}
+	}
 	return "", fmt.Errorf("Switchboard has no harness called %q; it has %s", strings.TrimSpace(said), strings.Join(known, " and "))
 }
 
@@ -232,6 +235,13 @@ func (s *Server) localHarness(name string) HarnessState {
 			}
 		}
 		switch {
+		case name == "codex":
+			dir := def.CodexDir(s.cfg.ConfigDir)
+			st.SignedIn = SignedYes
+			if !agent.CodexSignedIn(dir) {
+				st.SignedIn = SignedNo
+				st.Message = strings.TrimSpace(st.Message + " Codex CLI isn't signed in for containers. Run " + agent.CodexLoginCommand(dir))
+			}
 		case !def.NeedsSignIn():
 			st.SignedIn = SignedNotNeeded
 		case !known(name):
@@ -271,10 +281,14 @@ func (s *Server) localHarness(name string) HarnessState {
 		if !def.NeedsSignIn() {
 			st.SignedIn = SignedNotNeeded
 		} else if st.Installed && st.SignedIn == SignedNo {
-			st.Message = fmt.Sprintf("%s is installed on this server but not signed in: sign in to it there (run %s, then /login).", st.Display, cmd)
+			if name == "codex" {
+				st.Message = "Codex CLI isn't signed in on this server. Run codex login."
+			} else {
+				st.Message = fmt.Sprintf("%s is installed on this server but not signed in: sign in to it there (run %s, then /login).", st.Display, cmd)
+			}
 		}
 	}
-	st.Ready = st.Installed && st.SignedIn != SignedNo
+	st.Ready = st.Installed && st.SignedIn != SignedNo && st.Message == ""
 	if st.Ready {
 		st.Message, st.Link = "", ""
 	}

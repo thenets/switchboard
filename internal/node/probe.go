@@ -202,6 +202,8 @@ func probeHarness(name, command, home string, win bool) Harness {
 	}
 	h.LoggedIn, h.AllowAll = CantTell, CantTell
 	switch name {
+	case "codex":
+		h.LoggedIn = yesNo(CodexSignedIn(home))
 	case "claude":
 		// `claude auth status` answers with JSON; only its loggedIn field
 		// is kept, never anything else it prints.
@@ -249,6 +251,15 @@ func probeHarness(name, command, home string, win bool) Harness {
 		}
 	}
 	return h
+}
+
+// CodexSignedIn checks only for a regular file. Codex alone reads it.
+func CodexSignedIn(home string) bool {
+	if home == "" {
+		return false
+	}
+	info, err := os.Stat(filepath.Join(home, ".codex", "auth.json"))
+	return err == nil && info.Mode().IsRegular()
 }
 
 func yesNo(b bool) string {

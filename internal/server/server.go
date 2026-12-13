@@ -659,6 +659,12 @@ func (s *Server) launch(sess *Session, def *agent.Def) error {
 			if err := s.mainSpec(sess, &spec); err != nil {
 				return err
 			}
+		} else if def.Name == "codex" {
+			dir, err := filepath.EvalSymlinks(def.CodexDir(s.cfg.ConfigDir))
+			if err != nil || !agent.CodexSignedIn(dir) {
+				return fmt.Errorf("Codex CLI sign-in mount unavailable")
+			}
+			spec.Mounts = append(spec.Mounts, host.Mount{Host: dir, Container: "/home/node/.codex"})
 		} else if key := s.apiKeyMount(def); key != "" {
 			// The harness's API key file (docs/harnesses.md §4, option D):
 			// read-only, never in argv or env; the image reads it itself.

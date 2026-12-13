@@ -242,10 +242,11 @@ func TestPlanConversationAPI(t *testing.T) {
 	}
 }
 
-func TestBothImagesShareTheCommand(t *testing.T) {
+func TestWorkerImagesShareTheCommand(t *testing.T) {
 	a, _ := os.ReadFile(filepath.Join("..", "..", "containers", "claude", "switchboard"))
 	b, _ := os.ReadFile(filepath.Join("..", "..", "containers", "opencode", "switchboard"))
-	if len(a) == 0 || string(a) != string(b) {
-		t.Fatal("containers/claude/switchboard and containers/opencode/switchboard differ")
+	c, _ := os.ReadFile(filepath.Join("..", "..", "containers", "codex", "switchboard"))
+	if len(a) == 0 || string(a) != string(b) || string(a) != string(c) {
+		t.Fatal("worker switchboard scripts differ")
 	}
 }
