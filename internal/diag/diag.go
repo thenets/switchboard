@@ -6,7 +6,8 @@
 // object per line: the app's events per paired device (POST /diag), the
 // server's own under "server". Files older than the retention are removed.
 // No audio, tokens, keys or pairing links are ever written: the app sends
-// only metadata, and the server logs lengths and a short head of texts.
+// only metadata, the server logs lengths and a short head of texts, and
+// both redact anything named or shaped like a secret (internal/redact).
 package diag
 
 import (
@@ -22,6 +23,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"switchboard/internal/redact"
 )
 
 const (
@@ -87,14 +90,20 @@ func (s *Store) Append(client string, events []json.RawMessage) (int, error) {
 		return 0, ErrTooMany
 	}
 	now := s.Now()
-	recv, _ := json.Marshal(now.UTC().Format(timeLayout))
+	recv := now.UTC().Format(timeLayout)
 	var buf bytes.Buffer
 	kept := 0
 	for _, raw := range events {
-		var obj map[string]json.RawMessage
-		if len(raw) > MaxEvent || json.Unmarshal(raw, &obj) != nil || obj == nil {
+		if len(raw) > MaxEvent {
 			continue
 		}
+		var obj map[string]any
+		dec := json.NewDecoder(bytes.NewReader(raw))
+		dec.UseNumber() // numbers are written back as they came
+		if dec.Decode(&obj) != nil || obj == nil {
+			continue
+		}
+		obj = redact.Value(obj).(map[string]any) // the app redacts too; this is the server's own check
 		obj["recv"] = recv
 		line, err := json.Marshal(obj)
 		if err != nil {
@@ -171,7 +180,18 @@ func (s *Store) Log(ev string, fields map[string]any) {
 	now := s.Now()
 	obj := make(map[string]any, len(fields)+3)
 	for k, v := range fields {
-		obj[k] = v
+		switch {
+		case redact.Key(k):
+			obj[k] = redact.Mark
+		default:
+			if s, ok := v.(string); ok {
+				obj[k] = redact.String(s)
+			} else if e, ok := v.(error); ok {
+				obj[k] = redact.String(e.Error())
+			} else {
+				obj[k] = redact.Value(v)
+			}
+		}
 	}
 	obj["t"] = now.UTC().Format(timeLayout)
 	obj["mono"] = float64(now.Sub(s.start).Milliseconds()) / 1000

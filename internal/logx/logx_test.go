@@ -228,3 +228,24 @@ func TestFollowAcrossRotation(t *testing.T) {
 		}
 	}
 }
+
+// Secrets never reach the server log: an attribute named like one, or a
+// token, key or pairing link inside any message or value (TN-494).
+func TestHandlerRedactsSecrets(t *testing.T) {
+	var buf bytes.Buffer
+	log := New(&buf)
+	log.Info("claim from switchboard://pair?url=x&pin=y&code=ABCD2345", "token", "plain-but-named", "err", "Bearer sbt_SeCrEt0123456789 refused")
+	log.With("api_key", "sk-ant-api03-xyzXYZ").Warn("key set")
+	lw := &LineWriter{Log: log, Level: slog.LevelInfo}
+	fmt.Fprintln(lw, "stderr: SWITCHBOARD_TOKEN=sba_s1.deadbeefcafe")
+	lw.Flush()
+	out := buf.String()
+	for _, secret := range []string{"ABCD2345", "plain-but-named", "sbt_SeCrEt0123456789", "sk-ant-api03-xyzXYZ", "sba_s1.deadbeefcafe"} {
+		if strings.Contains(out, secret) {
+			t.Errorf("log has %q:\n%s", secret, out)
+		}
+	}
+	if !strings.Contains(out, "[redacted]") || !strings.Contains(out, "key set") {
+		t.Fatalf("log lost its lines:\n%s", out)
+	}
+}

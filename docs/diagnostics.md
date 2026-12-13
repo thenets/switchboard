@@ -56,7 +56,12 @@ exactly.
   phone logs and posts nothing, and drops what was waiting.
 
 Never logged: audio samples, tokens, keys, the pairing link (a field named
-like one, or a value that looks like one, is written `[redacted]`). A text —
+like one, or a value that looks like one, is written `[redacted]`). The app
+redacts before it sends (Diag.swift), and the server redacts again before it
+writes, both these files and its own `server.log` (internal/redact: device
+and agent tokens, `Bearer …`, Anthropic keys, `switchboard://` links, and
+any field named `token`, `key`, `secret`, `password`, `authorization`,
+`link`, `pairing`, `pair_code` or ending in `_` and one of those). A text —
 what he said, a reply — is its length (`len`) and first 40 characters
 (`head`), the same words the chat already stores. Barge-in's probe logs the
 words it heard (his own speech) to show why it cut or didn't.

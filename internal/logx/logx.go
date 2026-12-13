@@ -9,6 +9,7 @@ package logx
 
 import (
 	"context"
+	"fmt"
 	"io"
 	"log/slog"
 	"os"
@@ -16,6 +17,8 @@ import (
 	"runtime"
 	"strings"
 	"time"
+
+	"switchboard/internal/redact"
 )
 
 // Rotation defaults: server.log plus server.log.1 … server.log.5, 10 MiB each.
@@ -80,9 +83,38 @@ func Handler(w io.Writer) slog.Handler {
 					return slog.String(slog.TimeKey, t.Format("2006-01-02T15:04:05.000Z07:00"))
 				}
 			}
-			return a
+			return redactAttr(a)
 		},
 	})}
+}
+
+// redactAttr keeps secrets out of the log (TN-494): an attribute named
+// like one is replaced whole; any other text has its tokens, keys and
+// pairing links replaced (the message too: slog hands it here as "msg").
+func redactAttr(a slog.Attr) slog.Attr {
+	if a.Key != slog.MessageKey && redact.Key(a.Key) {
+		return slog.String(a.Key, redact.Mark)
+	}
+	switch a.Value.Kind() {
+	case slog.KindString:
+		if s := a.Value.String(); redact.String(s) != s {
+			return slog.String(a.Key, redact.String(s))
+		}
+	case slog.KindAny:
+		var s string
+		switch v := a.Value.Any().(type) {
+		case error:
+			s = v.Error()
+		case fmt.Stringer:
+			s = v.String()
+		default:
+			return a
+		}
+		if r := redact.String(s); r != s {
+			return slog.String(a.Key, r)
+		}
+	}
+	return a
 }
 
 // trimHandler drops the "switchboard: " prefix from a record's message.
