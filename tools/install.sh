@@ -27,7 +27,7 @@
 set -eu
 
 REPO=thenets/switchboard
-PUBKEY=${SWITCHBOARD_PUBKEY:-FG5kMIDC+tiXCxkFTXstDAQJ3dPLgtPej5C5drvM7z8=}
+PUBKEY=${SWITCHBOARD_PUBKEY:-5qwAL3M/hXG51lEkH3pl/jr3fP/c+K5ClHgVBJbnDMY=}
 DOCS="https://github.com/$REPO/blob/main/docs/install.md"
 
 version="" skip_checks="" no_key="" no_service="" dry="" listen="--lan" addr=""
@@ -177,7 +177,7 @@ got=$(sha256 "$TMP/$file")
 [ "$got" = "$want" ] || die "$file: checksum $got, SHA256SUMS says $want: not installed"
 say "$file: checksum OK"
 
-# The signature of SHA256SUMS, with the site key: OpenSSL 3 can check an
+# The signature of SHA256SUMS, with the Switchboard release key: OpenSSL 3 can check an
 # ed25519 signature; LibreSSL (macOS's openssl) can't, and then the
 # checksum over HTTPS is what there is. The server's own updates are
 # always checked against the key.
@@ -192,9 +192,9 @@ if curl -fsSL -o "$TMP/SHA256SUMS.sig" "$BASE/SHA256SUMS.sig" 2>/dev/null; then
 		tr -d '\n' < "$TMP/SHA256SUMS.sig" | "$o" base64 -d -A > "$TMP/sig.bin"
 		if "$o" pkeyutl -verify -pubin -inkey "$TMP/pub.pem" -rawin -in "$TMP/SHA256SUMS" -sigfile "$TMP/sig.bin" >/dev/null 2>&1; then
 			signed=1
-			say "SHA256SUMS: signature OK (the site key)"
+			say "SHA256SUMS: signature OK (the Switchboard release key)"
 		else
-			die "SHA256SUMS: the signature does not verify with the site key: not installed"
+			die "SHA256SUMS: the signature does not verify with the Switchboard release key: not installed"
 		fi
 		break
 	done

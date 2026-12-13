@@ -1,5 +1,5 @@
 # Release: on a tag vX.Y.Z pushed to the GitHub repository, build the
-# server for every macOS and Linux target, sign it with the site key, push
+# server for every macOS and Linux target, sign it with Switchboard's key, push
 # the agent images, and publish a GitHub release (docs/install.md, "For the
 # maintainer"; docs/production.md, "Step 6").
 #
@@ -9,9 +9,8 @@
 #   manifest.json, manifest.json.sig                          the update feed
 #   install.sh                                                the installer
 #   compat.json                                               for people
-# Installed servers read <repo>/releases/latest/download/manifest.json and
-# check its signature with the key compiled into them (update.SiteKey), so
-# the signing key must be dist's site key (~/.config/dist/signing.key).
+# dist mirrors manifest.json and manifest.json.sig unchanged. Servers verify
+# both feeds with Switchboard's embedded public key (update.ReleaseKey).
 #
 # Where it publishes: RELEASE_REPO in the Makefile (the one value; it is
 # also stamped into the binaries, install.sh and the docs). Installs and
@@ -25,8 +24,8 @@
 #     workflow create its releases.
 #
 # Repository settings this needs (none is in this repository):
-#   - secret SWITCHBOARD_SIGNING_KEY: the contents of
-#     ~/.config/dist/signing.key (one line, base64 of the ed25519 seed).
+#   - secret SWITCHBOARD_SIGNING_KEY: Switchboard's base64 Ed25519 seed.
+#     The infra repository holds a backup encrypted with SOPS.
 #     tools/release-manifest refuses any other key.
 #   - Actions may write: contents (the release) and packages (ghcr.io);
 #     the permissions below ask for them.

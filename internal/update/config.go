@@ -47,9 +47,10 @@ const (
 	DefaultChannel  = "stable"
 	DefaultInterval = 6 * time.Hour
 	App             = "switchboard"
-	// SiteKey is dist.thenets.org's public key (dist's keys/dist.pub):
-	// every manifest and file must be signed by it.
-	SiteKey = "FG5kMIDC+tiXCxkFTXstDAQJ3dPLgtPej5C5drvM7z8="
+	// ReleaseKey verifies Switchboard releases from GitHub and dist.thenets.org.
+	// The private key lives in the GitHub secret SWITCHBOARD_SIGNING_KEY.
+	// The infra repository holds a backup encrypted with SOPS.
+	ReleaseKey = "5qwAL3M/hXG51lEkH3pl/jr3fP/c+K5ClHgVBJbnDMY="
 )
 
 // Config is ~/.config/switchboard/update.json; every field is optional.

@@ -46,7 +46,7 @@ What it does, in order:
 3. Downloads `SHA256SUMS` and `switchboard-<version>-<os>-<arch>.tar.gz`
    from the release, and checks the tarball's SHA-256. Where OpenSSL 3 is
    installed (Linux usually; Homebrew's `openssl@3` on macOS) it also
-   checks `SHA256SUMS.sig` against the site's ed25519 key; macOS's own
+   checks `SHA256SUMS.sig` against Switchboard's Ed25519 release key; macOS's own
    LibreSSL can't, and then it says so. Any mismatch: nothing is installed.
 4. Asks for the Anthropic API key at a hidden prompt (nothing echoes) and
    writes it to `~/.config/switchboard/anthropic-api-key`, mode 0600. If
@@ -222,10 +222,10 @@ README; commit.
 
 Once:
 
-1. The repository's secret `SWITCHBOARD_SIGNING_KEY`: the one line in
-   `~/.config/dist/signing.key` (the site key every server trusts; never a
-   new one): `gh secret set SWITCHBOARD_SIGNING_KEY -R <the source repository>
-   < ~/.config/dist/signing.key`.
+1. The GitHub secret `SWITCHBOARD_SIGNING_KEY` already holds Switchboard's
+   base64-encoded Ed25519 seed. The infra repository holds a backup
+   encrypted with SOPS. Servers trust the matching public key
+   (`update.ReleaseKey`) for both GitHub and dist.thenets.org.
 2. Settings > Actions > General > Workflow permissions: read and write
    (the workflow asks for `contents: write` and `packages: write`).
 3. Make the releases downloadable without a token (next section).
@@ -243,7 +243,7 @@ tests) works. The ways out, each keeping `RELEASE_REPO` the one value:
 |---|---|---|
 | **A public releases-only repository** (recommended while the source stays private) | Create a public repository `switchboard-releases` under thenets, with one commit (a README). `make set-release-repo REPO=<owner>/switchboard-releases`, commit. Add the secret `RELEASE_REPO_TOKEN` (fine-grained, Contents: read and write on that repository only). Make the ghcr.io packages `switchboard-main`, `-claude` and `-opencode` of thenets public after the first release. | The source stays private; the binaries and images are public (anyone can download them: a licence for the binaries is worth deciding). One more repository and one token to rotate. The workflow already supports it. |
 | **Make thenets/switchboard public** | Change its visibility; make the ghcr.io packages public. | Simplest, no token; the source is public, so it needs the licence decision (and the make-repo-public audit: history, secrets, personal data). |
-| A mirror on dist.thenets.org | `make release-publish` to dist after each GitHub release; servers set `{"source": "dist"}`; installs set `SWITCHBOARD_RELEASE_URL`. | Publishing to dist needs the VPN again (what GitHub Releases removed); two places to keep in step; not the one-value design. |
+| A mirror on dist.thenets.org | dist syncs GitHub releases and preserves `manifest.json` and `manifest.json.sig`. Servers can set `{"source": "dist"}`. | The signed manifest still points to the original GitHub downloads, which must be public. |
 | A read token on every machine | Not built: the updater and install.sh would use GitHub's API with a token. | Every installed server holds a token to the private repository: whoever installs gets read access to the source; tokens expire and must be rotated on every machine. Not recommended. |
 
 Each release:
@@ -257,7 +257,7 @@ repository, or another with `RELEASE_REPO_TOKEN`),
 runs `make ci`, pushes the agent images for amd64 and arm64 (a tag already
 in the registry is skipped: change an image by bumping its tag), builds
 the four tarballs (`make release`), signs them (`tools/release-manifest`,
-which refuses any key but the site's), and publishes the release as a
+which checks the signing key against `update.ReleaseKey`), and publishes the release as a
 draft, then as latest. After the first release, make the three ghcr.io
 packages public (each package's settings), so installs can pull them
 without logging in.

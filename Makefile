@@ -77,9 +77,8 @@ sb-node:
 # (docs/production.md, "Step 6"), one per OS/arch, into bin/release/VERSION/:
 #   make release VERSION=0.1.0
 # VERSION must be X.Y.Z; BUILD and COMMIT are HEAD's, and the tree must be
-# clean. release-publish uploads them with dist (from ~/projects/dist,
-# which signs with the site key) to DIST_CHANNEL, unlisted:
-#   make release-publish VERSION=0.1.0 DIST_CHANNEL=beta
+# clean. GitHub Actions publishes releases for dist to sync.
+# release-publish is the legacy direct dist upload path.
 # A version keeps its build forever: to republish one later, pass BUILD.
 RELEASE_DIR  = bin/release/$(VERSION)
 DIST        ?= dist
@@ -90,8 +89,7 @@ release:
 
 # release-sign: manifest.json, manifest.json.sig and SHA256SUMS.sig for a
 # release on GitHub (what .github/workflows/release.yml does), signed with
-# SIGNING_KEY_FILE (default dist's site key; it is never printed).
-SIGNING_KEY_FILE ?= $(HOME)/.config/dist/signing.key
+# SWITCHBOARD_SIGNING_KEY or an explicit SIGNING_KEY_FILE.
 .PHONY: release-sign
 release-sign:
 	@[ -f '$(RELEASE_DIR)/compat.json' ] || { echo "no $(RELEASE_DIR): make release VERSION=$(VERSION) first"; exit 1; }

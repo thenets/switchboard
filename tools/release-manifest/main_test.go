@@ -86,6 +86,7 @@ func TestWritesASignedManifest(t *testing.T) {
 // A key that is not the one installed servers trust is refused before
 // anything is written: such a release could never be installed by an update.
 func TestRefusesAnotherKey(t *testing.T) {
+	const releaseKey = "5qwAL3M/hXG51lEkH3pl/jr3fP/c+K5ClHgVBJbnDMY="
 	dir := release(t, "0.1.0", all...)
 	_, seed := key(t)
 	env := func(k string) string {
@@ -95,11 +96,13 @@ func TestRefusesAnotherKey(t *testing.T) {
 		return ""
 	}
 	err := run([]string{"-dir", dir, "-version", "0.1.0", "-build", "155", "-commit", testCommit, "-url-base", "https://x/y"}, env, &bytes.Buffer{})
-	if err == nil || !strings.Contains(err.Error(), "not the key") {
+	if err == nil || !strings.Contains(err.Error(), "not the key installed servers trust ("+releaseKey+")") {
 		t.Fatalf("want a refusal of another key: %v", err)
 	}
-	if _, err := os.Stat(filepath.Join(dir, "manifest.json")); err == nil {
-		t.Fatal("wrote a manifest")
+	for _, name := range []string{"manifest.json", "manifest.json.sig", "SHA256SUMS.sig"} {
+		if _, err := os.Stat(filepath.Join(dir, name)); !os.IsNotExist(err) {
+			t.Fatalf("expected no %s after refusal, got %v", name, err)
+		}
 	}
 }
 

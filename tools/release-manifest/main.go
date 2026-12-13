@@ -8,12 +8,11 @@
 //	manifest.json.sig  the signature of manifest.json's exact bytes
 //	SHA256SUMS.sig     the signature of SHA256SUMS (install.sh checks it)
 //
-// with the site key, the same scheme dist uses, so the self-updater checks
-// a release from GitHub exactly as one from dist.thenets.org. The key is
-// read from $SWITCHBOARD_SIGNING_KEY (base64 of the 32-byte seed, the
-// format of ~/.config/dist/signing.key) or -key-file; it is never printed.
+// with Switchboard's release key. dist mirrors the signed manifest unchanged.
+// The private key comes from $SWITCHBOARD_SIGNING_KEY (base64 of the
+// 32-byte seed) or -key-file. It is never printed.
 // A key whose public half is not the one installed servers trust
-// (update.SiteKey, or -expect-key) is refused before anything is written.
+// (update.ReleaseKey, or -expect-key) is refused before anything is written.
 //
 //	go run ./tools/release-manifest -dir bin/release/0.1.0 -version 0.1.0 \
 //	    -build 155 -commit <40 hex> \
@@ -57,7 +56,7 @@ func run(args []string, getenv func(string) string, stdout io.Writer) error {
 	commit := fs.String("commit", "", "its full commit hash")
 	urlBase := fs.String("url-base", "", "where the tarballs are downloaded from, e.g. https://github.com/OWNER/REPO/releases/download/vX.Y.Z")
 	keyFile := fs.String("key-file", "", "the signing key file (default: $SWITCHBOARD_SIGNING_KEY)")
-	expect := fs.String("expect-key", update.SiteKey, "the public key installed servers trust")
+	expect := fs.String("expect-key", update.ReleaseKey, "the public key installed servers trust")
 	published := fs.String("published", "", "the publish time, RFC 3339 (default now)")
 	notesURL := fs.String("notes-url", "", "the release notes' URL (optional)")
 	if err := fs.Parse(args); err != nil {
@@ -144,8 +143,7 @@ func sign(k ed25519.PrivateKey, b []byte) string {
 	return base64.StdEncoding.EncodeToString(ed25519.Sign(k, b))
 }
 
-// loadKey reads the private key: base64 of the 32-byte seed (dist's
-// signing.key), or of a 64-byte Go key.
+// loadKey reads the private key: base64 of the 32-byte seed or 64-byte Go key.
 func loadKey(file string, getenv func(string) string) (ed25519.PrivateKey, error) {
 	s := getenv("SWITCHBOARD_SIGNING_KEY")
 	if file != "" {

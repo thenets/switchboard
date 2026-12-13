@@ -17,6 +17,7 @@ import (
 	"time"
 
 	update "switchboard/internal/distupdate"
+	serverupdate "switchboard/internal/update"
 )
 
 func sig(priv ed25519.PrivateKey, b []byte) string {
@@ -181,12 +182,8 @@ func TestNames(t *testing.T) {
 	}
 }
 
-// siteKey is dist's keys/dist.pub (docs/production.md, "Step 6").
-const siteKey = "FG5kMIDC+tiXCxkFTXstDAQJ3dPLgtPej5C5drvM7z8="
-
-// The committed site key parses, and ManifestURL is the documented URL.
-func TestSiteKeyAndURL(t *testing.T) {
-	if _, err := update.ParsePublicKey(siteKey); err != nil {
+func TestReleaseKeyAndURL(t *testing.T) {
+	if _, err := update.ParsePublicKey(serverupdate.ReleaseKey); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := update.ParsePublicKey("AAAA"); err == nil {

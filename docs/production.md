@@ -1191,16 +1191,19 @@ the maintainer"), and servers read their feed there by default: the same
 signed dist schema-1 `manifest.json` (and `.sig`), uploaded as an asset of
 the latest release, so `<github>/<repo>/releases/latest/download/manifest.json`
 is a stable URL; the tarballs' URLs are `…/releases/download/v<version>/…`.
-`tools/release-manifest` writes and signs it with the site key (it refuses
-any other), `make release-sign` runs it locally. The repository is
+The workflow runs `tools/release-manifest` with Switchboard's Ed25519 key
+from the GitHub secret `SWITCHBOARD_SIGNING_KEY`. The infra repository holds
+a backup encrypted with SOPS. The tool checks the public half against
+`update.ReleaseKey` before writing any files. The repository is
 `RELEASE_REPO` in the Makefile, stamped into every build
 (`version.ReleaseRepo`); a build that names none (the placeholder) has no
 feed. dist stays an optional feed (`update.json`: `"source": "dist"`, the
 only one with `beta`), described below.
 
-Server releases are published to https://dist.thenets.org with the `dist`
-tool (`~/projects/dist`, git.thenets.org/luiz/dist), **unlisted**: the
-files, the signed manifests and a page at `/switchboard/` are there and
+dist syncs Switchboard's GitHub releases and preserves the original
+`manifest.json` and `manifest.json.sig` byte for byte. Servers use the same
+release key for both feeds. Switchboard is **unlisted** on dist.thenets.org.
+The files, the signed manifests and a page at `/switchboard/` are there and
 downloadable by URL, but the site's `index.json` and home page never list
 the app, and its page says `noindex`. There is no Sparkle appcast
 (`appcast = false` in `dist.toml`). Nothing here installs or applies an
@@ -1210,8 +1213,6 @@ update: that is step 7, and only when the owner taps Update.
 
 ```sh
 make release VERSION=0.1.0                        # bin/release/0.1.0/: four tarballs, compat.json, SHA256SUMS
-make release-publish VERSION=0.1.0 DIST_CHANNEL=beta DIST=~/projects/dist/bin/dist
-~/projects/dist/bin/dist promote --app-config dist.toml --version 0.1.0 --channel stable
 git tag v0.1.0 <commit> && git push origin v0.1.0
 ```
 
@@ -1224,25 +1225,19 @@ git tag v0.1.0 <commit> && git push origin v0.1.0
   progress).
 - Targets: `darwin/arm64`, `darwin/amd64`, `linux/amd64`, `linux/arm64`;
   each binary static (`CGO_ENABLED=0`), `-trimpath`.
-- `make release-publish` reads build and commit back from the release's
-  `compat.json`, so it publishes what was built even after HEAD moved.
-  It needs a `dist` that knows `unlisted` (`~/projects/dist` from commit
-  27df771 on; an older `dist` refuses the `dist.toml` with `unknown key
-  "unlisted"`, so it cannot publish it listed by mistake). dist signs with
-  the site key in `~/.config/dist/signing.key`, as for every app; this
-  repository holds no key. Then it runs `dist verify` on the channel.
-- New releases go to `beta` first, then `dist promote` to `stable`.
+- Pushing the tag triggers GitHub Actions. dist syncs the published release
+  automatically. No direct `dist publish` or `dist promote` step is needed.
 - dist's whole-site commands walk `index.json`, so they skip an unlisted
   app: name it (`dist list --app switchboard`, `dist prune --app
   switchboard`, `dist verify https://dist.thenets.org/switchboard/stable/`).
 
 ### The feed (what step 7 reads)
 
-Public key: the site's, `keys/dist.pub` in the dist repository, base64 of
-the raw 32-byte ed25519 key:
+Both feeds use Switchboard's public release key (`update.ReleaseKey`),
+encoded as base64 of the raw 32-byte Ed25519 key.
 
 ```
-FG5kMIDC+tiXCxkFTXstDAQJ3dPLgtPej5C5drvM7z8=
+5qwAL3M/hXG51lEkH3pl/jr3fP/c+K5ClHgVBJbnDMY=
 ```
 
 URLs (`<channel>` is `stable`, the default, or `beta`; beta also serves a
@@ -1251,7 +1246,7 @@ stable release newer than its own):
 ```
 https://dist.thenets.org/switchboard/<channel>/manifest.json        the channel manifest
 https://dist.thenets.org/switchboard/<channel>/manifest.json.sig    base64 ed25519 signature of its exact bytes, then "\n"
-https://dist.thenets.org/switchboard/releases/<version>/switchboard-<version>-<os>-<arch>.tar.gz
+
 ```
 
 A channel with no release answers 404 on `manifest.json` (no update, not
@@ -1270,7 +1265,7 @@ the contract); for this app it looks like:
   "commit": "<40 hex>",
   "artifacts": [
     {"platform": "macos", "arch": "arm64",  "kind": "tar.gz", "name": "switchboard-0.1.0-darwin-arm64.tar.gz",
-     "url": "https://dist.thenets.org/switchboard/releases/0.1.0/switchboard-0.1.0-darwin-arm64.tar.gz",
+     "url": "https://github.com/<owner>/<repo>/releases/download/v0.1.0/switchboard-0.1.0-darwin-arm64.tar.gz",
      "size": 0, "sha256": "<64 hex>", "signature": "<base64, 64 bytes>"},
     {"platform": "macos", "arch": "x86_64", …}, {"platform": "linux", "arch": "arm64", …}, {"platform": "linux", "arch": "x86_64", …}
   ]
@@ -1305,7 +1300,7 @@ In Go, with the same code `dist verify` runs:
 ```go
 import "git.thenets.org/luiz/dist/pkg/update"
 
-pub, _ := update.ParsePublicKey("FG5kMIDC+tiXCxkFTXstDAQJ3dPLgtPej5C5drvM7z8=")
+pub, _ := update.ParsePublicKey("5qwAL3M/hXG51lEkH3pl/jr3fP/c+K5ClHgVBJbnDMY=")
 m, err := update.Fetch(ctx, nil, "https://dist.thenets.org", "switchboard", channel, pub) // 1-2; 404: errors.Is(err, update.ErrNoRelease)
 if err == nil && m.Build > version.Build {
 	a := update.Pick(m, update.Platform(runtime.GOOS), update.Arch(runtime.GOARCH), "tar.gz") // 4
@@ -1436,8 +1431,8 @@ again, keep the package line, and run the tests.
 `source` `github` (default: `repo`'s latest release, default the build's
 `RELEASE_REPO`; only `stable`) or `dist` (`feed`; `stable` or `beta`;
 naming `feed` alone means dist); `policy` `notify` (default), `auto` or
-`off`; `interval` at least `10m`. `auto` waits while a session is at work. The public key is compiled in (dist's
-`keys/dist.pub`, `update.SiteKey`); no file changes it.
+`off`; `interval` at least `10m`. `auto` waits while a session is at work. Both
+feeds use the compiled-in `update.ReleaseKey`. Configuration cannot override it.
 
 ### Checking
 

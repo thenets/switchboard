@@ -83,7 +83,7 @@ type Options struct {
 	Exe            string
 	Platform, Arch string // the manifest's names (distupdate.Platform, Arch)
 	Config         Config
-	PublicKey      ed25519.PublicKey // default: SiteKey
+	PublicKey      ed25519.PublicKey // default: ReleaseKey
 	HTTP           *http.Client
 	System         System
 	Clock          Clock
@@ -141,7 +141,7 @@ func New(o Options) (*Updater, error) {
 		return nil, errors.New("update: DataDir and StateDir are required")
 	}
 	if o.PublicKey == nil {
-		k, err := distupdate.ParsePublicKey(SiteKey)
+		k, err := distupdate.ParsePublicKey(ReleaseKey)
 		if err != nil {
 			return nil, err
 		}
