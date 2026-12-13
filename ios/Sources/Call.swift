@@ -52,6 +52,24 @@ enum LineEvent: Equatable, Sendable {
     /// Luiz said goodbye (`voice.end`): the server's closing line is the
     /// last reply; once it has been heard, the conversation ends.
     case goodbye(task: String)
+    /// Pacing (docs/voice-call.md, "Pacing"): the server's instant
+    /// acknowledgment of his turn (`voice.ack`); a job opens with it.
+    case ack(task: String, text: String)
+    /// A progress update of the job that turn set off (`voice.progress`).
+    case progress(task: String, text: String)
+    /// The main session ended that turn with wait_for_result (`voice.later`):
+    /// no reply now, the result comes later as a line of its own.
+    case later(task: String)
+    /// The job is over: its result was spoken, or it timed out (`voice.job`).
+    case jobDone(task: String)
+}
+
+/// One line to say, and what it is: the queue treats them differently.
+struct Utterance: Equatable, Sendable {
+    enum Kind: String, Sendable { case reply, ack, progress, note }
+    let text: String
+    var task: String? = nil
+    var kind: Kind = .note
 }
 
 struct StartRequest: Equatable, Sendable {
@@ -105,9 +123,11 @@ final class CallController {
     private let line: Line
     private let now: () -> Date
 
-    private var toSay: [String] = []
+    /// What waits to be said, read only at a pause (the loop's top): a line
+    /// never cuts the one playing, and while he talks it waits for his turn.
+    private var toSay: [Utterance] = []
     /// The reply being read right now (read again after an interruption).
-    private var speakingNow: String?
+    private var speakingNow: Utterance?
     /// Listens in a row that failed (the microphone or the recognizer).
     private var failures = 0
     /// The problem shown is a hearing one (cleared once it hears again).
@@ -121,6 +141,18 @@ final class CallController {
     /// `interrupted`.
     private var interrupting = false
     private var openTasks: Set<String> = []
+    /// Tasks the server acknowledged aloud: they don't keep the microphone
+    /// closed (he may talk while the machine works).
+    private var acked: Set<String> = []
+    /// Tasks stale after a barge-in: their acknowledgments and updates are
+    /// never read either.
+    private var staleTasks: Set<String> = []
+    /// Tasks the main session closed with wait_for_result.
+    private var laterTasks: Set<String> = []
+    /// Open jobs (acknowledged work), by task, with when they opened.
+    private var jobs: [String: Date] = [:]
+    /// A job older than this doesn't hold the idle hang-up off.
+    var jobLimit: TimeInterval = 1800
     private var mainBusy = false
     private var starts: [StartRequest] = []
     private var askedStarts: Set<String> = []
@@ -140,7 +172,22 @@ final class CallController {
         lastActivity = now()
     }
 
-    var working: Bool { !openTasks.isEmpty || mainBusy }
+    /// The microphone stays closed: a turn nobody acknowledged is open, or
+    /// the main session is busy with no acknowledged job (pacing: after an
+    /// acknowledgment he may talk while the machine works).
+    var working: Bool {
+        (inFlight > 0 && !ackedInFlight) || !openTasks.subtracting(acked).isEmpty || (mainBusy && activeJobs == 0)
+    }
+
+    /// Turns being sent (the POST in flight), and whether an
+    /// acknowledgment for one of them came already.
+    private var inFlight = 0
+    private var ackedInFlight = false
+    /// Barge-ins so far: a turn in flight across one is stale.
+    private var cuts = 0
+
+    /// Open jobs still young enough to count.
+    var activeJobs: Int { jobs.values.filter { now().timeIntervalSince($0) < jobLimit }.count }
 
     func start() {
         guard run == nil else { return }
@@ -191,6 +238,9 @@ final class CallController {
         toSay.removeAll()
         spokenTasks.formUnion(sentTasks)
         spokenTasks.formUnion(openTasks)
+        staleTasks.formUnion(sentTasks)
+        staleTasks.formUnion(openTasks)
+        cuts += 1
         interrupting = true
         bargedIn = true
         phase = .listening
@@ -242,15 +292,47 @@ final class CallController {
             // A reply finishes its task on the server (`speak`), so the call
             // doesn't wait for a `task.done` a dropped stream may never bring.
             openTasks.remove(task)
-            toSay.append(text)
+            jobs[task] = nil
+            // The answer supersedes queued updates, and its own
+            // acknowledgment if that hasn't been said yet.
+            toSay.removeAll { $0.kind == .progress || ($0.kind == .ack && $0.task == task) }
+            toSay.append(Utterance(text: text, task: task, kind: .reply))
             lastActivity = now()
+        case let .ack(task, text):
+            let skip = spokenTasks.contains(task) || staleTasks.contains(task) || acked.contains(task) || text.isEmpty
+            Diag.log("call.ack", ["task": task, "skipped": skip, "queued": toSay.count, "phase": "\(phase)",
+                                  "since_send_ms": Diag.shared.elapsed("send")], text: text)
+            guard !skip else { return }
+            acked.insert(task)
+            jobs[task] = now()
+            // His turn's POST may not have returned yet (its id unknown
+            // here): the acknowledgment frees the microphone all the same.
+            if inFlight > 0, !sentTasks.contains(task) { ackedInFlight = true }
+            toSay.append(Utterance(text: text, task: task, kind: .ack))
+            lastActivity = now()
+        case let .progress(task, text):
+            let skip = staleTasks.contains(task) || text.isEmpty || (acked.contains(task) && jobs[task] == nil)
+            Diag.log("call.progress", ["task": task, "skipped": skip, "queued": toSay.count, "phase": "\(phase)"], text: text)
+            guard !skip else { return }
+            // Only the latest update is worth saying.
+            toSay.removeAll { $0.kind == .progress }
+            toSay.append(Utterance(text: text, task: task, kind: .progress))
+        case let .later(task):
+            laterTasks.insert(task)
+            openTasks.remove(task)
+            if jobs[task] == nil, acked.contains(task) { jobs[task] = now() }
+        case let .jobDone(task):
+            jobs[task] = nil
+            toSay.removeAll { $0.kind == .progress && $0.task == task }
         case let .taskOpened(task):
             if !spokenTasks.contains(task) { openTasks.insert(task) }
         case let .taskClosed(task, status, note, spoken):
             let wasOpen = openTasks.remove(task) != nil
-            if !spoken, wasOpen, !spokenTasks.contains(task) {
+            if !spoken, wasOpen, !spokenTasks.contains(task), !laterTasks.contains(task) {
                 spokenTasks.insert(task)
-                toSay.append(status == "done" ? "No spoken answer came back." : "That didn't work: \(note)")
+                jobs[task] = nil
+                toSay.append(Utterance(text: status == "done" ? "No spoken answer came back." : "That didn't work: \(note)",
+                                       task: task, kind: .reply))
             }
         case let .mainBusy(busy):
             mainBusy = busy
@@ -293,12 +375,17 @@ final class CallController {
                 continue
             }
             if !toSay.isEmpty {
-                let text = toSay.removeFirst()
+                let next = toSay.removeFirst()
+                let text = next.text
                 phase = .speaking
                 lastReply = text
                 print("switchboard: call: saying \"\(text)\"")
-                Diag.log("call.say", ["left": toSay.count], text: text)
-                speakingNow = text
+                var f: [String: any Sendable] = ["left": toSay.count, "kind": next.kind.rawValue]
+                // The real time to the acknowledgment: from his turn's send starting
+                // (the ack usually comes before the POST returns) to its sound.
+                if next.kind == .ack { f["since_send_ms"] = Diag.shared.elapsed("send") }
+                Diag.log("call.say", f, text: text)
+                speakingNow = next
                 await mouth.say(text)
                 speakingNow = nil
                 continue
@@ -357,7 +444,7 @@ final class CallController {
             }
             await send(text)
         case .silence:
-            if !working && toSay.isEmpty && now().timeIntervalSince(lastActivity) >= idleLimit {
+            if !working && toSay.isEmpty && activeJobs == 0 && now().timeIntervalSince(lastActivity) >= idleLimit {
                 Diag.log("call.end", ["reason": "idle_limit"])
                 await mouth.say("Ending the call.")
                 end()
@@ -390,22 +477,44 @@ final class CallController {
         }
     }
 
+    /// Sends his turn without holding the loop: an acknowledgment that
+    /// arrives while the POST is still in flight (the server words it in
+    /// parallel with the voice cleanup) is said at once, not after the
+    /// response. Until then the call waits, as before.
     private func send(_ text: String) async {
         print("switchboard: call: heard \"\(text)\"")
         phase = .sending
         lastSaid = text
         await mouth.cue(.sent)
-        do {
-            let task = try await line.send(text, interrupted: interrupting)
-            interrupting = false
-            sentTasks.insert(task)
-            if !spokenTasks.contains(task) { openTasks.insert(task) }
-            problem = nil
-        } catch {
-            problem = error.localizedDescription
-            Diag.log("call.send_failed", Diag.error(error))
-            await mouth.cue(.problem)
-            await mouth.say("I couldn't send that. \(error.localizedDescription)")
+        guard phase != .ended else { return }
+        let wasInterrupting = interrupting
+        interrupting = false
+        let cutsBefore = cuts
+        inFlight += 1
+        Task { [weak self] in
+            guard let self else { return }
+            do {
+                let task = try await line.send(text, interrupted: wasInterrupting)
+                sentTasks.insert(task)
+                if cuts != cutsBefore {
+                    // He talked over a line while this was in flight: like
+                    // every turn before the cut, its replies are stale.
+                    spokenTasks.insert(task)
+                    staleTasks.insert(task)
+                } else if !spokenTasks.contains(task) {
+                    openTasks.insert(task)
+                }
+                problem = nil
+            } catch {
+                if cuts == cutsBefore { interrupting = interrupting || wasInterrupting }
+                problem = error.localizedDescription
+                Diag.log("call.send_failed", Diag.error(error))
+                await mouth.cue(.problem)
+                toSay.append(Utterance(text: "I couldn't send that. \(error.localizedDescription)"))
+            }
+            inFlight -= 1
+            if inFlight == 0 { ackedInFlight = false }
+            wake()
         }
     }
 

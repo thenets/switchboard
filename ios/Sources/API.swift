@@ -102,6 +102,9 @@ struct AgentTask: Decodable, Identifiable, Hashable, Sendable {
     let status: String
     let reply: String?
     let note: String?
+    /// What the main session put on the screen with its spoken reply (logs,
+    /// lists, diffs): shown under the reply, never read aloud.
+    var details: String? = nil
     // Channel tasks (Channels.swift).
     var channel: String? = nil
     var origin: String? = nil

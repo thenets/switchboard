@@ -135,6 +135,15 @@ final class ServerLine: Line {
             // Luiz said goodbye: the server's closing line came just
             // before (speak); the call ends once it has been heard.
             return [.goodbye(task: e.task ?? "")]
+        // Pacing (docs/voice-call.md, "Pacing").
+        case "voice.ack":
+            if let task = e.task { return [.ack(task: task, text: text)] }
+        case "voice.progress":
+            if let task = e.task { return [.progress(task: task, text: text)] }
+        case "voice.later":
+            if let task = e.task { return [.later(task: task)] }
+        case "voice.job":
+            if let task = e.task { return [.jobDone(task: task)] }
         default:
             break
         }

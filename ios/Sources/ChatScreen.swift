@@ -28,6 +28,18 @@ struct ChatTask: Decodable, Identifiable, Hashable, Sendable {
     var started: String? = nil
     /// Luiz said it (voice mode): the bubble and its reply get the ılı glyph.
     var voice: Bool? = nil
+    /// What the main session put on the screen with its spoken reply (logs,
+    /// lists, diffs; docs/voice-call.md, "Pacing"): shown under the reply,
+    /// never read aloud.
+    var details: String? = nil
+
+    /// The reply as the card shows it: the spoken line, then any details
+    /// in a code block.
+    var shownReply: String? {
+        guard let reply, !reply.isEmpty else { return reply }
+        guard let d = details?.trimmingCharacters(in: .whitespacesAndNewlines), !d.isEmpty else { return reply }
+        return reply + "\n\n```\n" + d.replacingOccurrences(of: "```", with: "ʼʼʼ") + "\n```"
+    }
 
     var date: Date? { ServerTime.parse(created) }
     var open: Bool { status == "queued" || status == "running" || status == "waiting" }
@@ -193,7 +205,7 @@ enum ChatBuilder {
         if waiting {
             out.append(.needs(id: "n-\(t.id)", title: s?.label ?? t.session, session: t.session.isEmpty ? nil : t.session))
         }
-        if let reply = t.reply, !reply.isEmpty {
+        if let reply = t.shownReply, !reply.isEmpty {
             out.append(.card(id: "c-\(t.id)", text: reply, voice: t.spoken))
         } else if waiting, let summary = PromptSummary.text(s?.prompt_text), !summary.isEmpty {
             // No reply yet: what the agent said just above its question (chat.md §7.5 item 3).
