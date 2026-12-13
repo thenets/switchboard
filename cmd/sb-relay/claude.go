@@ -48,7 +48,7 @@ var askTools = map[string][]string{
 	"webfetch": {"WebFetch", "WebSearch"},
 }
 
-// claudeArgs is the command line for one session. With nothing to ask,
+// Host workers retain Claude’s local settings. With nothing to ask in a container,
 // the container is the boundary (as for opencode) and Claude asks
 // nothing; otherwise only the asked actions stop for Luiz's answer.
 func claudeArgs(session, model string, ask []string) []string {
@@ -61,7 +61,15 @@ func claudeArgs(session, model string, ask []string) []string {
 		argv = append(argv, "--model", model)
 	}
 	if os.Getenv("SWITCHBOARD_HOST_WORKER") == "1" {
-		return append(argv, "--permission-mode", "default")
+		if len(ask) == 0 {
+			return append(argv, "--permission-mode", "acceptEdits")
+		}
+		var rules []string
+		for _, a := range ask {
+			rules = append(rules, askTools[a]...)
+		}
+		settings, _ := json.Marshal(map[string]any{"permissions": map[string]any{"ask": rules}})
+		return append(argv, "--permission-mode", "manual", "--settings", string(settings))
 	}
 	argv = append(argv, "--setting-sources", "project")
 	if len(ask) == 0 {

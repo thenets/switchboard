@@ -22,6 +22,18 @@ final class SessionBoardTests: XCTestCase {
         return s
     }
 
+    func testParallelPermissions() throws {
+        let data = Data(#"{"id":"w","agent":"codex","dir":"/work","status":"waiting","permissions":[{"request":"7","name":"bash","text":"Run pwd"},{"request":"8","name":"bash","text":"Run ls"}]}"#.utf8)
+        var worker = try JSONDecoder().decode(AgentSession.self, from: data)
+        XCTAssertEqual(worker.pendingPermissions.map(\.id), ["7", "8"])
+        XCTAssertEqual(worker.pendingPermissions.map(\.text), ["Run pwd", "Run ls"])
+        let board = SessionBoard.build([worker], now: now, calendar: utc)
+        XCTAssertEqual(board.needsYou.first?.ask, "Waiting for you (2)")
+        XCTAssertEqual(board.needsYou.first?.pendingPermissions.map(\.id), ["7", "8"])
+        worker.permissions?.removeFirst()
+        XCTAssertEqual(worker.pendingPermissions.map(\.id), ["8"])
+    }
+
     // MARK: the ask
 
     func testAsksNamedByTheirPrompt() {

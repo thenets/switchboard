@@ -58,8 +58,8 @@ struct SessionView: View {
             }
 
             if let session, session.status == "waiting" {
-                PromptCard(session: session, busy: answering) { allow in
-                    await answer(allow)
+                PromptCards(session: session, busy: answering) { allow, request in
+                    await answer(allow, request: request)
                 }
             }
             if session?.agent == "main" {
@@ -278,11 +278,11 @@ struct SessionView: View {
         }
     }
 
-    private func answer(_ allow: Bool, for id: String? = nil, prompt: String? = nil) async {
+    private func answer(_ allow: Bool, for id: String? = nil, prompt: String? = nil, request: String? = nil) async {
         answering = true
         defer { answering = false }
         do {
-            try await api.answer(session: id ?? sessionID, allow: allow, prompt: prompt)
+            try await api.answer(session: id ?? sessionID, allow: allow, prompt: prompt, request: request)
             await load()
         } catch {
             self.error = error.localizedDescription
@@ -366,24 +366,55 @@ struct Exchange: View {
     }
 }
 
+/// Keep the composer reachable even when a turn asks for many approvals.
+struct PromptCards: View {
+    let session: AgentSession
+    let busy: Bool
+    let answer: (Bool, String?) async -> Void
+
+    var body: some View {
+        if session.pendingPermissions.isEmpty {
+            PromptCard(session: session, busy: busy) { await answer($0, nil) }
+        } else {
+            ScrollView {
+                VStack(spacing: 8) {
+                    ForEach(session.pendingPermissions) { permission in
+                        PromptCard(session: session, busy: busy, permission: permission) {
+                            await answer($0, permission.request)
+                        }
+                        .accessibilityIdentifier("approval-\(permission.request)")
+                    }
+                }
+            }
+            .frame(maxHeight: 280)
+        }
+    }
+}
+
 /// A prompt on the agent's screen (permission, trust) with Allow / Deny.
 struct PromptCard: View {
     let session: AgentSession
     let busy: Bool
     /// The main session's request to close it, not a prompt on its screen.
     var stop = false
+    var permission: WorkerPermission? = nil
     let answer: (Bool) async -> Void
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             Label(stop ? StopRequests.title(session)
                   : session.prompt == "start" ? "Start \(session.label) (\(session.agent), \(session.folder))?"
-                  : "\((session.prompt ?? "prompt").capitalized) needs your answer",
+                  : "\((permission?.name ?? session.prompt ?? "prompt").capitalized) needs your answer",
                   systemImage: "exclamationmark.shield.fill")
                 .font(.headline)
                 .foregroundStyle(.orange)
             if stop {
                 Text(.init(StopRequests.card(session))).font(.callout)
+            } else if let permission {
+                Text(permission.text)
+                    .font(.system(.footnote, design: .monospaced))
+                    .fixedSize(horizontal: false, vertical: true)
+                    .textSelection(.enabled)
             } else if session.prompt == "start" {
                 Text(session.prompt_text ?? "").font(.callout)
             } else {

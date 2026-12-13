@@ -109,11 +109,18 @@ esac
 				t.Fatal("relay did not receive approval and interrupt")
 			}
 		}
-		for _, want := range []string{filepath.Join(bin, "sb-relay") + " " + name, "--ask", "--dir " + dir, "--io " + sess.Outbox} {
+		if strings.Contains(strings.Join(h.argv, " "), "--ask") {
+			t.Fatal(h.argv)
+		}
+		for _, want := range []string{filepath.Join(bin, "sb-relay") + " " + name, "--dir " + dir, "--io " + sess.Outbox} {
 			if !strings.Contains(strings.Join(h.argv, " "), want) {
 				t.Fatal(h.argv)
 			}
 		}
+	}
+	s.cfg.Agents["codex"].Structured.Ask = []string{"bash", "edit"}
+	if _, err := s.StartSessionOn("codex", t.TempDir(), "", "this", luiz); err != nil || !strings.Contains(strings.Join(h.argv, " "), "--ask bash,edit") {
+		t.Fatalf("strict host launch %v: %v", h.argv, err)
 	}
 	if _, err := s.StartSessionOn("main", "", "", "", luiz); err == nil || !strings.Contains(err.Error(), "container sandbox") {
 		t.Fatal("main must still require a container")

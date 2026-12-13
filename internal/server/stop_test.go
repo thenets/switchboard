@@ -13,6 +13,7 @@ import (
 
 	"switchboard/internal/agent"
 	"switchboard/internal/auth"
+	"switchboard/internal/native"
 )
 
 // events reads every event the server has recorded.
@@ -485,5 +486,72 @@ func TestVoiceWorkerPermissionNeedsClearDecision(t *testing.T) {
 	got, _ := s.Session(w.ID)
 	if err != nil || task.Status != TaskDone || got.StopAsked == nil || got.PromptReq != "7" || len(commands(t, w)) != 0 {
 		t.Fatalf("ambiguous decision: %q, worker %s, err %v", task.Reply, got.Status, err)
+	}
+}
+
+func TestParallelCodexApprovals(t *testing.T) {
+	s, _, m, _ := withMain(t)
+	w := waitingWorker(t, s, "codex", codexCommand)
+	for i := 8; i <= 11; i++ {
+		appendRaw(t, w, fmt.Sprintf(`{"n":%d,"kind":"event","event":{"id":%d,"method":"item/commandExecution/requestApproval","params":{"threadId":"th","itemId":"cmd%d","command":"echo %d"}}}`, i-5, i, i, i))
+	}
+	s.Pump()
+	if _, consumed := s.voiceApproval(m.ID, "allow"); !consumed || len(commands(t, w)) != 0 {
+		t.Fatal("ambiguous voice approval dispatched")
+	}
+	if _, err := s.Answer(w.ID, true); err == nil {
+		t.Fatal("untargeted answer accepted")
+	}
+	// An upgraded server can reattach to a pre-fix journal while the
+	// relay is blocked. No new lines will arrive to refresh its activity.
+	j, err := s.Journal(w.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tr := j.Lock()
+	st := tr.State
+	st.Activity = "Waiting for you: Run echo 11"
+	j.Add(native.Op{Op: "state", Session: &st})
+	err = j.Flush(tr.RawOff)
+	j.Unlock()
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.mu.Lock()
+	live, _ := s.findLocked(w.ID)
+	live.setPermissions(nil)
+	s.restoreStructuredLocked(live)
+	s.mu.Unlock()
+	if got := j.Snapshot(0).State.Activity; got != "Waiting for you (5)" {
+		t.Fatal(got)
+	}
+	a := newAPICaller(t, s)
+	for i, id := range []string{"9", "7", "11", "10", "8"} {
+		got, _ := s.Session(w.ID)
+		if got.Status != SessWaiting || len(got.Permissions) != 5-i || s.activity[w.ID] != fmt.Sprintf("Waiting for you (%d)", 5-i) {
+			t.Fatalf("step %d: %s, %+v, %s", i, got.Status, got.Permissions, s.activity[w.ID])
+		}
+		if i == 4 {
+			for _, bad := range []string{"request=", "request=%ZZ", "request=8&request=7"} {
+				if code, _ := a.do(a.owner, "POST", "/sessions/"+w.ID+"/approve?"+bad, nil); code == 200 {
+					t.Fatalf("invalid target accepted: %s", bad)
+				}
+			}
+		}
+		path := "/sessions/" + w.ID + "/approve?request=" + id
+		if code, msg := a.do(a.owner, "POST", path, nil); code != 200 {
+			t.Fatal(code, msg)
+		}
+		if code, _ := a.do(a.owner, "POST", path, nil); code == 200 {
+			t.Fatal("stale tap approved another request")
+		}
+		if cmds := commands(t, w); len(cmds) != i+1 || cmds[i].Request != id || cmds[i].Decision != "once" {
+			t.Fatal(cmds)
+		}
+		appendRaw(t, w, fmt.Sprintf(`{"n":%d,"kind":"reply","ok":true,"op":"permission","request":"%s","decision":"once"}`, i+7, id))
+		s.Pump()
+	}
+	if got, _ := s.Session(w.ID); got.Status == SessWaiting || got.PromptReq != "" {
+		t.Fatal(got.Status)
 	}
 }

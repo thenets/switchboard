@@ -270,7 +270,7 @@ final class HeldLine: Line {
         try await withCheckedThrowingContinuation { pending = $0 }
     }
     func finish(_ task: String) { pending?.resume(returning: task); pending = nil }
-    func answerStart(_ session: String, allow: Bool) async throws {}
+    func answer(_ request: CallRequest, allow: Bool) async throws {}
 }
 
 final class PacingLineTests: XCTestCase {

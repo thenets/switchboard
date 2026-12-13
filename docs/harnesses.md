@@ -276,9 +276,34 @@ switchboard machines default <test-machine> claude
 ## 6. Adapters: the same steps, results and approvals
 
 All three local harnesses use structured mode by default. Host workers
-always use the native relay. Claude uses default permissions and normal
-settings sources, Codex uses its untrusted approval policy, and opencode
-asks about shell commands, edits and web fetches. Both the native and
+always use the native relay. The default avoids stopping a whole turn
+for a batch of routine commands (TN-514).
+
+- **Codex**, on the host and in a container, starts with `on-request`,
+  `workspace-write` and network access. It can work in the project and
+  request escalation when it needs more access.
+- **Claude Code** on the host uses `acceptEdits` with local settings.
+  Claude decides which shell commands need approval. Its classifier-based
+  [auto mode](https://code.claude.com/docs/en/permission-modes) can deny
+  an action itself. Using `acceptEdits` keeps prompts available over stdio.
+- **OpenCode** on the host keeps its own [permission rules](https://opencode.ai/docs/permissions/).
+  The relay adds prompts for outside directories and common destructive
+  shell patterns including `rm`, `sudo`, hard resets, cleans and force pushes.
+  These patterns cannot detect every dangerous command.
+
+For stricter review on one server, copy the full agent definition to
+`~/.config/switchboard/agents/<name>.toml` and set
+`ask = ["bash", "edit", "webfetch"]` under `[structured]`. Restart the
+server and start a new worker. Host Claude uses manual mode with explicit
+ask rules for the selected tools. OpenCode asks for the selected actions.
+Codex treats any nonempty list as strict mode for the entire thread.
+
+Each pending permission appears in the session and in Needs you. The
+owner's call asks about each request individually. Clients send the
+URL-encoded `permissions[].request` as `?request=...` on approve or deny.
+A stale ID or an untargeted answer with several requests waiting fails.
+
+Both the native and
 container versions of `sb-relay` write `raw.jsonl`. The server
 folds it into the common items (docs/native-sessions.md §3.3) with
 `native.NewAdapter(harness)`. On a remote machine all run in the terminal,
@@ -293,7 +318,8 @@ commands with output and exit status, and file changes with diffs.
 `turn/interrupt`. Account notifications and initialization replies are
 excluded from the journal.
 
-With the built-in `ask = []`, the worker container provides isolation.
+With the built-in `ask = []`, the relay enables network access through
+`thread/start` using `config.sandbox_workspace_write.network_access`.
 A nonempty `ask` selects the CLI's untrusted policy with a read-only
 sandbox for the whole thread. Codex decides which actions require review.
 Command and file approval requests become the same approval cards as the

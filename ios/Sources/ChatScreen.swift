@@ -246,7 +246,7 @@ enum ChatBuilder {
         }
         if let reply = t.shownReply, !reply.isEmpty {
             out.append(.card(id: "c-\(t.id)", text: reply, voice: t.spoken))
-        } else if waiting, let summary = PromptSummary.text(s?.prompt_text), !summary.isEmpty {
+        } else if waiting, let s, s.pendingPermissions.isEmpty, let summary = PromptSummary.text(s.prompt_text), !summary.isEmpty {
             // No reply yet: what the agent said just above its question (chat.md §7.5 item 3).
             out.append(.card(id: "c-\(t.id)", text: summary, voice: false))
         } else if !waiting {
@@ -618,9 +618,17 @@ struct ChatScreen: View {
             }
             .padding(.leading, Theme.space4)
         case .chips(_, let session, let start):
-            QuickReplies(options: start ? [("Start it", true), ("Not yet", false)] : [("Allow", true), ("Deny", false)],
-                         busy: answering) { allow in
-                await answer(session, allow, prompt: start ? "start" : nil)
+            if let worker = sessions.byID[session], !worker.pendingPermissions.isEmpty {
+                ForEach(worker.pendingPermissions) { permission in
+                    PromptCard(session: worker, busy: answering, permission: permission) {
+                        await answer(session, $0, prompt: nil, request: permission.request)
+                    }
+                }
+            } else {
+                QuickReplies(options: start ? [("Start it", true), ("Not yet", false)] : [("Allow", true), ("Deny", false)],
+                             busy: answering) { allow in
+                    await answer(session, allow, prompt: start ? "start" : nil)
+                }
             }
         }
     }
@@ -796,11 +804,11 @@ struct ChatScreen: View {
         }
     }
 
-    private func answer(_ session: String, _ allow: Bool, prompt: String?) async {
+    private func answer(_ session: String, _ allow: Bool, prompt: String?, request: String? = nil) async {
         answering = true
         defer { answering = false }
         do {
-            try await api.answer(session: session, allow: allow, prompt: prompt)
+            try await api.answer(session: session, allow: allow, prompt: prompt, request: request)
             await load()
         } catch {
             self.error = error.localizedDescription

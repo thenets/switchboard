@@ -140,8 +140,14 @@ func readRaw(t *testing.T, path string) []map[string]any {
 
 func TestClaudeHostArgs(t *testing.T) {
 	t.Setenv("SWITCHBOARD_HOST_WORKER", "1")
+	strict := strings.Join(claudeArgs("s", "", []string{"bash", "edit", "webfetch"}), " ")
+	for _, want := range []string{"--permission-mode manual", `"Bash"`, `"Edit"`, `"WebFetch"`} {
+		if !strings.Contains(strict, want) {
+			t.Errorf("missing %s in %s", want, strict)
+		}
+	}
 	args := strings.Join(claudeArgs("s", "", nil), " ")
-	if strings.Contains(args, "setting-sources") || strings.Contains(args, "bypassPermissions") || !strings.Contains(args, "--permission-mode default") {
+	if strings.Contains(args, "setting-sources") || strings.Contains(args, "bypassPermissions") || !strings.Contains(args, "--permission-mode acceptEdits") {
 		t.Fatal(args)
 	}
 }

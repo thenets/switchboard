@@ -1029,11 +1029,22 @@ func (s *Server) Answer(ref string, allow bool) (string, error) {
 // "stop" answers the main session's request to close the session
 // (stop.go), and only "stop" does: a stop is never answered by accident.
 func (s *Server) AnswerPrompt(ref string, allow bool, expect string) (string, error) {
+	return s.answerPrompt(ref, allow, expect, "")
+}
+
+func (s *Server) answerPrompt(ref string, allow bool, expect, request string) (string, error) {
 	s.mu.Lock()
 	sess, err := s.findLocked(ref)
 	if err != nil {
 		s.mu.Unlock()
 		return "", err
+	}
+	if request != "" {
+		defer s.mu.Unlock()
+		if expect != "" || !sess.structured() || sess.Status != SessWaiting || sess.PendingStart {
+			return "", fmt.Errorf("permission is no longer waiting")
+		}
+		return s.answerStructuredLocked(sess, allow, request)
 	}
 	if expect == promptStop {
 		defer s.mu.Unlock()
@@ -1056,7 +1067,7 @@ func (s *Server) AnswerPrompt(ref string, allow bool, expect string) (string, er
 	}
 	if sess.structured() {
 		defer s.mu.Unlock()
-		return s.answerStructuredLocked(sess, allow)
+		return s.answerStructuredLocked(sess, allow, "")
 	}
 	p := s.cfg.Agents[sess.Agent].PromptByName(sess.Prompt)
 	if p == nil {
@@ -1619,7 +1630,7 @@ func (s *Server) endSession(sess *Session, status, code, taskStatus, why string)
 		sess.MainDevice = ""
 	}
 	sess.Status, sess.ExitCode, sess.Updated, sess.ActiveAt = status, code, time.Now(), time.Now()
-	sess.Prompt, sess.PromptTxt = "", ""
+	sess.setPermissions(nil)
 	sess.StopAsked, sess.StopWhy = nil, "" // nothing left to close
 	s.emit(Event{Type: "session.status", Session: sess.ID, Status: status, Text: why})
 	for _, t := range s.reg.Tasks {

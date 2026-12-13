@@ -241,7 +241,7 @@ func (s *Server) voiceApproval(ref, text string) (Task, bool) {
 	// replace this request with another permission between the two.
 	if len(workers) > 0 {
 		defer s.mu.Unlock()
-		if len(workers) != 1 || len(pending) > 0 {
+		if len(workers) != 1 || len(workers[0].Permissions) != 1 || len(pending) > 0 {
 			return s.voiceResultLocked(mainID, text, "ambiguous", "Several requests are waiting. Tap the one you mean.")
 		}
 		w := workers[0]
@@ -249,7 +249,7 @@ func (s *Server) voiceApproval(ref, text string) (Task, bool) {
 		if allow {
 			status, reply = "allow", "Approved the request from "+label(w)+"."
 		}
-		if _, err := s.answerStructuredLocked(w, allow); err != nil {
+		if _, err := s.answerStructuredLocked(w, allow, w.PromptReq); err != nil {
 			status, reply = "failed", "I couldn't answer the request from "+label(w)+"."
 		}
 		return s.voiceResultLocked(mainID, text, status, reply)

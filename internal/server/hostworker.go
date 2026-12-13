@@ -151,7 +151,10 @@ func (s *Server) launchHostWorker(sess *Session, def *agent.Def, env map[string]
 	if err := os.WriteFile(filepath.Join(sess.Outbox, "in.jsonl"), nil, 0600); err != nil {
 		return err
 	}
-	argv := []string{s.hostRelay(), def.Name, "--dir", sess.Dir, "--io", sess.Outbox, "--ask", "bash,edit,webfetch"}
+	argv := []string{s.hostRelay(), def.Name, "--dir", sess.Dir, "--io", sess.Outbox}
+	if def.Structured != nil && len(def.Structured.Ask) > 0 {
+		argv = append(argv, "--ask", strings.Join(def.Structured.Ask, ","))
+	}
 	if def.Name == "opencode" {
 		argv = append(argv, "--port", "0")
 	}

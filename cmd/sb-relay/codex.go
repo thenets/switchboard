@@ -188,9 +188,12 @@ func (c *codexRelay) receive(line []byte) error {
 			if err := c.enc.Encode(map[string]string{"method": "initialized"}); err != nil {
 				return err
 			}
-			params := map[string]any{"cwd": c.dir, "ephemeral": true, "approvalPolicy": "never", "sandbox": "danger-full-access"}
+			params := map[string]any{"cwd": c.dir, "ephemeral": true, "approvalPolicy": "on-request", "sandbox": "workspace-write"}
 			if c.ask {
 				params["approvalPolicy"], params["sandbox"] = "untrusted", "read-only"
+			} else {
+				// ThreadStartParams.config takes Codex config keys (0.177.4).
+				params["config"] = map[string]any{"sandbox_workspace_write": map[string]bool{"network_access": true}}
 			}
 			return c.enc.Encode(map[string]any{"id": "start", "method": "thread/start", "params": params})
 		case "start":
@@ -218,7 +221,12 @@ func (c *codexRelay) receive(line []byte) error {
 		if msg.Params.ThreadID != c.session {
 			return c.enc.Encode(map[string]any{"id": msg.ID, "result": map[string]string{"decision": "decline"}})
 		}
-		c.approvals[string(msg.ID)] = msg.ID
+		// Match the JSON spelling written by relay.write (e.g. & becomes \u0026).
+		key, err := json.Marshal(msg.ID)
+		if err != nil {
+			return err
+		}
+		c.approvals[string(key)] = msg.ID
 		fmt.Println("Codex requests approval. Answer on the phone.")
 	case "turn/started", "turn/completed", "item/agentMessage/delta", "item/plan/delta", "item/fileChange/patchUpdated":
 	case "item/started", "item/completed":

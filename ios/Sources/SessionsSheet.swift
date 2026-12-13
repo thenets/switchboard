@@ -336,6 +336,13 @@ private struct SessionSheetRow: View {
                                 .foregroundStyle(Theme.accentBright)
                                 .fixedSize(horizontal: false, vertical: true)
                         }
+                        ForEach(session.pendingPermissions) { permission in
+                            Text(permission.text.split(separator: "\n").first.map(String.init) ?? permission.name)
+                                .typeStyle(Typography.footnote)
+                                .foregroundStyle(Theme.textPrimary)
+                                .multilineTextAlignment(.leading)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
                         Text(session.placeLine())
                             .typeStyle(Typography.footnote)
                             .foregroundStyle(Theme.textSecondary)
@@ -748,7 +755,7 @@ struct SessionPage: View {
     private var bottom: some View {
         VStack(spacing: 0) {
             if let session, session.status == "waiting", !session.id.hasPrefix("sample-") {
-                PromptCard(session: session, busy: answering) { allow in await answer(allow) }
+                PromptCards(session: session, busy: answering) { allow, request in await answer(allow, request: request) }
             }
             if let error = error ?? voice.problem {
                 Text(error)
@@ -985,11 +992,11 @@ struct SessionPage: View {
         }
     }
 
-    private func answer(_ allow: Bool) async {
+    private func answer(_ allow: Bool, request: String?) async {
         answering = true
         defer { answering = false }
         do {
-            try await api.answer(session: sessionID, allow: allow)
+            try await api.answer(session: sessionID, allow: allow, request: request)
             await load()
         } catch {
             self.error = error.localizedDescription

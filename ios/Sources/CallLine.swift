@@ -66,8 +66,16 @@ final class ServerLine: Line {
         }
     }
 
-    func answerStart(_ session: String, allow: Bool) async throws {
-        try await api.answer(session: session, allow: allow, prompt: "start")
+    func answer(_ request: CallRequest, allow: Bool) async throws {
+        try await api.answer(session: request.session, allow: allow,
+                             prompt: request.permission == nil ? "start" : nil, request: request.permission?.request)
+    }
+
+    private func permissions(_ sessions: [AgentSession]) -> LineEvent {
+        switch target {
+        case .main: return .permissions(sessions.filter { !$0.pendingPermissions.isEmpty })
+        case let .task(_, channel): return .permissions(sessions.filter { $0.channel == channel && !$0.pendingPermissions.isEmpty })
+        }
     }
 
     func events() -> AsyncStream<LineEvent> {
@@ -122,6 +130,7 @@ final class ServerLine: Line {
             if let main = sessions.first(where: { $0.id == mainID }) {
                 cont.yield(.mainBusy(main.status == "busy"))
             }
+            cont.yield(permissions(sessions))
             for s in sessions where s.status == "waiting" && s.prompt == "start" {
                 cont.yield(.startPending(Self.request(s)))
             }
@@ -138,6 +147,7 @@ final class ServerLine: Line {
     /// session's tasks; there is no main session to be busy or start workers.
     private func resyncTask(_ plan: String, _ cont: AsyncStream<LineEvent>.Continuation) async {
         do {
+            if let sessions = try? await api.sessions() { cont.yield(permissions(sessions)) }
             let tasks = try await api.planMessages(plan).filter(\.isPlanning)
             mine.formUnion(tasks.map(\.id))
             let replied = tasks.filter { $0.status == "done" && !($0.reply ?? "").isEmpty }
@@ -160,6 +170,10 @@ final class ServerLine: Line {
             // A word list changed (docs/vocab.md): download it for the next listen.
             VocabCache.shared.changed(project: e.text ?? "")
             return []
+        }
+        if e.type == "session.permissions" || e.type == "session.answered",
+           let sessions = try? await api.sessions() {
+            return [permissions(sessions)]
         }
         if case .task = target {
             return Self.taskEvents(e, mine: mine)
@@ -229,7 +243,7 @@ final class ServerLine: Line {
         }
     }
 
-    static func request(_ s: AgentSession) -> StartRequest {
-        StartRequest(session: s.id, name: s.label, agent: s.agent, folder: s.folder)
+    static func request(_ s: AgentSession) -> CallRequest {
+        CallRequest(session: s.id, name: s.label, agent: s.agent, folder: s.folder)
     }
 }

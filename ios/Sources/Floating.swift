@@ -289,6 +289,9 @@ enum CardPreview: Equatable, Sendable {
             return .prose(items(native: NativeSample.transcript()))
         }
         if ChatDemo.floating && worker.id.hasPrefix("demo-") { return ChatDemo.floatPreview(worker.id) }
+        if !worker.pendingPermissions.isEmpty {
+            return .prose(worker.pendingPermissions.map { PreviewItem(kind: .summary, text: $0.text) })
+        }
         if worker.isStructured {
             // Never the terminal: its TUI is no preview of the work (§10).
             guard let t = try? await api.nativeTail(session: worker.id, tail: 24) else { return nil }
@@ -338,7 +341,7 @@ enum NeedsYou {
 
     static func title(_ w: AgentSession) -> String {
         switch w.status {
-        case "waiting": "Needs you"
+        case "waiting": w.pendingPermissions.count > 1 ? "Needs you (\(w.pendingPermissions.count))" : "Needs you"
         case "busy", "running", "starting": "Working"
         case "idle", "done": "Your turn"
         default: w.status.capitalized

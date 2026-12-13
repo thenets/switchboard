@@ -92,10 +92,10 @@ type Signal struct {
 
 // Prompt is a permission request, for the existing approve/deny flow.
 type Prompt struct {
-	Name    string // the permission's action: edit, bash, ...
-	Text    string // what is asked, with the diff or command
-	Request string // opencode's request id
-	Session string // the opencode session that asks
+	Name    string `json:"name"`              // the permission's action: edit, bash, ...
+	Text    string `json:"text"`              // what is asked, with the diff or command
+	Request string `json:"request"`           // harness request id
+	Session string `json:"session,omitempty"` // the opencode session that asks
 }
 
 // Sent tells the adapter what the server delivered, so the user message it
@@ -864,14 +864,15 @@ func (f *fold) permissionAsked(d map[string]any) {
 		}
 		item["files"] = out
 	}
+	text := capStr(title, maxField)
+	if p := strings.TrimSpace(preview); p != "" {
+		text += "\n\n" + capStr(p, 4000)
+	}
+	item["_prompt"] = text
 	f.addItem(item, parent)
 	st := f.t.State
 	st.Status = "waiting"
 	f.setState(st)
-	text := title
-	if p := strings.TrimSpace(preview); p != "" {
-		text += "\n\n" + capStr(p, 4000)
-	}
 	f.sig = append(f.sig, Signal{Kind: "waiting", Prompt: &Prompt{Name: action, Text: text, Request: req, Session: sid}})
 }
 
@@ -925,10 +926,13 @@ func (f *fold) permissionReplied(d map[string]any) {
 
 // ---- state ----
 
+// WaitingActivity is also used when reopening a journal from an older server.
+func WaitingActivity(count int) string { return fmt.Sprintf("Waiting for you (%d)", count) }
+
 // refreshState recounts the running helpers and jobs and the activity line.
 func (f *fold) refreshState() {
 	st := f.t.State
-	running := 0
+	running, waiting := 0, 0
 	activity := ""
 	for _, id := range f.t.Order {
 		it := f.t.Items[id]
@@ -946,9 +950,13 @@ func (f *fold) refreshState() {
 			}
 		case "permission":
 			if it.Str("status") == "waiting" {
-				activity = "Waiting for you: " + it.Str("title")
+				waiting++
 			}
 		}
+	}
+	if waiting > 0 {
+		st.Status = "waiting"
+		activity = WaitingActivity(waiting)
 	}
 	if activity == "" && st.Busy {
 		activity = "Working…"

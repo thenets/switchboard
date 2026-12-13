@@ -28,6 +28,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -142,39 +143,78 @@ func (s *Server) Journal(ref string) (*native.Journal, error) {
 
 // restoreStructuredLocked, after a restart, takes a live structured
 // session's status from its journal (not from a screen), with the
-// permission it still waits on, if any.
+// permissions it still waits on, if any.
 func (s *Server) restoreStructuredLocked(sess *Session) {
 	j, err := s.journalLocked(sess)
 	if err != nil {
 		return
 	}
-	snap := j.Snapshot(0)
-	switch snap.State.Status {
-	case "busy", "idle":
-		sess.Status = snap.State.Status
-	case "waiting":
-		sess.Status = SessBusy
-		for _, it := range snap.Items {
-			if it.Type() == "permission" && it.Str("status") == "waiting" {
-				sess.Status, sess.Prompt, sess.PromptTxt = SessWaiting, it.Str("action"), it.Str("title")
-				sess.PromptReq = it.Str("request")
+	tr := j.Lock()
+	defer j.Unlock()
+	switch tr.State.Status {
+	case "busy", "idle", "waiting":
+		sess.Status = tr.State.Status
+		sess.syncPermissions(tr)
+		if n := len(sess.Permissions); n > 0 && tr.State.Activity != native.WaitingActivity(n) {
+			st := tr.State
+			st.Activity = native.WaitingActivity(n)
+			j.Add(native.Op{Op: "state", Session: &st})
+			if err := j.Flush(tr.RawOff); err != nil {
+				fmt.Fprintln(os.Stderr, "switchboard: restoring activity of", sess.ID+":", err)
 			}
 		}
-		tr := j.Lock()
-		for _, id := range tr.Order {
-			if it := tr.Items[id]; it.Str("request") == sess.PromptReq {
-				sess.PromptSess = it.Str("_session")
-			}
-		}
-		j.Unlock()
+		s.activity[sess.ID] = tr.State.Activity
 	default:
-		sess.Status = SessStarting // the relay's ready line is still to come
+		sess.Status = SessStarting
 	}
 	for _, t := range s.reg.Tasks {
 		if t.Session == sess.ID && (t.Status == TaskRunning || t.Status == TaskWaiting) {
 			t.sawBusy = true // it was delivered before the restart
 		}
 	}
+}
+
+// The journal is authoritative, including replies from opencode's TUI.
+// Suppress already dispatched requests until their relay reply arrives.
+func (sess *Session) syncPermissions(tr *native.Transcript) {
+	for req, cmd := range sess.answering {
+		if tr.Get("p-"+req).Str("status") != "waiting" || tr.Get("err-"+cmd) != nil {
+			delete(sess.answering, req)
+		}
+	}
+	var pending []native.Prompt
+	if tr.State.Status == "waiting" {
+		for _, id := range tr.Order {
+			it := tr.Get(id)
+			if it.Type() != "permission" || it.Str("status") != "waiting" {
+				continue
+			}
+			req := it.Str("request")
+			if req == "" || sess.answering[req] != "" {
+				continue
+			}
+			text := it.Str("_prompt")
+			if text == "" {
+				text = it.Str("title")
+			}
+			pending = append(pending, native.Prompt{Name: it.Str("action"), Text: text, Request: req, Session: it.Str("_session")})
+		}
+	}
+	sess.setPermissions(pending)
+}
+
+func (sess *Session) setPermissions(pending []native.Prompt) {
+	sess.Permissions = pending
+	if len(pending) == 0 {
+		sess.Prompt, sess.PromptTxt, sess.PromptReq, sess.PromptSess = "", "", "", ""
+		if sess.Status == SessWaiting {
+			sess.Status = SessBusy
+		}
+		return
+	}
+	p := pending[0]
+	sess.Status = SessWaiting
+	sess.Prompt, sess.PromptTxt, sess.PromptReq, sess.PromptSess = p.Name, p.Text, p.Request, p.Session
 }
 
 // ---- reading the relay's stream ----
@@ -232,6 +272,14 @@ func (s *Server) pumpLocked(sess *Session) {
 			s.signalLocked(sess, sig)
 		}
 	}
+	if tr.State.Status == "waiting" || len(sess.Permissions) > 0 || len(sess.answering) > 0 {
+		before := sess.Permissions
+		sess.syncPermissions(tr)
+		if !slices.Equal(before, sess.Permissions) {
+			// One refresh per batch, also for replies from the TUI or a failed dispatch.
+			s.emit(Event{Type: "session.permissions", Session: sess.ID})
+		}
+	}
 	if act := tr.State.Activity; act != s.activity[sess.ID] {
 		s.activity[sess.ID] = act
 		s.jobActivityLocked(sess, act) // a voice job's step (pacing.go)
@@ -269,7 +317,6 @@ func (s *Server) signalLocked(sess *Session, sig native.Signal) {
 		}
 	case "waiting":
 		p := sig.Prompt
-		sess.Prompt, sess.PromptTxt, sess.PromptReq, sess.PromptSess = p.Name, p.Text, p.Request, p.Session
 		setStatus(SessWaiting)
 		s.emit(Event{Type: "session.prompt", Session: sess.ID, Status: p.Name, Text: p.Text,
 			Data: map[string]any{"tool": p.Name, "request": p.Request}})
@@ -396,25 +443,31 @@ func (s *Server) interruptStructuredLocked(sess *Session) error {
 
 // answerStructuredLocked answers the harness's permission request: allow
 // once, or reject.
-func (s *Server) answerStructuredLocked(sess *Session, allow bool) (string, error) {
-	if sess.PromptReq == "" {
-		return "", fmt.Errorf("session %s waits on nothing the agent asked", sess.ID)
+func (s *Server) answerStructuredLocked(sess *Session, allow bool, request string) (string, error) {
+	if request == "" && len(sess.Permissions) != 1 {
+		return "", fmt.Errorf("select a specific permission for session %s", sess.ID)
 	}
+	i := slices.IndexFunc(sess.Permissions, func(p native.Prompt) bool { return request == "" || p.Request == request })
+	if i < 0 {
+		return "", fmt.Errorf("permission is no longer waiting")
+	}
+	p := sess.Permissions[i]
 	decision, verb := "reject", "deny"
 	if allow {
 		decision, verb = "once", "allow"
 	}
-	name := sess.Prompt
-	err := s.commandLocked(sess, native.Command{ID: newID("c"), Op: "permission", Request: sess.PromptReq,
-		Session: sess.PromptSess, Decision: decision})
-	if err != nil {
+	cmd := native.Command{ID: newID("c"), Op: "permission", Request: p.Request, Session: p.Session, Decision: decision}
+	if err := s.commandLocked(sess, cmd); err != nil {
 		return "", err
 	}
-	// Busy until the stream confirms the reply.
-	sess.Status, sess.Prompt, sess.PromptTxt, sess.PromptReq, sess.PromptSess = SessBusy, "", "", "", ""
-	s.emit(Event{Type: "session.answered", Session: sess.ID, Status: verb, Text: name})
+	if sess.answering == nil {
+		sess.answering = make(map[string]string)
+	}
+	sess.answering[p.Request] = cmd.ID
+	sess.setPermissions(append(sess.Permissions[:i:i], sess.Permissions[i+1:]...))
+	s.emit(Event{Type: "session.answered", Session: sess.ID, Status: verb, Text: p.Name, Data: map[string]any{"request": p.Request}})
 	s.saveLocked()
-	return name, nil
+	return p.Name, nil
 }
 
 // StopBackground stops a background job of a structured session.

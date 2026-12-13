@@ -535,11 +535,12 @@ Deny (before, they only showed on the new worker's own screen).
 ## Answering worker permissions by voice
 
 Codex, Claude Code and opencode publish permission cards on the worker.
-The call announces them as progress. Say "allow" or "deny" to main when
-one request is pending. The server applies the same decision words as
-the start prompt and sends the answer to the worker's relay. Bare "yes"
-and "sim" cannot grant worker permissions. If several requests are
-waiting, tap the intended card.
+The owner's call reads each pending request in turn, including after
+reconnecting. Say "allow" or "deny" to answer the specific request just
+read. A tap on another card leaves the current question open. Task calls
+only include workers in the task's channel. Outside a spoken question,
+a short decision sent to main can answer a single unambiguous non-channel
+worker request. Bare "yes" and "sim" cannot grant worker permissions.
 
 ## Ending the call
 

@@ -46,7 +46,8 @@ enum LineEvent: Equatable, Sendable {
     case taskClosed(task: String, status: String, note: String, spoken: Bool)
     /// The main session itself is working (its screen shows busy).
     case mainBusy(Bool)
-    case startPending(StartRequest)
+    case permissions([AgentSession])
+    case startPending(CallRequest)
     case startResolved(session: String)
     case connected(Bool)
     /// Luiz said goodbye (`voice.end`): the server's closing line is the
@@ -75,11 +76,13 @@ struct Utterance: Equatable, Sendable {
     var aboutStarts: Set<String> = []
 }
 
-struct StartRequest: Equatable, Sendable {
+struct CallRequest: Equatable, Sendable {
     let session: String
     let name: String
     let agent: String
     let folder: String
+    var permission: WorkerPermission? = nil
+    var key: String { permission.map { "\(session)/\($0.request)" } ?? session }
 }
 
 @MainActor protocol Line: AnyObject {
@@ -88,7 +91,7 @@ struct StartRequest: Equatable, Sendable {
     /// turn he began by talking over a reply (the server tells the main
     /// session the replies to his earlier messages weren't read aloud).
     func send(_ text: String, interrupted: Bool) async throws -> String
-    func answerStart(_ session: String, allow: Bool) async throws
+    func answer(_ request: CallRequest, allow: Bool) async throws
 }
 
 @MainActor @Observable
@@ -160,9 +163,9 @@ final class CallController {
     /// A job older than this doesn't hold the idle hang-up off.
     var jobLimit: TimeInterval = 1800
     private var mainBusy = false
-    private var starts: [StartRequest] = []
-    private var askedStarts: Set<String> = []
-    /// The start `ask()` is asking about now.
+    private var requests: [CallRequest] = []
+    private var askedRequests: Set<String> = []
+    /// The request `ask()` is asking about now.
     private var askingNow: String?
     private var lastActivity: Date
     private var listenNow = false
@@ -308,7 +311,7 @@ final class CallController {
             // The answer supersedes queued updates, and its own
             // acknowledgment if that hasn't been said yet.
             toSay.removeAll { $0.kind == .progress || ($0.kind == .ack && $0.task == task) }
-            let about = Self.mentionsApproval(text) ? Set(starts.map(\.session)) : []
+            let about = Self.mentionsApproval(text) ? Set(requests.filter { $0.permission == nil }.map(\.session)) : []
             toSay.append(Utterance(text: text, task: task, kind: .reply, aboutStarts: about))
             lastActivity = now()
         case let .ack(task, text):
@@ -352,16 +355,25 @@ final class CallController {
             }
         case let .mainBusy(busy):
             mainBusy = busy
-        case let .startPending(req):
-            if !starts.contains(where: { $0.session == req.session }) { starts.append(req) }
-        case let .startResolved(session):
-            startAnswered(session)
-            // Answered on the screen while the call asks about it (TN-497):
-            // the question is over, stop it and its listen.
-            if phase == .asking, askingNow == session {
-                mouth.stop()
-                ear.stop()
+        case let .permissions(workers):
+            let pending = workers.flatMap { worker in
+                worker.pendingPermissions.map {
+                    CallRequest(session: worker.id, name: worker.label, agent: worker.agent,
+                                 folder: worker.folder, permission: $0)
+                }
             }
+            let keys = Set(pending.map(\.key))
+            for req in requests where req.permission != nil && !keys.contains(req.key) {
+                resolve(req.key)
+            }
+            for req in pending where !requests.contains(where: { $0.key == req.key }) {
+                requests.append(req)
+            }
+        case let .startPending(req):
+            if !requests.contains(where: { $0.key == req.key }) { requests.append(req) }
+        case let .startResolved(session):
+            for req in requests where req.session == session && req.permission != nil { resolve(req.key) }
+            resolve(session)
         case let .connected(up):
             online = up
             problem = up ? nil : "Reconnecting to the server…"
@@ -407,24 +419,27 @@ final class CallController {
     private func resumeIfNeeded() {
         // Something to say while the microphone waits for words: take the
         // turn (not from a barge-in: his first words may not be in yet).
-        if phase == .listening, partial.isEmpty, !bargedIn, !toSay.isEmpty || pendingStart != nil || closing {
+        if phase == .listening, partial.isEmpty, !bargedIn, !toSay.isEmpty || pendingRequest != nil || closing {
             ear.stop()
         }
         wake()
     }
 
-    /// A start was answered (a tap, or his voice): it is no longer pending,
-    /// and replies held about it are stale (TN-496: "tap Allow" read out
-    /// after the worker was already running).
-    private func startAnswered(_ session: String) {
-        starts.removeAll { $0.session == session }
+    /// Stop speaking or listening only for the question that was answered.
+    /// Drop queued reminders about an already resolved start (TN-496).
+    private func resolve(_ key: String) {
+        requests.removeAll { $0.key == key }
+        if phase == .asking, askingNow == key {
+            mouth.stop()
+            ear.stop()
+        }
         let before = toSay.count
-        toSay.removeAll { $0.aboutStarts.contains(session) }
-        if toSay.count != before { Diag.log("call.stale_dropped", ["session": session, "dropped": before - toSay.count]) }
+        toSay.removeAll { $0.aboutStarts.contains(key) }
+        if toSay.count != before { Diag.log("call.stale_dropped", ["session": key, "dropped": before - toSay.count]) }
     }
 
-    private var pendingStart: StartRequest? {
-        approveByVoice ? starts.first { !askedStarts.contains($0.session) } : nil
+    private var pendingRequest: CallRequest? {
+        approveByVoice ? requests.first { !askedRequests.contains($0.key) } : nil
     }
 
     // MARK: the loop
@@ -462,7 +477,7 @@ final class CallController {
                 end()
                 break
             }
-            if let req = pendingStart {
+            if let req = pendingRequest {
                 await ask(req)
                 continue
             }
@@ -584,18 +599,23 @@ final class CallController {
         }
     }
 
-    /// Approving a worker start by voice: only the exact words count here.
+    /// Answering a worker request by voice: only the exact words count here.
     /// Anything else he says is his turn, sent to the main session like any
     /// other (TN-495: a task given with the start was dropped); the server
     /// still takes a short "allow" there as approval (stop.go).
-    private func ask(_ req: StartRequest) async {
-        askedStarts.insert(req.session)
-        askingNow = req.session
+    private func ask(_ req: CallRequest) async {
+        askedRequests.insert(req.key)
+        askingNow = req.key
         defer { askingNow = nil }
         phase = .asking
         let what = req.name == req.folder ? req.name : "\(req.name), in \(req.folder),"
-        await mouth.say("The main session wants to start \(req.agent) for \(what). Say allow or deny.")
-        guard phase != .ended, starts.contains(where: { $0.session == req.session }) else { return }
+        if let permission = req.permission {
+            let summary = permission.text.components(separatedBy: "\n\n").first ?? permission.name
+            await mouth.say("\(req.agent) for \(what) asks for permission. \(summary). Say allow or deny.")
+        } else {
+            await mouth.say("The main session wants to start \(req.agent) for \(what). Say allow or deny.")
+        }
+        guard phase != .ended, requests.contains(where: { $0.key == req.key }) else { return }
         phase = .asking
         partial = ""
         let heard = await ear.listen { [weak self] words in self?.partial = words }
@@ -604,7 +624,7 @@ final class CallController {
         guard phase != .ended else { return }
         // Answered on the screen while he spoke (TN-497): nothing to say
         // about it; a decision word is moot, anything else is his turn.
-        let open = starts.contains { $0.session == req.session }
+        let open = requests.contains { $0.key == req.key }
         guard case let .said(text) = heard else {
             if heard == .silence, open { await mouth.say("I'll leave it on the screen.") }
             return
@@ -622,8 +642,8 @@ final class CallController {
                 return
             }
             do {
-                try await line.answerStart(req.session, allow: allow)
-                startAnswered(req.session)
+                try await line.answer(req, allow: allow)
+                resolve(req.key)
                 await mouth.say(allow ? "Approved." : "Denied.")
             } catch {
                 await mouth.say("That didn't go through: \(error.localizedDescription)")

@@ -226,8 +226,8 @@ struct ChannelView: View {
                 BusyBar(task: running) { await op("stop") }
             }
             ForEach(sessions.filter { $0.isLive && $0.status == "waiting" }) { s in
-                PromptCard(session: s, busy: answering) { allow in
-                    await answer(s.id, allow)
+                PromptCards(session: s, busy: answering) { allow, request in
+                    await answer(s.id, allow, request: request)
                 }
             }
             if let message = error ?? notice {
@@ -354,11 +354,11 @@ struct ChannelView: View {
         }
     }
 
-    private func answer(_ session: String, _ allow: Bool) async {
+    private func answer(_ session: String, _ allow: Bool, request: String?) async {
         answering = true
         defer { answering = false }
         do {
-            try await api.answer(session: session, allow: allow)
+            try await api.answer(session: session, allow: allow, request: request)
             await load()
         } catch {
             self.error = error.localizedDescription

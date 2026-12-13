@@ -62,3 +62,16 @@ func TestCodexThread(t *testing.T) {
 		t.Fatal("interrupt")
 	}
 }
+
+func TestCodexDefaultPolicy(t *testing.T) {
+	var in bytes.Buffer
+	c := newCodexRelay(&relay{dir: "/work"}, &in)
+	if err := c.receive([]byte(`{"id":"init","result":{}}`)); err != nil {
+		t.Fatal(err)
+	}
+	for _, field := range []string{`"approvalPolicy":"on-request"`, `"sandbox":"workspace-write"`, `"config":{"sandbox_workspace_write":{"network_access":true}}`} {
+		if !bytes.Contains(in.Bytes(), []byte(field)) {
+			t.Errorf("missing %s in %s", field, in.String())
+		}
+	}
+}

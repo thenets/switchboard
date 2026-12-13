@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"net/url"
 	"slices"
 	"strconv"
 	"strings"
@@ -321,7 +322,12 @@ func (s *Server) Handler() http.Handler {
 	})
 	answer := func(allow bool) http.HandlerFunc {
 		return func(w http.ResponseWriter, r *http.Request) {
-			p, err := s.AnswerPrompt(r.PathValue("id"), allow, r.URL.Query().Get("prompt"))
+			q, err := url.ParseQuery(r.URL.RawQuery)
+			if err != nil || len(q["prompt"]) > 1 || (q.Has("request") && (len(q["request"]) != 1 || q.Get("request") == "" || q.Has("prompt"))) {
+				fail(w, http.StatusBadRequest, errors.New("invalid approval target"))
+				return
+			}
+			p, err := s.answerPrompt(r.PathValue("id"), allow, q.Get("prompt"), q.Get("request"))
 			reply(w, map[string]string{"prompt": p}, err)
 		}
 	}

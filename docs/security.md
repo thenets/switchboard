@@ -4,7 +4,7 @@ Every connection between a client and the server is TLS, at home and away,
 and only paired devices get past it. This page says how, what is tested,
 and what to check by hand.
 
-## Local worker access
+## Local worker access (TN-506, TN-514)
 
 Workers use containers by default. Only the owner can select
 `switchboard machines isolation this host`. This applies to new workers
@@ -16,6 +16,19 @@ including `~/.ssh`, sign-ins and private projects, and reach the Mac,
 LAN and internet. There is no Switchboard firewall or container. Only
 the harness's own approval prompts stand between a request and an action.
 The harness may allow actions without a prompt. Use trusted projects only.
+
+New host workers no longer request blanket confirmation for commands,
+edits and web fetches. Parallel routine prompts could stall a worker.
+Codex uses workspace-write with network access and on-request escalation
+in both isolation modes. Claude Code accepts edits and retains its shell
+checks. OpenCode uses its own rules plus prompts for outside directories
+and selected destructive shell patterns. These checks can miss dangerous
+operations, including changes inside the workspace and network transfers.
+
+For stricter checks set `ask = ["bash", "edit", "webfetch"]` in the
+agent's `[structured]` table on this machine (see [harnesses](harnesses.md#6-adapters-the-same-steps-results-and-approvals)).
+Codex then uses untrusted approval with a read-only sandbox. Each
+permission needs its own decision, including when several arrive at once.
 
 Run `switchboard machines isolation this container` to switch back. Stop
 existing host workers separately. The main session stays in its container

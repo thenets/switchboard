@@ -611,14 +611,15 @@ func (f *cfold) controlRequest(e ccEvent) {
 			preview += "\n" + str(x.(map[string]any), "patch")
 		}
 	}
+	text := capStr(title, maxField)
+	if p := strings.TrimSpace(preview); p != "" {
+		text += "\n\n" + capStr(p, 4000)
+	}
+	item["_prompt"] = text
 	f.addItem(item, parent)
 	st := f.t.State
 	st.Status = "waiting"
 	f.setState(st)
-	text := title
-	if p := strings.TrimSpace(preview); p != "" {
-		text += "\n\n" + capStr(p, 4000)
-	}
 	f.sig = append(f.sig, Signal{Kind: "waiting", Prompt: &Prompt{Name: action, Text: text, Request: e.RequestID}})
 }
 

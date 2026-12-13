@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"switchboard/internal/fsutil"
+	"switchboard/internal/native"
 	"switchboard/internal/redact"
 )
 
@@ -109,6 +110,9 @@ type Session struct {
 	Harness        string `json:"harness,omitempty"`
 	HarnessSession string `json:"harness_session,omitempty"`
 	HarnessVersion string `json:"harness_version,omitempty"`
+	// Published as an immutable snapshot. Older clients see the first prompt.
+	Permissions []native.Prompt   `json:"permissions,omitempty"`
+	answering   map[string]string // request -> relay command awaiting confirmation
 	// PromptReq and PromptSess: the harness's permission request the
 	// session waits on, and the harness session that asked.
 	PromptReq  string `json:"prompt_request,omitempty"`

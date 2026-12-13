@@ -211,8 +211,21 @@ func (r *relay) version() string {
 
 func (r *relay) createSession(ask []string) error {
 	perms := []map[string]string{}
+	askFor := func(action, resource string) {
+		perms = append(perms, map[string]string{"action": action, "resource": resource, "effect": "ask"})
+		// The agent TOML uses bash. OpenCode v2 calls the action shell.
+		if action == "bash" {
+			perms = append(perms, map[string]string{"action": "shell", "resource": resource, "effect": "ask"})
+		}
+	}
+	if os.Getenv("SWITCHBOARD_HOST_WORKER") == "1" {
+		askFor("external_directory", "*")
+		for _, pattern := range []string{"rm *", "sudo *", "git reset --hard*", "git clean *", "git push *--force*", "git push -f *"} {
+			askFor("bash", pattern)
+		}
+	}
 	for _, a := range ask {
-		perms = append(perms, map[string]string{"action": a, "resource": "*", "effect": "ask"})
+		askFor(a, "*")
 	}
 	code, body, err := r.call("POST", "/api/session", map[string]any{
 		"location": map[string]string{"directory": r.dir}, "permissions": perms})

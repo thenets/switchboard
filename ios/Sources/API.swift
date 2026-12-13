@@ -4,6 +4,13 @@ import Observation
 import os
 import Security
 
+struct WorkerPermission: Decodable, Identifiable, Hashable, Sendable {
+    let request: String
+    let name: String
+    let text: String
+    var id: String { request }
+}
+
 struct AgentSession: Decodable, Identifiable, Hashable, Sendable {
     let id: String
     let name: String?
@@ -12,6 +19,10 @@ struct AgentSession: Decodable, Identifiable, Hashable, Sendable {
     let status: String
     let prompt: String?
     let prompt_text: String?
+    var permissions: [WorkerPermission]? = nil
+    var pendingPermissions: [WorkerPermission] {
+        status == "waiting" ? permissions ?? [] : []
+    }
     /// The channel it works for (nil: the main session's own worker).
     var channel: String? = nil
     /// The server is still starting it: no terminal yet.
@@ -255,8 +266,17 @@ struct API: Sendable {
     }
 
     /// `prompt` set: answers only if the session still waits on that prompt.
-    func answer(session: String, allow: Bool, prompt: String? = nil) async throws {
-        let query = prompt.map { "?prompt=\($0)" } ?? ""
+    func answer(session: String, allow: Bool, prompt: String? = nil, request: String? = nil) async throws {
+        let query: String
+        if let request {
+            // Codex string IDs include their JSON quotes and may contain +, & or #.
+            guard !request.isEmpty, let id = request.addingPercentEncoding(withAllowedCharacters: .alphanumerics) else {
+                throw APIError(message: "Invalid permission request.")
+            }
+            query = "?request=\(id)"
+        } else {
+            query = prompt.map { "?prompt=\($0)" } ?? ""
+        }
         let _: [String: String] = try await call("POST", "/sessions/\(session)/\(allow ? "approve" : "deny")\(query)")
     }
 

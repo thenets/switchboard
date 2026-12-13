@@ -71,8 +71,14 @@ final class FakeLine: Line {
         return "t\(sent.count)"
     }
 
-    func answerStart(_ session: String, allow: Bool) async throws {
-        answers.append((session, allow))
+    private(set) var permissionAnswers: [(String, Bool)] = []
+
+    func answer(_ request: CallRequest, allow: Bool) async throws {
+        if let permission = request.permission {
+            permissionAnswers.append((permission.request, allow))
+        } else {
+            answers.append((request.session, allow))
+        }
     }
 }
 
@@ -232,10 +238,26 @@ final class CallTests: XCTestCase {
         await until("listening") { [self] in ear.parkedNow }
     }
 
+    func testParallelPermissionsByVoice() async throws {
+        let data = Data(#"{"id":"w","agent":"codex","dir":"/work","status":"waiting","permissions":[{"request":"7","name":"bash","text":"Run pwd"},{"request":"8","name":"bash","text":"Run ls"}]}"#.utf8)
+        let worker = try JSONDecoder().decode(AgentSession.self, from: data)
+        call.start()
+        await until("listening") { [self] in ear.parkedNow }
+        line.push(.permissions([worker]))
+        await until("first") { [self] in mouth.said.last?.contains("Run pwd") == true && ear.parkedNow }
+        ear.say("Deny")
+        await until("second") { [self] in mouth.said.last?.contains("Run ls") == true && ear.parkedNow }
+        ear.say("Allow")
+        await until("answered both") { [self] in line.permissionAnswers.count == 2 }
+        XCTAssertEqual(line.permissionAnswers.map { $0.0 }, ["7", "8"])
+        XCTAssertEqual(line.permissionAnswers.map { $0.1 }, [false, true])
+        XCTAssertTrue(line.sent.isEmpty)
+    }
+
     func testApproveAStartByVoice() async {
         call.start()
         await until("listening") { [self] in ear.parkedNow }
-        line.push(.startPending(StartRequest(session: "s1", name: "scratch", agent: "opencode", folder: "switchboard-demo")))
+        line.push(.startPending(CallRequest(session: "s1", name: "scratch", agent: "opencode", folder: "switchboard-demo")))
         await until("asked") { [self] in mouth.said.first?.contains("Say allow or deny") == true && ear.parkedNow }
         ear.say("Approve.")
         await until("approved") { [self] in line.answers.count == 1 }
@@ -248,7 +270,7 @@ final class CallTests: XCTestCase {
     func testOnlyExactWordsApprove() async {
         call.start()
         await until("listening") { [self] in ear.parkedNow }
-        line.push(.startPending(StartRequest(session: "s1", name: "w", agent: "opencode", folder: "w")))
+        line.push(.startPending(CallRequest(session: "s1", name: "w", agent: "opencode", folder: "w")))
         await until("asked") { [self] in mouth.said.count == 1 && ear.parkedNow }
         // Not a decision on the phone: it goes to the main session as a turn
         // (the server judges short approvals from the words, stop.go).
@@ -268,7 +290,7 @@ final class CallTests: XCTestCase {
     func testSpeechDuringAnApprovalReachesTheMainSession() async {
         call.start()
         await until("listening") { [self] in ear.parkedNow }
-        line.push(.startPending(StartRequest(session: "s1", name: "api", agent: "claude", folder: "api")))
+        line.push(.startPending(CallRequest(session: "s1", name: "api", agent: "claude", folder: "api")))
         await until("asked") { [self] in mouth.said.count == 1 && ear.parkedNow }
         ear.say("It should fix the login bug in the API")
         await until("sent") { [self] in line.sent == ["It should fix the login bug in the API"] }
@@ -282,7 +304,7 @@ final class CallTests: XCTestCase {
     func testATapOnAllowEndsTheQuestion() async {
         call.start()
         await until("listening") { [self] in ear.parkedNow }
-        line.push(.startPending(StartRequest(session: "s1", name: "api", agent: "claude", folder: "api")))
+        line.push(.startPending(CallRequest(session: "s1", name: "api", agent: "claude", folder: "api")))
         await until("asked") { [self] in mouth.said.count == 1 && ear.parkedNow && call.phase == .asking }
         line.push(.startResolved(session: "s1"))
         await until("a new listen") { [self] in ear.listens == 3 && ear.parkedNow && call.phase == .listening }
@@ -296,7 +318,7 @@ final class CallTests: XCTestCase {
     func testAllowApprovesAStart() async {
         call.start()
         await until("listening") { [self] in ear.parkedNow }
-        line.push(.startPending(StartRequest(session: "s1", name: "api", agent: "claude", folder: "api")))
+        line.push(.startPending(CallRequest(session: "s1", name: "api", agent: "claude", folder: "api")))
         await until("asked") { [self] in mouth.said.count == 1 && ear.parkedNow }
         ear.say("Allow.")
         await until("approved") { [self] in line.answers.count == 1 }
@@ -309,7 +331,7 @@ final class CallTests: XCTestCase {
     func testAQueuedReplyAboutAnAnsweredStartIsNotSaid() async {
         call.start()
         await until("listening") { [self] in ear.parkedNow }
-        line.push(.startPending(StartRequest(session: "s1", name: "api", agent: "claude", folder: "api")))
+        line.push(.startPending(CallRequest(session: "s1", name: "api", agent: "claude", folder: "api")))
         await until("asked") { [self] in mouth.said.count == 1 && ear.parkedNow && call.phase == .asking }
         line.push(.reply(task: "u1", text: "It worked this time. Tap Allow or say allow."))
         line.push(.reply(task: "u2", text: "Vita finished its tests."))
@@ -324,7 +346,7 @@ final class CallTests: XCTestCase {
     func testAQueuedReplyAboutAStartApprovedByVoiceIsNotSaid() async {
         call.start()
         await until("listening") { [self] in ear.parkedNow }
-        line.push(.startPending(StartRequest(session: "s1", name: "api", agent: "claude", folder: "api")))
+        line.push(.startPending(CallRequest(session: "s1", name: "api", agent: "claude", folder: "api")))
         await until("asked") { [self] in mouth.said.count == 1 && ear.parkedNow && call.phase == .asking }
         line.push(.reply(task: "u1", text: "The start is waiting for your approval."))
         try? await Task.sleep(for: .milliseconds(20))
