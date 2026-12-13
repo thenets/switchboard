@@ -155,6 +155,60 @@ final class CallTests: XCTestCase {
         XCTAssertEqual(mouth.said, ["Once."])
     }
 
+    func testDoneBeforeReplyStillReadsTheAnswer() async {
+        call.start()
+        call.handle(.taskOpened(task: "t1"))
+        call.handle(.taskClosed(task: "t1", status: "done", note: "Ready.", spoken: false))
+        call.handle(.jobDone(task: "t1"))
+        try? await Task.sleep(for: .milliseconds(50))
+        call.handle(.reply(task: "t1", text: "Ready."))
+        await until("answer") { [self] in !mouth.said.isEmpty }
+        XCTAssertEqual(mouth.said, ["Ready."])
+    }
+
+    func testLateWaitForResultAllowsAnotherTaskToAnswer() async {
+        call.start()
+        call.handle(.taskOpened(task: "t1"))
+        call.handle(.taskClosed(task: "t1", status: "done", note: "", spoken: false))
+        call.handle(.later(task: "t1"))
+        try? await Task.sleep(for: .seconds(1))
+        call.handle(.reply(task: "t2", text: "Built."))
+        call.handle(.jobDone(task: "t1"))
+        await until("result") { [self] in mouth.said.last == "Built." }
+        XCTAssertEqual(mouth.said, ["Built."])
+    }
+
+    func testReplyReplacesFallbackQueuedDuringAnInterruption() async {
+        call.start()
+        call.interruption(began: true)
+        call.handle(.taskOpened(task: "t1"))
+        call.handle(.taskClosed(task: "t1", status: "done", note: "", spoken: false))
+        try? await Task.sleep(for: .seconds(1))
+        call.handle(.reply(task: "t1", text: "Ready."))
+        call.interruption(began: false)
+        await until("answer") { [self] in !mouth.said.isEmpty }
+        XCTAssertEqual(mouth.said, ["Ready."])
+    }
+
+    func testResultFollowsNoteAloneSuppressesFallback() async {
+        call.start()
+        call.handle(.taskOpened(task: "t1"))
+        call.handle(.taskClosed(task: "t1", status: "done", note: "result follows: building", spoken: false))
+        try? await Task.sleep(for: .seconds(1))
+        XCTAssertTrue(mouth.said.isEmpty)
+    }
+
+    func testDoneWithoutReplyWaitsThenReportsOnlyThatTask() async {
+        call.start()
+        call.handle(.taskOpened(task: "t1"))
+        call.handle(.taskClosed(task: "t1", status: "done", note: "", spoken: false))
+        call.handle(.reply(task: "t2", text: "Other answer."))
+        await until("first line") { [self] in !mouth.said.isEmpty }
+        XCTAssertEqual(mouth.said, ["Other answer."])
+        await until("missing answer") { [self] in mouth.said.count == 2 }
+        XCTAssertEqual(mouth.said, ["Other answer.", "No spoken answer came back."])
+    }
+
     func testTurnEndingWithoutAReplyIsSaid() async {
         ear.script = [.said("Do the thing")]
         call.start()

@@ -42,7 +42,7 @@ enum LineEvent: Equatable, Sendable {
     case reply(task: String, text: String)
     /// A main-session task is open (queued or running).
     case taskOpened(task: String)
-    /// It ended; `spoken` false means with no reply (`note` says why).
+    /// It ended. The reply can still arrive separately as `speak`.
     case taskClosed(task: String, status: String, note: String, spoken: Bool)
     /// The main session itself is working (its screen shows busy).
     case mainBusy(Bool)
@@ -66,7 +66,7 @@ enum LineEvent: Equatable, Sendable {
 
 /// One line to say, and what it is: the queue treats them differently.
 struct Utterance: Equatable, Sendable {
-    enum Kind: String, Sendable { case reply, ack, progress, note }
+    enum Kind: String, Sendable { case reply, ack, progress, note, noAnswer }
     let text: String
     var task: String? = nil
     var kind: Kind = .note
@@ -152,6 +152,9 @@ final class CallController {
     private var staleTasks: Set<String> = []
     /// Tasks the main session closed with wait_for_result.
     private var laterTasks: Set<String> = []
+    /// A fallback isn't an answer. Even after it plays, accept a late
+    /// reply once, without letting a replayed open event trigger another fallback.
+    private var closedWithoutReply: Set<String> = []
     /// Open jobs (acknowledged work), by task, with when they opened.
     private var jobs: [String: Date] = [:]
     /// A job older than this doesn't hold the idle hang-up off.
@@ -209,6 +212,7 @@ final class CallController {
     func end() {
         guard phase != .ended else { return }
         phase = .ended
+        closedWithoutReply.removeAll()
         feed?.cancel()
         ear.stop()
         mouth.stop()
@@ -241,6 +245,8 @@ final class CallController {
         Diag.log("call.barge_in", ["phase": "\(phase)", "dropped": toSay.count, "open": openTasks.count])
         guard phase == .speaking else { return }
         toSay.removeAll()
+        spokenTasks.formUnion(closedWithoutReply)
+        closedWithoutReply.removeAll()
         spokenTasks.formUnion(sentTasks)
         spokenTasks.formUnion(openTasks)
         staleTasks.formUnion(sentTasks)
@@ -293,6 +299,7 @@ final class CallController {
         case let .reply(task, text):
             Diag.log("call.reply", ["task": task, "skipped": spokenTasks.contains(task) || text.isEmpty, "queued": toSay.count, "phase": "\(phase)"], text: text)
             guard !spokenTasks.contains(task), !text.isEmpty else { return }
+            cancelNoAnswer(task)
             spokenTasks.insert(task)
             // A reply finishes its task on the server (`speak`), so the call
             // doesn't wait for a `task.done` a dropped stream may never bring.
@@ -324,21 +331,24 @@ final class CallController {
             toSay.removeAll { $0.kind == .progress }
             toSay.append(Utterance(text: text, task: task, kind: .progress))
         case let .later(task):
-            laterTasks.insert(task)
-            openTasks.remove(task)
-            if jobs[task] == nil, acked.contains(task) { jobs[task] = now() }
+            expectResult(task)
         case let .jobDone(task):
             jobs[task] = nil
             toSay.removeAll { $0.kind == .progress && $0.task == task }
         case let .taskOpened(task):
-            if !spokenTasks.contains(task) { openTasks.insert(task) }
+            markOpen(task)
         case let .taskClosed(task, status, note, spoken):
             let wasOpen = openTasks.remove(task) != nil
-            if !spoken, wasOpen, !spokenTasks.contains(task), !laterTasks.contains(task) {
-                spokenTasks.insert(task)
-                jobs[task] = nil
-                toSay.append(Utterance(text: status == "done" ? "No spoken answer came back." : "That didn't work: \(note)",
-                                       task: task, kind: .reply))
+            if status == "done", note.hasPrefix("result follows:") {
+                expectResult(task)
+            } else if !spoken, wasOpen, !spokenTasks.contains(task), !laterTasks.contains(task) {
+                if status == "done" {
+                    waitForReply(task)
+                } else {
+                    spokenTasks.insert(task)
+                    jobs[task] = nil
+                    toSay.append(Utterance(text: "That didn't work: \(note)", task: task, kind: .reply))
+                }
             }
         case let .mainBusy(busy):
             mainBusy = busy
@@ -361,6 +371,40 @@ final class CallController {
             closing = true
             openTasks.remove(task)
         }
+        resumeIfNeeded()
+    }
+
+    private func markOpen(_ task: String) {
+        // A delayed send response or resync must not reopen a closed turn.
+        if !spokenTasks.contains(task), !laterTasks.contains(task), !closedWithoutReply.contains(task) {
+            openTasks.insert(task)
+        }
+    }
+
+    private func expectResult(_ task: String) {
+        cancelNoAnswer(task)
+        openTasks.remove(task)
+        if laterTasks.insert(task).inserted, jobs[task] == nil, acked.contains(task) { jobs[task] = now() }
+    }
+
+    private func cancelNoAnswer(_ task: String) {
+        closedWithoutReply.remove(task)
+        toSay.removeAll { $0.kind == .noAnswer && $0.task == task }
+    }
+
+    private func waitForReply(_ task: String) {
+        closedWithoutReply.insert(task)
+        Task { [weak self] in
+            try? await Task.sleep(for: .milliseconds(750))
+            guard let self, closedWithoutReply.contains(task), !spokenTasks.contains(task), phase != .ended else { return }
+            jobs[task] = nil
+            // Keep it replaceable while the microphone or another line holds the turn.
+            toSay.append(Utterance(text: "No spoken answer came back.", task: task, kind: .noAnswer))
+            resumeIfNeeded()
+        }
+    }
+
+    private func resumeIfNeeded() {
         // Something to say while the microphone waits for words: take the
         // turn (not from a barge-in: his first words may not be in yet).
         if phase == .listening, partial.isEmpty, !bargedIn, !toSay.isEmpty || pendingStart != nil || closing {
@@ -523,8 +567,8 @@ final class CallController {
                     // every turn before the cut, its replies are stale.
                     spokenTasks.insert(task)
                     staleTasks.insert(task)
-                } else if !spokenTasks.contains(task) {
-                    openTasks.insert(task)
+                } else {
+                    markOpen(task)
                 }
                 problem = nil
             } catch {
