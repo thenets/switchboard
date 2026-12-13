@@ -431,7 +431,10 @@ struct ChatScreen: View {
     @State private var loaded = false
     @State private var error: String?
     @State private var answering = false
-    @State private var atBottom = true
+    @State private var follow = ChatScrollFollow()
+    #if DEBUG
+    @State private var arrivals = 0
+    #endif
     /// The "Sent to" row whose message Details sheet is open.
     @State private var details: SentRow?
     /// Channel answers he tapped open: they stay open (TN-492).
@@ -456,6 +459,15 @@ struct ChatScreen: View {
                 .frame(maxWidth: .infinity)
                 .background(Theme.bg)
                 .zIndex(1)
+            #if DEBUG
+            if channel == nil, ChatDemo.answersStage == "arrivals" {
+                Button("Receive message") {
+                    arrivals += 1
+                    lines = ChatDemo.arrivals(arrivals)
+                }
+                .zIndex(1)
+            }
+            #endif
             ScrollViewReader { proxy in
                 ScrollView {
                     VStack(alignment: .leading, spacing: 0) {
@@ -492,35 +504,42 @@ struct ChatScreen: View {
                     .padding(.horizontal, Theme.marginScreen)
                 }
                 .scrollIndicators(.hidden)
-                .defaultScrollAnchor(.bottom)
-                .onScrollGeometryChange(for: ScrollPin.self) { g in
-                    // visibleRect, not offset + containerSize: the header's top
-                    // inset (130 pt) is outside containerSize but inside the
-                    // offset, which left the arrow up at the very end.
-                    ScrollPin(height: g.containerSize.height, content: g.contentSize.height,
-                              bottom: g.visibleRect.maxY >= g.contentSize.height - 40)
-                } action: { old, now in
-                    // Pinned, and the view or its content changed size (the
-                    // voice row opening, a card or reply arriving): stay at
-                    // the bottom; only his own scroll unpins it.
-                    if atBottom, !now.bottom, now.height != old.height || now.content != old.content {
+                .defaultScrollAnchor(.bottom, for: .initialOffset)
+                .defaultScrollAnchor(.bottom, for: .alignment)
+                .onScrollPhaseChange { old, phase, context in
+                    // A reply may have grown during the animated jump.
+                    if old == .animating, phase == .idle, follow.following,
+                       context.geometry.contentSize.height - context.geometry.visibleRect.maxY > 1 {
                         proxy.scrollTo("bottom", anchor: .bottom)
-                        return
                     }
-                    if now.bottom != atBottom { withAnimation(Motion.fade) { atBottom = now.bottom } }
+                }
+                .onScrollGeometryChange(for: ChatScrollFollow.Geometry.self) { g in
+                    // visibleRect accounts for the header inset. The composer
+                    // is a sibling and already reduces the visible height.
+                    ChatScrollFollow.Geometry(
+                        gap: g.contentSize.height - g.visibleRect.maxY,
+                        contentHeight: g.contentSize.height,
+                        containerHeight: g.containerSize.height,
+                        topInset: g.contentInsets.top,
+                        bottomInset: g.contentInsets.bottom
+                    )
+                } action: { old, now in
+                    if follow.update(from: old, to: now) {
+                        proxy.scrollTo("bottom", anchor: .bottom)
+                    }
                 }
                 .scrollsUnderTopBarOnly()
-                .onChange(of: lines.count) {
-                    // New lines appear in one frame while pinned (chat.md §6.8).
-                    if atBottom { withAnimation(Motion.instant) { proxy.scrollTo("bottom", anchor: .bottom) } }
-                }
                 .overlay(alignment: .bottomTrailing) {
-                    if !atBottom {
-                        ScrollToLatest { withAnimation(Motion.panel.animation) { proxy.scrollTo("bottom", anchor: .bottom) } }
-                            .padding(.trailing, Theme.marginScreen).padding(.bottom, 13)
-                            .transition(.opacity.combined(with: .scale(scale: 0.9)))
+                    if !follow.following {
+                        ScrollToLatest {
+                            follow.jumpToLatest()
+                            withAnimation(Motion.panel.animation) { proxy.scrollTo("bottom", anchor: .bottom) }
+                        }
+                        .padding(.trailing, Theme.marginScreen).padding(.bottom, 13)
+                        .transition(.opacity.combined(with: .scale(scale: 0.9)))
                     }
                 }
+                .animation(Motion.fade, value: follow.following)
             }
             .overlay {
                 FloatingSessions(api: api, workers: workers,
@@ -688,7 +707,11 @@ struct ChatScreen: View {
         if channel == nil, let stage = ChatDemo.answersStage {
             // SB_MAIN_DEMO (screenshots, UI tests): the 08:15 call's main
             // chat from sample tasks; nothing is asked of the server.
+            #if DEBUG
+            lines = stage == "arrivals" ? ChatDemo.arrivals(arrivals) : ChatDemo.answers(stage)
+            #else
             lines = ChatDemo.answers(stage)
+            #endif
             loaded = true
             error = nil
             return
@@ -1437,6 +1460,20 @@ extension ChatDemo {
         #endif
     }()
 
+    #if DEBUG
+    static func arrivals(_ count: Int) -> [ChatLine] {
+        var rows = answers("long")
+        if count > 0 {
+            rows.append(.user(id: "question", text: "Build status?", voice: true))
+            rows.append(.card(id: "build", text: count == 1 ? "Build finished" : "Build finished\n\nTests passed", voice: true))
+        }
+        if count > 2 {
+            rows.append(.card(id: "later", text: "Deployment finished", voice: false))
+        }
+        return rows
+    }
+    #endif
+
     static func answers(_ stage: String) -> [ChatLine] {
         let now = Date()
         func at(_ s: Double) -> String { ISO8601DateFormatter().string(from: now.addingTimeInterval(s - 120)) }
@@ -1480,12 +1517,4 @@ extension ChatDemo {
         }
         return ChatBuilder.main(tasks: tasks, routed: routed, channels: ["cv": "vita", "ca": "atreonova"], sessions: [:])
     }
-}
-
-/// What the chat's scroll view reports: its height, its content's height,
-/// and whether the end is in view.
-private struct ScrollPin: Equatable {
-    var height: CGFloat
-    var content: CGFloat
-    var bottom: Bool
 }

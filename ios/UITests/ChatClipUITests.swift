@@ -8,6 +8,47 @@ import XCTest
 /// its tab bar. SB_SHOTS: a folder to also write screenshots to.
 @MainActor
 final class ChatClipUITests: XCTestCase {
+    func testFollowArrivalsAboveComposer() {
+        continueAfterFailure = false
+        let app = launch(["SB_MAIN_DEMO": "arrivals"])
+        let field = composer(app)
+        let receive = app.buttons["Receive message"]
+        let jump = app.descendants(matching: .any)["scrollToLatest"].firstMatch
+        func reply(_ text: String) -> XCUIElement {
+            app.staticTexts.containing(NSPredicate(format: "label CONTAINS %@", text)).firstMatch
+        }
+        func visibleBottom(_ text: String) -> CGFloat {
+            let row = reply(text)
+            XCTAssertTrue(row.waitForExistence(timeout: 5))
+            XCTAssertTrue(row.isHittable)
+            XCTAssertLessThan(row.frame.maxY, field.frame.minY)
+            return row.frame.maxY
+        }
+
+        _ = visibleBottom("Reply 13")
+        receive.tap()
+        let bottom = visibleBottom("Build finished")
+        receive.tap()
+        XCTAssertEqual(visibleBottom("Tests passed"), bottom, accuracy: 2)
+
+        let start = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.45))
+        start.press(forDuration: 0.05, thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.75)))
+        XCTAssertTrue(jump.waitForExistence(timeout: 5))
+        receive.tap()
+        XCTAssertTrue(jump.exists)
+        XCTAssertFalse(reply("Deployment finished").isHittable)
+        jump.tap()
+        _ = visibleBottom("Deployment finished")
+
+        let input = app.descendants(matching: .any)["composerField"].firstMatch
+        input.tap()
+        let oneLine = input.frame.height
+        input.typeText(String(repeating: "draft ", count: 24))
+        XCTAssertGreaterThan(input.frame.height, oneLine)
+        XCTAssertTrue(reply("Deployment finished").isHittable)
+        XCTAssertLessThan(reply("Deployment finished").frame.maxY, input.frame.minY)
+    }
+
     func testNoChatRowUnderTheComposerOrTheTabBar() throws {
         continueAfterFailure = false
         // A short chat: nothing below the composer's top.

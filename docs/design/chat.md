@@ -585,9 +585,11 @@ front card shuffle between them (72.67, 73.82, 74.8 s).
   `motion.instant`.**
 - Arrival of a typed message was not captured. 139–141 s is a manual scroll
   and not an arrival.
-- **Recommendation:** pin to the bottom with `defaultScrollAnchor(.bottom)` and
-  insert with `motion.instant`. When the chat is scrolled up, leave the scroll
-  position alone and show ↓.
+- Open each conversation at the bottom. While following, keep the end above
+  the composer as replies grow in place or the keyboard and composer resize.
+  Apply corrections immediately. Scrolling more than 40 pt from the end pauses
+  following and shows ↓. Preserve the reading position until the reader scrolls
+  back within 40 pt, reaches the end, or taps ↓.
 - **↓ button:** it appears when the chat leaves the bottom. Its fade was not
   measured. Use `motion.fade` (`.easeOut(duration: 0.18)`) on opacity with a
   0.9 scale.
