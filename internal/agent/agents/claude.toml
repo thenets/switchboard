@@ -8,10 +8,13 @@
 # Where it runs (docs/harnesses.md):
 #   - on this server, in its own container like opencode: only the project
 #     folder (at /work), the workers' network, no home folder or keychain.
-#     The image is built from containers/claude (`make agent-images`);
+#     The image is built from containers/claude (`make agent-images`). It
+#     signs in with an Anthropic API key file on this Mac, api_key_file
+#     below, set up by hand (docs/harnesses.md §4, option D);
 #   - on a remote machine, through sb-node as that machine's SSH user, with
 #     the login already set up there (docs/machines.md §6).
-# Switchboard never stores, copies or passes a Claude Code login.
+# Switchboard never stores, copies or reads a Claude Code login: it only
+# mounts that key file, read-only, when it is there.
 
 name = "claude"
 # The terminal command: on a machine, and the fallback when structured mode
@@ -23,7 +26,12 @@ command = ["claude", "--allowedTools", "Bash({switchboard} speak:*)"]
 sign_in = "harness"
 
 [container]
-image = "switchboard-claude:2.1.346-relay1"   # -relay1: carries sb-relay
+image = "switchboard-claude:2.1.346-relay2"   # -relay2: sb-relay, reads /run/anthropic/api-key
+# The Anthropic API key for Claude Code on this server: relative to
+# ~/.config/switchboard (or absolute). Present and not empty: signed in, and
+# mounted read-only at /run/anthropic/api-key, which the image's apiKeyHelper
+# reads. Absent: not signed in, and starts here are refused.
+api_key_file = "claude-api-key"
 
 # Structured mode (docs/native-sessions.md, docs/harnesses.md): sb-relay
 # runs `claude -p --input-format stream-json --output-format stream-json`

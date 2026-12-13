@@ -14,7 +14,9 @@ package server
 import (
 	"errors"
 	"fmt"
+	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"sync"
 	"time"
@@ -157,10 +159,56 @@ var probeHost = func(name, command string) node.Harness {
 }
 
 // noContainerSignIn is why a harness that needs a login can't run in this
-// server's containers: Switchboard carries no login into them.
-func noContainerSignIn(display string) string {
-	return display + " isn't signed in on this server: its sessions run in containers, and Switchboard never carries a login into them. " +
-		"Run it on a machine where " + display + " is signed in, or set up a sign-in for this server (docs/harnesses.md)."
+// server's containers: Switchboard carries no login into them, and the
+// API key file it could mount (keyFile, "" if it has none) isn't there.
+func noContainerSignIn(display, keyFile string) string {
+	msg := display + " isn't signed in on this server: its sessions run in containers, and Switchboard never carries a login into them. "
+	if keyFile != "" {
+		return msg + "Put an Anthropic API key in " + keyFile + " (0600) to sign them in, or run it on a machine where " +
+			display + " is signed in (docs/harnesses.md §4)."
+	}
+	return msg + "Run it on a machine where " + display + " is signed in, or set up a sign-in for this server (docs/harnesses.md)."
+}
+
+// apiKeyFile is where a container agent's [container] api_key_file is on
+// this host ("" when it has none): relative paths are in the config dir,
+// and mean nothing without one.
+func (s *Server) apiKeyFile(def *agent.Def) string {
+	if def == nil || def.Container == nil || def.Container.APIKeyFile == "" {
+		return ""
+	}
+	p := def.Container.APIKeyFile
+	if strings.HasPrefix(p, "~/") {
+		if home, err := os.UserHomeDir(); err == nil {
+			p = filepath.Join(home, p[2:])
+		}
+	}
+	if !filepath.IsAbs(p) {
+		if s.cfg.ConfigDir == "" {
+			return ""
+		}
+		p = filepath.Join(s.cfg.ConfigDir, p)
+	}
+	return p
+}
+
+// apiKeyMount is the file to mount at /run/anthropic/api-key for def,
+// with symlinks resolved: "" when it has no api_key_file, or the file is
+// missing or empty. Only its existence and size are looked at, never its
+// contents.
+func (s *Server) apiKeyMount(def *agent.Def) string {
+	p := s.apiKeyFile(def)
+	if p == "" {
+		return ""
+	}
+	real, err := filepath.EvalSymlinks(p)
+	if err != nil {
+		return ""
+	}
+	if st, err := os.Stat(real); err != nil || !st.Mode().IsRegular() || st.Size() == 0 {
+		return ""
+	}
+	return real
 }
 
 // localHarness is one harness's readiness on this server.
@@ -188,10 +236,13 @@ func (s *Server) localHarness(name string) HarnessState {
 			st.SignedIn = SignedNotNeeded
 		case !known(name):
 			// A key file of Luiz's own: its image may well carry what it needs.
+		case s.apiKeyMount(def) != "":
+			// An API key file on this host, mounted read-only (option D).
+			st.SignedIn = SignedYes
 		default:
 			st.SignedIn = SignedNo
 			if st.Installed {
-				st.Message = noContainerSignIn(st.Display)
+				st.Message = noContainerSignIn(st.Display, s.apiKeyFile(def))
 			}
 		}
 	case !s.cfg.AllowHost:

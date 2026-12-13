@@ -107,6 +107,9 @@ type Config struct {
 	AgentEnv func(session string) map[string]string
 	// MainKeyFile is the Anthropic API key the main session uses (0600).
 	MainKeyFile string
+	// ConfigDir (~/.config/switchboard) is where a key file's relative
+	// [container] api_key_file is looked for; "": only absolute ones count.
+	ConfigDir string
 	// SizeLease is how long a phone's terminal size holds without renewal.
 	SizeLease time.Duration
 	// ChannelsDir holds channels' clones (default ~/projects/.switchboard-channels).
@@ -646,6 +649,11 @@ func (s *Server) launch(sess *Session, def *agent.Def) error {
 			if err := s.mainSpec(sess, &spec); err != nil {
 				return err
 			}
+		} else if key := s.apiKeyMount(def); key != "" {
+			// The harness's API key file (docs/harnesses.md §4, option D):
+			// read-only, never in argv or env; the image reads it itself.
+			spec.Mounts = append(spec.Mounts,
+				host.Mount{Host: key, Container: "/run/anthropic/api-key", ReadOnly: true})
 		}
 		argv = s.cfg.Sandbox.Command(spec)
 		env = map[string]string{}

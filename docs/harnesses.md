@@ -54,8 +54,10 @@ Nothing reads a secret's value:
   list`. `switchboard machines check NAME` probes again.
 - **This server, in a container (the default):** installed means the image is
   built (`make agent-images`). opencode needs no sign-in (it uses free models,
-  `sign_in = "not_needed"` in `opencode.toml`); Claude Code's container has
-  no sign-in (§4), so it reports `signed_in: no`.
+  `sign_in = "not_needed"` in `opencode.toml`); Claude Code's container is
+  signed in when this server has its API key file (§4, option D):
+  `signed_in: yes` when `~/.config/switchboard/claude-api-key` exists and
+  isn't empty (only its existence and size are checked), `no` otherwise.
 - **This server, on the host** (`serve --allow-host-agents` and a key file
   without `[container]`): the binary on PATH and the same status command.
 
@@ -66,9 +68,11 @@ that says why:
 - *Claude Code is installed on lab but not signed in for luiz: sign in to it
   there, then check the machine again.*
 - *Claude Code isn't installed on this server: its image
-  switchboard-claude:2.1.346-relay1 isn't built (make agent-images).*
+  switchboard-claude:2.1.346-relay2 isn't built (make agent-images).*
 - *Claude Code isn't signed in on this server: its sessions run in
-  containers, and Switchboard never carries a login into them. …*
+  containers, and Switchboard never carries a login into them. Put an
+  Anthropic API key in ~/.config/switchboard/claude-api-key (0600)
+  to sign them in, …*
 
 ## 4. Sign-in: never Switchboard's
 
@@ -79,22 +83,48 @@ harness uses the login of the machine it runs on, set up there by hand.
   the harness uses that user's own login. Nothing crosses from the server.
 - **This server (containers):** a container sees only `/work` and the
   session's outbox. opencode needs no login. Claude Code's login on the Mac
-  lives in the macOS Keychain, which a Linux container can't reach; getting
-  it there would mean Switchboard reading it and passing it in. So **Claude
-  Code in a container on this server is not signed in, on purpose**, and
-  says so. The image runs, and a turn ends with Claude's own *Not logged in*
-  error (checked by hand: `sb-relay claude` in the image with no network).
+  lives in the macOS Keychain, which a Linux container can't reach, and
+  Switchboard never reads or passes it. Claude Code in a container signs in
+  with **an Anthropic API key file on this Mac** instead (option D below,
+  chosen by Luiz), set up by hand like the main session's key: machine
+  setup, not a Switchboard login.
 
-### Options for Claude Code on this server (Luiz decides)
+### Claude Code on this server: the API key file (option D, built)
 
-None is built. Each changes the isolation or the credential rule:
+`claude.toml` names the file: `[container] api_key_file = "claude-api-key"`,
+a path relative to `~/.config/switchboard` (or absolute). When it exists and
+isn't empty, every Claude Code container gets it mounted **read-only** at
+`/run/anthropic/api-key` (symlinks resolved first), and the image's managed
+settings (`/etc/claude-code/managed-settings.json`) have Claude Code read it
+with `apiKeyHelper: cat /run/anthropic/api-key`, in the terminal and in
+`sb-relay claude` alike. The key is never in argv, the environment, a log or
+`raw.jsonl`; Switchboard only checks that the file is there. Without it
+nothing changes: `signed_in: no`, and starts are refused with the line in §3,
+which names the file.
+
+Setting it up (on the Mac, once; the key typed at a hidden prompt):
+
+```sh
+( umask 077; read -rs -p "Anthropic API key: " k; printf '%s' "$k" > ~/.config/switchboard/claude-api-key; unset k; echo )
+switchboard harnesses   # this: Claude Code, signed in yes, ready yes
+```
+
+No restart is needed: readiness and the mount are checked at each start.
+The agent, and anything it runs, can read the key (`cat
+/run/anthropic/api-key`), as with any API key a harness uses; it bills per
+token. Removing the file signs new sessions out.
+
+### Options for Claude Code on this server
+
+D is built; the others stay possible. Each changes the isolation or the
+credential rule:
 
 | Option | How | Cost |
 |---|---|---|
 | A. This Mac as a machine | `switchboard machines add macbook --host 127.0.0.1 --user luiz …`: sessions run through sb-node as luiz, with his Keychain login | No container: the agent has his whole account (W6 warns). Keychain access from an SSH login needs a real test. |
 | B. Host agent | `serve --allow-host-agents` and a user key file `~/.config/switchboard/agents/claude.toml` without `[container]` | No container; terminal mode only |
 | C. A login volume | Luiz runs `claude /login` by hand inside a throwaway container on a named Docker volume; the claude image mounts that volume | The agent (and anything it runs) can read the token; Switchboard would be passing a credential into containers |
-| D. An API key file | Like the main session's `~/.config/switchboard/anthropic-api-key`, mounted read-only | Same as C, with a key that bills per token |
+| D. An API key file (**built**, above) | `~/.config/switchboard/claude-api-key`, mounted read-only at `/run/anthropic/api-key`, like the main session's `anthropic-api-key` | The agent (and anything it runs) can read the key; it bills per token |
 
 ## 5. A test machine signed in with an API key (by hand)
 
@@ -162,8 +192,9 @@ Tests replay recorded streams with no secrets
 `containers/claude` (`make agent-images`, or `make claude-image`): node 22,
 `@anthropic-ai/claude-code@2.1.346` (`CLAUDE_VERSION` in the Makefile),
 `sb-relay` and the `switchboard` speak shim, user `node`, auto-update and
-non-essential traffic off, onboarding marked done, no credentials. Tag:
-`switchboard-claude:2.1.346-relay1`. It runs like opencode's: one container
+non-essential traffic off, onboarding marked done, no credentials; managed
+settings with `apiKeyHelper` reading `/run/anthropic/api-key` (§4). Tag:
+`switchboard-claude:2.1.346-relay2`. It runs like opencode's: one container
 per session, the project at `/work`, the worker network.
 
 ## 8. Limits

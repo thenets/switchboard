@@ -37,6 +37,13 @@ type Container struct {
 	// Switchboard server (and only that, on the LAN side) with a token of
 	// the main role. Workers ("" ) reach nothing but the internet.
 	Role string `toml:"role"`
+	// APIKeyFile is a file on the host holding an Anthropic API key, a
+	// path relative to the config dir (~/.config/switchboard) or absolute.
+	// When it exists and isn't empty the harness is signed in, and the file
+	// is mounted read-only at /run/anthropic/api-key, where the image's
+	// Claude settings read it (apiKeyHelper). Switchboard never reads it
+	// (docs/harnesses.md §4).
+	APIKeyFile string `toml:"api_key_file"`
 }
 
 // Structured is a key file's [structured] table.

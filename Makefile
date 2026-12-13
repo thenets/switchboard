@@ -100,7 +100,7 @@ OPENCODE_IMAGE ?= switchboard-opencode:$(OPENCODE_VERSION)-relay1
 # Claude Code, pinned (docs/harnesses.md); internal/agent/agents/claude.toml
 # names the tag.
 CLAUDE_VERSION ?= 2.1.346
-CLAUDE_IMAGE ?= switchboard-claude:$(CLAUDE_VERSION)-relay1
+CLAUDE_IMAGE ?= switchboard-claude:$(CLAUDE_VERSION)-relay2
 .PHONY: agent-images claude-image
 agent-images: sb-relay
 	docker build -t $(OPENCODE_IMAGE) --build-arg OPENCODE_VERSION=$(OPENCODE_VERSION) containers/opencode

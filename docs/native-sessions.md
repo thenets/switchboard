@@ -83,7 +83,7 @@ This is a plan only. It changes no code. Facts about the harnesses are marked
 - **Claude Code** has **no container**. `claude.toml` runs
   `claude --allowedTools "Bash({switchboard} speak:*)"` on the Mac, and only
   when the server runs with `--allow-host-agents`. (Since TN-488 it runs in
-  `switchboard-claude:2.1.346-relay1`, in structured mode: §12.)
+  `switchboard-claude:2.1.346-relay2`, in structured mode: §12.)
 - **Pi** has no key file and no image yet.
 - **main** is a Claude Agent SDK program (`containers/main/main.mjs`) on the
   control network. It drives workers through tools such as `send_to_worker`,
@@ -1205,8 +1205,9 @@ Built on 2026-12-13. Claude Code is a structured harness like opencode;
 choosing between them, the defaults, readiness and sign-in are in
 docs/harnesses.md.
 
-- `containers/claude`: `switchboard-claude:2.1.346-relay1`, one container per
-  session on the worker network, the project at `/work`, no credentials.
+- `containers/claude`: `switchboard-claude:2.1.346-relay2`, one container per
+  session on the worker network, the project at `/work`, no credentials but
+  the read-only API key file (docs/harnesses.md §4).
 - `sb-relay claude` (`cmd/sb-relay/claude.go`) runs `claude -p` with
   stream-json in and out, `--permission-prompt-tool stdio`, `--setting-sources
   project` and `--session-id`; sends `initialize`, then turns the server's

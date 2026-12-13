@@ -240,14 +240,14 @@ func TestHarnessNotSignedIn(t *testing.T) {
 		t.Errorf("opencode on lab (free models, no login needed): %+v", o)
 	}
 
-	// This server: Claude Code runs in a container, and Switchboard
-	// carries no login into it.
+	// This server: Claude Code runs in a container, and with no API key
+	// file on this server it isn't signed in.
 	_, err = s.StartSessionOn("claude", t.TempDir(), "", "", luiz)
-	if err == nil || !strings.Contains(err.Error(), "never carries a login") {
+	if err == nil || !strings.Contains(err.Error(), "Claude Code isn't signed in on this server") {
 		t.Fatalf("claude here: %v", err)
 	}
 	here, _ := s.HarnessesOn("")
-	if c := findHarness(here, "claude"); !c.Installed || c.Ready || c.SignedIn != "no" || c.Version != "2.1.346-relay1" {
+	if c := findHarness(here, "claude"); !c.Installed || c.Ready || c.SignedIn != "no" || c.Version != "2.1.346-relay2" {
 		t.Errorf("claude here: %+v", c)
 	}
 	// The main session asking gets the same answer, and Luiz no card.
@@ -257,6 +257,100 @@ func TestHarnessNotSignedIn(t *testing.T) {
 	}
 	for _, sess := range s.Sessions() {
 		t.Errorf("left a session: %+v", sess)
+	}
+}
+
+// Claude Code on this server signs in with an API key file on the host
+// (docs/harnesses.md §4, option D): [container] api_key_file, relative to
+// the config dir. Present and not empty: signed in, and mounted read-only
+// at /run/anthropic/api-key (symlinks resolved). Absent or empty: not
+// signed in, and the refusal names the file to create.
+func TestHarnessAPIKeyFile(t *testing.T) {
+	s, _, sb := newHarnessServer(t)
+	cfg := t.TempDir()
+	s.cfg.ConfigDir = cfg
+	keyPath := filepath.Join(cfg, "claude-api-key")
+	if got := s.cfg.Agents["claude"].Container.APIKeyFile; got != "claude-api-key" {
+		t.Fatalf("claude's api_key_file %q", got)
+	}
+
+	refused := func(why string) {
+		t.Helper()
+		_, err := s.StartSessionOn("claude", t.TempDir(), "", "", luiz)
+		if err == nil || !strings.Contains(err.Error(), "Claude Code isn't signed in on this server") ||
+			!strings.Contains(err.Error(), keyPath) {
+			t.Fatalf("%s: start %v", why, err)
+		}
+		here, _ := s.HarnessesOn("")
+		if c := findHarness(here, "claude"); c.Ready || c.SignedIn != SignedNo || !strings.Contains(c.Message, keyPath) {
+			t.Fatalf("%s: %+v", why, c)
+		}
+	}
+	refused("no key file")
+	if err := os.WriteFile(keyPath, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	refused("an empty key file")
+	os.Remove(keyPath)
+
+	// A symlink to the real file: the mount is the file itself.
+	real := filepath.Join(t.TempDir(), "real-key")
+	if err := os.WriteFile(real, []byte("sk-ant-fake-for-tests\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(real, keyPath); err != nil {
+		t.Fatal(err)
+	}
+	here, _ := s.HarnessesOn("")
+	if c := findHarness(here, "claude"); !c.Ready || c.SignedIn != SignedYes || c.Message != "" {
+		t.Fatalf("with the key file: %+v", c)
+	}
+	if _, err := s.StartSessionOn("claude", t.TempDir(), "", "", luiz); err != nil {
+		t.Fatal(err)
+	}
+	want, _ := filepath.EvalSymlinks(real)
+	var mounted bool
+	for _, m := range sb.last.Mounts {
+		if m.Container == "/run/anthropic/api-key" {
+			if m.Host != want || !m.ReadOnly {
+				t.Fatalf("key mount %+v, want %s read-only", m, want)
+			}
+			mounted = true
+		}
+	}
+	if !mounted {
+		t.Fatalf("no key mount: %+v", sb.last.Mounts)
+	}
+	for k, v := range sb.last.Env {
+		if strings.Contains(v, "sk-ant") || strings.Contains(k, "ANTHROPIC") {
+			t.Fatalf("key in the container's environment: %s", k)
+		}
+	}
+	for _, a := range sb.last.Cmd {
+		if strings.Contains(a, "sk-ant") {
+			t.Fatal("key in argv")
+		}
+	}
+
+	// opencode has no api_key_file: nothing mounted.
+	if _, err := s.StartSessionOn("opencode", t.TempDir(), "", "", luiz); err != nil {
+		t.Fatal(err)
+	}
+	for _, m := range sb.last.Mounts {
+		if m.Container == "/run/anthropic/api-key" {
+			t.Fatalf("opencode got the key: %+v", m)
+		}
+	}
+
+	// An absolute api_key_file is used as it is.
+	def := *s.cfg.Agents["claude"]
+	c := *def.Container
+	c.APIKeyFile = real
+	def.Container = &c
+	s.cfg.Agents["claude"] = &def
+	os.Remove(keyPath)
+	if c := findHarness(func() MachineHarnesses { h, _ := s.HarnessesOn(""); return h }(), "claude"); !c.Ready {
+		t.Fatalf("absolute key file: %+v", c)
 	}
 }
 
