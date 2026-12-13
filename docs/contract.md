@@ -47,6 +47,13 @@ through the voice cleanup: Haiku's word-level fixes, at most 1.2 s, raw text
 on any failure. When it changed the text, the paste gains the transcript on
 a second line, `[as heard: <raw>]` (docs/voice-cleanup.md).
 
+Before the cleanup, the project's known mishearings are swapped in a
+dictated text (whole words, any case, never inside code); the task keeps
+the transcript as heard in `raw` (docs/vocab.md, "The swap"). An owner
+message may carry `"heard"` with `voice`: the dictated draft as recognised,
+before Luiz fixed it by hand; the server learns the fixes from it. A typed
+owner message (no `voice`) teaches the project's word list its words.
+
 A voice-conversation turn Luiz began by talking over the spoken reply (the
 app's barge-in) is sent with `"interrupted": true` as well (owner, with
 `voice` and `conversation`; ignored otherwise). The task keeps
@@ -79,7 +86,10 @@ tools; also on `POST /speak`): `"details"` is kept on the task
 (note `result follows: <note>`, event `voice.later` first) when that task
 was acknowledged aloud, and the result is spoken later as a line of its
 own; on a task nobody acknowledged it is said like a reply ("Voice
-pacing" below).
+pacing" below). A line `{"heard_as": {"heard": "tail scale", "meant":
+"Tailscale"}}` (the main session's `heard_as` tool) says nothing and
+touches no task: it saves a mishearing for the main session's project,
+swapped from its next spoken message on (docs/vocab.md).
 
 ## Events
 
@@ -119,6 +129,24 @@ channel, so the main session gets them.
   main session, task: the acknowledged turn's task): "Voice pacing" below.
 - `profile` (no session): Luiz changed his profile; text is the profile in
   one line ("Name: Luiz. Call him Luiz. Spoken lines are in English.").
+- `vocab` (text: a project, `main` or a folder; session: the main session
+  for `main`; channel: the channel on that folder; `data.version`,
+  `data.words`): that project's word list for the phone's recognizer
+  changed. The phone downloads it with `GET /vocab` for its next listen.
+  Never sent to the main role (docs/vocab.md, "The push").
+
+## Word lists (docs/vocab.md)
+
+Owner only:
+
+- `GET /vocab?session=ID|channel=ID|project=KEY`: `{project, version,
+  words, built, pairs}`. The words (at most 100) go on the recognition
+  request as hints; `pairs` are the known mishearings (`heard`, `meant`,
+  `source` machine|typed|edit|spoken|luiz, `count`, `at`), swapped on the
+  server. A project's first list is built during the request.
+- `POST /vocab/fixes {session|channel|project, heard, meant}`: a pair by
+  hand; `DELETE /vocab/fixes?session=…|channel=…|project=…&heard=…` drops
+  one. CLI: `switchboard vocab [fix|forget]`.
 
 ## Structured sessions (docs/native-sessions.md §11)
 
@@ -270,6 +298,7 @@ one: he does these things himself.
 | Profile | `POST /profile` | owner only (main reads it) | His. |
 | Machines: add, change, trust, remove, check, ack | `/machines…` | owner only (main reads names and states) | Security. |
 | Recent files (Make tab) | `GET /files/recent` | owner only | Paths of his files. |
+| **Teach a mishearing** | `POST /vocab/fixes` / `vocab fix` | **main can, its own project only** (`heard_as`, an outbox line, no route) | A pair (heard, meant) swapped in his later spoken messages to it; he can see and drop them (`vocab`, `vocab forget`). Read or drop a list: owner only (docs/vocab.md). |
 
 ### Action requests
 

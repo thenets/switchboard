@@ -30,6 +30,11 @@ Server.SendSpoken / Server.SendChannelSpoken
 watcher pastes "[voice] <cleaned>\n[as heard: <raw>]" when the session is idle
 ```
 
+Before step 2, the project's known mishearings (pairs Luiz and the main
+session taught it) are swapped in the text by the server itself, without a
+model (docs/vocab.md, "The swap"), and the glossary gains the project's
+word list (its code names and the words Luiz uses there, up to 40 more).
+
 Haiku runs outside the server lock: the watcher, the API and other sends
 carry on while it thinks. The HTTP request that sent the message waits for
 it (at most ~1.2 s), which keeps the order of the queue the order Luiz spoke

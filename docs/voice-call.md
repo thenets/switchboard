@@ -546,6 +546,9 @@ What the app does:
   the screen locked; the screen doesn't dim while the call screen is shown.
 - On the iPhone, recognition is on-device whenever the language supports
   it, so the audio stays on the phone.
+- Each listen's request carries the project's word list as
+  `contextualStrings`, from the phone's cache, never waited for; a new
+  list counts from the next listen (docs/vocab.md).
 
 ## Code
 
@@ -557,6 +560,8 @@ What the app does:
 - `CallLine.swift`: `ServerLine`, the event stream turned into call events.
 - `CallView.swift`: the call screen (phone button on the main session).
 - `BargeIn.swift`: talking over a reply (see Barge-in).
+- `Vocab.swift`: the recognizer's word list, cached per target
+  (docs/vocab.md); `MicEar.hints` reads it at each listen.
 - `internal/server/pacing.go`: the acknowledgment, the jobs and their
   updates, "how's it going?" (see Pacing); `ios/Tests/PacingTests.swift`
   and `internal/server/pacing_test.go`.
