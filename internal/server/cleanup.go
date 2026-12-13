@@ -64,11 +64,13 @@ var glossaryTerms = []string{
 }
 
 const (
-	maxGlossary  = 80
-	recentTurns  = 3
-	maxFixes     = 8
-	maxFixWords  = 5
-	maxFixLength = 60
+	maxGlossary = 80
+	// vocabGlossary: the project's list words added past maxGlossary.
+	vocabGlossary = 40
+	recentTurns   = 3
+	maxFixes      = 8
+	maxFixWords   = 5
+	maxFixLength  = 60
 )
 
 // cleanupOnLocked: the setting is on and a cleaner is configured. s.mu held.
@@ -90,6 +92,21 @@ func (s *Server) cleanupInputLocked(text, channel, session string) *CleanupInput
 		mine = mine[len(mine)-recentTurns:]
 	}
 	in := &CleanupInput{Text: text, Glossary: s.glossaryLocked()}
+	// The project's word list too (vocab.go): its code names and the
+	// words Luiz uses there.
+	seen := map[string]bool{}
+	for _, g := range in.Glossary {
+		seen[strings.ToLower(g)] = true
+	}
+	for _, w := range s.vocabGlossaryLocked(s.vocabKeyLocked(session, channel)) {
+		if len(in.Glossary) >= maxGlossary+vocabGlossary {
+			break
+		}
+		if !seen[strings.ToLower(w)] {
+			seen[strings.ToLower(w)] = true
+			in.Glossary = append(in.Glossary, w)
+		}
+	}
 	for _, t := range mine {
 		in.Recent = append(in.Recent, Turn{Asked: clip(t.Text, 200), Answered: clip(firstNonEmpty(t.Reply, t.Note), 160)})
 	}

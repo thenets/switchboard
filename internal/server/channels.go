@@ -351,16 +351,22 @@ func (s *Server) SendChannelSpoken(ref, text, mode, why string, caller auth.Call
 		return Task{}, err
 	}
 	s.mu.Lock()
+	key := s.vocabKeyLocked("", ref)
+	swapped := s.vocabSwapLocked(key, text) // known mishearings (vocab.go)
 	var in *CleanupInput
 	if ch, err := s.findChannelLocked(ref); err == nil && !ch.Archived && s.cleanupOnLocked() {
-		in = s.cleanupInputLocked(text, ch.ID, "")
+		in = s.cleanupInputLocked(swapped, ch.ID, "")
 	}
 	s.mu.Unlock()
-	cleaned := text
+	cleaned := swapped
 	if in != nil {
 		cleaned = s.cleanVoice(in)
 	}
-	return s.sendChannel(ref, cleaned, mode, why, caller, &spoken{raw: text})
+	t, err := s.sendChannel(ref, cleaned, mode, why, caller, &spoken{raw: text})
+	if err == nil {
+		s.vocabSpoken(key, text, swapped, cleaned)
+	}
+	return t, err
 }
 
 func checkChannelSend(text, mode string) error {

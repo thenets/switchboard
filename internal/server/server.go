@@ -139,6 +139,9 @@ type Config struct {
 	// Machines are the remote machines sessions may run on (machines.go,
 	// docs/machines.md); nil: this server only.
 	Machines MachineHub
+	// VocabDebounce is the quiet time before a project's word list is
+	// rebuilt (vocab.go; VocabDebounce by default).
+	VocabDebounce time.Duration
 }
 
 // Sandbox runs agent sessions in isolated containers (internal/host.Sandbox).
@@ -191,6 +194,8 @@ type Server struct {
 	activity map[string]string
 	voices   sync.WaitGroup
 	clock    func() time.Time
+	// voc: the recognizer's word lists (vocab.go, docs/vocab.md).
+	voc *vocabState
 }
 
 // New loads the registry and reconciles it with the terminals that are
@@ -230,6 +235,9 @@ func New(cfg Config) (*Server, error) {
 		acks: map[string]string{}, activity: map[string]string{},
 		journals: map[string]*native.Journal{}, folders: map[string]*native.OpenCode{},
 		diag: diag.NewStore(filepath.Join(cfg.StateDir, "diag"))}
+	if err := s.initVocab(); err != nil {
+		return nil, err
+	}
 
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -727,17 +735,25 @@ func (s *Server) sendSpoken(ref, text string, conversation, interrupted bool) (T
 		// the queueing; the task gets the id it was started for.
 		ackID = s.startAck(ref, text)
 	}
+	// Known mishearings are swapped first (vocab.go), then the cleanup
+	// looks at what is left.
 	s.mu.Lock()
+	key := s.vocabKeyLocked(ref, "")
+	swapped := s.vocabSwapLocked(key, text)
 	var in *CleanupInput
 	if sess, err := s.findLocked(ref); err == nil && sess.live() && s.cleanupOnLocked() {
-		in = s.cleanupInputLocked(text, sess.Channel, sess.ID)
+		in = s.cleanupInputLocked(swapped, sess.Channel, sess.ID)
 	}
 	s.mu.Unlock()
-	cleaned := text
+	cleaned := swapped
 	if in != nil {
 		cleaned = s.cleanVoice(in)
 	}
-	return s.send(ref, cleaned, &spoken{raw: text, interrupted: interrupted, id: ackID})
+	t, err := s.send(ref, cleaned, &spoken{raw: text, interrupted: interrupted, id: ackID})
+	if err == nil {
+		s.vocabSpoken(key, text, swapped, cleaned)
+	}
+	return t, err
 }
 
 func (s *Server) send(ref, text string, sp *spoken) (Task, error) {
@@ -853,16 +869,21 @@ func (s *Server) readOutboxLocked(sess *Session) {
 	}
 	for _, line := range strings.Split(string(data[:end]), "\n") {
 		// {"text"} is a spoken reply, with optional "details" for the
-		// screen; {"later": true, "text": note} is wait_for_result.
+		// screen; {"later": true, "text": note} is wait_for_result;
+		// {"heard_as": {"heard", "meant"}} is a mishearing it understood.
 		var msg struct {
 			Text    string
 			Details string
 			Later   bool
+			// HeardAs: the main session's heard_as (vocab.go).
+			HeardAs *struct{ Heard, Meant string } `json:"heard_as"`
 		}
 		if json.Unmarshal([]byte(line), &msg) != nil {
 			continue
 		}
 		switch {
+		case msg.HeardAs != nil:
+			s.heardAsLocked(sess, msg.HeardAs.Heard, msg.HeardAs.Meant)
 		case msg.Later:
 			s.laterLocked(sess, strings.TrimSpace(msg.Text))
 		case strings.TrimSpace(msg.Text) != "":
@@ -1131,6 +1152,7 @@ func (s *Server) Run(ctx context.Context) {
 	defer tick.Stop()
 	s.life.running.Store(true)
 	defer s.life.running.Store(false)
+	defer s.StopVocab() // after the loops: nothing triggers a rebuild then
 	go s.probeLoop(ctx) // health's slow checks (lifecycle.go)
 	pumped := make(chan struct{})
 	defer func() {
@@ -1503,6 +1525,7 @@ func (s *Server) emit(e Event) {
 	}
 	s.diagEventLocked(e)
 	s.jobObserveLocked(e) // the voice jobs' steps (pacing.go)
+	s.vocabEventLocked(e) // a list to rebuild (vocab.go)
 }
 
 func (s *Server) saveLocked() {

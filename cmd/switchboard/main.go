@@ -129,6 +129,12 @@ Main session:
                                            which session a channel task gets
   settings voice-cleanup on|off            fix misheard words in spoken messages
                                            with Haiku before they reach an agent
+  vocab [--session S|--channel C|--project P]
+                                           the iPhone recognizer's word list for a
+                                           project (default main) and its known
+                                           mishearings (docs/vocab.md)
+  vocab fix [...] HEARD => MEANT           swap a mishearing from now on
+  vocab forget [...] HEARD                 stop swapping it
   profile [--name N] [--call-me N] [--pronunciation P] [--language L]
                                            show or change your profile: your name,
                                            what spoken lines call you, how it
@@ -275,6 +281,8 @@ func main() {
 		err = cmdDevices()
 	case "revoke":
 		err = cmdRevoke(args)
+	case "vocab":
+		err = cmdVocab(args)
 	case "profile":
 		err = cmdProfile(args)
 	case "settings":

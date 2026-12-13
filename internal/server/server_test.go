@@ -150,6 +150,7 @@ func newTestServer(t *testing.T, dir string, h *fakeHost) *Server {
 	if err != nil {
 		t.Fatal(err)
 	}
+	t.Cleanup(s.StopVocab) // no list rebuild outlives the test (vocab.go)
 	return s
 }
 

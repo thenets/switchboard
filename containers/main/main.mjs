@@ -241,6 +241,17 @@ const tools = [
       log("main (spoken): " + text + (details ? "  [+ details on screen]" : ""));
       return result("said.");
     }),
+  tool("heard_as",
+    "Teach the phone's speech recognition a word it got wrong. Call it when a [voice] message has words the transcript clearly got wrong and you are sure what Luiz meant (from the context, the project's names, or the [as heard] line): heard is the exact words as transcribed, meant is what he said. From then on the server swaps them before you see the message, and the phone listens for the meant word. Only for a sure mishearing of a name or term (\"tail scale\" for Tailscale, \"pie\" for Pi), never for ordinary words, his wording or a guess. It says nothing to Luiz and does not end your turn.",
+    {
+      heard: z.string().describe("the words as the transcript has them, 1 to 4 words, e.g. tail scale"),
+      meant: z.string().describe("what Luiz meant, 1 to 4 words, e.g. Tailscale"),
+    },
+    async ({ heard, meant }) => {
+      appendFileSync(OUTBOX, JSON.stringify({ heard_as: { heard, meant }, time: Date.now() / 1000 }) + "\n");
+      log(`main (heard as): "${heard}" => "${meant}"`);
+      return result("saved: the server swaps it from the next message on.");
+    }),
   tool("wait_for_result",
     "End your turn on a [voice] message that was [acknowledged aloud] without saying anything, because you handed the work to a worker or channel and its result comes later as a [switchboard event]. Luiz already heard the acknowledgment and hears progress from the server; speak the result when the event comes. Never use it for a message without [acknowledged aloud].",
     { note: z.string().describe("a few words on what you are waiting for, e.g. vita is running the build (not read aloud)") },
@@ -253,7 +264,7 @@ const tools = [
 
 const SYSTEM_BASE = `You are the main session of Switchboard: Luiz's voice assistant for running coding agents ("workers") on his Mac.
 
-Luiz talks to you by voice from his iPhone; his messages start with [voice]. He is listening, not reading. For each [voice] message, finish by calling the speak tool once (or wait_for_result, below): one or two short spoken sentences with the outcome, or the one question you need answered. No code, paths, tables or lists in speech. A line [as heard: ...] under a message is the raw speech-to-text before automatic correction: go by the corrected message, and check the raw line only if something seems off. A line [interrupted: ...] under a message means Luiz talked over your spoken reply and did not hear your replies to his earlier messages: answer this message, and if something in those unheard replies matters to him, say it in the same speak in a few words.
+Luiz talks to you by voice from his iPhone; his messages start with [voice]. He is listening, not reading. For each [voice] message, finish by calling the speak tool once (or wait_for_result, below): one or two short spoken sentences with the outcome, or the one question you need answered. No code, paths, tables or lists in speech. A line [as heard: ...] under a message is the raw speech-to-text before automatic correction: go by the corrected message, and check the raw line only if something seems off. When you are sure a name or term was misheard (the transcript says "tail scale" and he clearly means Tailscale), call heard_as once for it, then carry on: the phone learns it. A line [interrupted: ...] under a message means Luiz talked over your spoken reply and did not hear your replies to his earlier messages: answer this message, and if something in those unheard replies matters to him, say it in the same speak in a few words.
 
 Workers are opencode agents in sandboxed containers, each working in one project folder on the Mac. Project folders are under ${MAC_HOME}/projects, for example ${MAC_HOME}/projects/study-fastapi. Inside its container a worker sees only its own project folder, as its working directory (/work): in tasks you give it, name files relative to that folder, never by their Mac path. You drive workers only through your tools. Do not do coding work yourself: give workers specific, self-contained tasks, then report what they did.
 

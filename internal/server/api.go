@@ -54,6 +54,11 @@ func (s *Server) Handler() http.Handler {
 			fn(w, r)
 		}))
 	}
+	// The recognizer's word lists (vocab.go, docs/vocab.md): Luiz's phone
+	// and CLI only.
+	handle("GET /vocab", owner, s.serveVocab)
+	handle("POST /vocab/fixes", owner, s.serveVocabFix)
+	handle("DELETE /vocab/fixes", owner, s.serveVocabFix)
 	handle("GET /agents", read, func(w http.ResponseWriter, r *http.Request) {
 		reply(w, s.agentList(), nil)
 	})
@@ -194,6 +199,9 @@ func (s *Server) Handler() http.Handler {
 			// Interrupted: that turn began by talking over the spoken
 			// reply (SendInterrupting). Needs conversation.
 			Interrupted bool
+			// Heard: a dictated draft as the recognizer wrote it, before
+			// Luiz fixed it by hand (vocab.go learns the fixes). Needs voice.
+			Heard string
 		}
 		if !decode(w, r, &in) {
 			return
@@ -213,6 +221,9 @@ func (s *Server) Handler() http.Handler {
 		}
 		started := time.Now()
 		t, err := send(r.PathValue("id"), in.Text)
+		if err == nil && callerOf(r).Role == auth.Owner {
+			s.vocabLearn(r.PathValue("id"), "", in.Text, in.Voice, in.Heard, t.Status)
+		}
 		if in.Voice {
 			f := map[string]any{"session": r.PathValue("id"), "task": t.ID, "voice": in.Voice, "conversation": in.Conversation,
 				"interrupted": in.Interrupted, "client": callerOf(r).Name, "ms": time.Since(started).Milliseconds()}
@@ -388,7 +399,8 @@ func (s *Server) Handler() http.Handler {
 	handle("POST /channels/{id}/tasks", drive, func(w http.ResponseWriter, r *http.Request) {
 		var in struct {
 			Text, Mode, Why string
-			Voice           bool // dictated: cleaned first (owner only)
+			Voice           bool   // dictated: cleaned first (owner only)
+			Heard           string // the dictation before hand fixes (vocab.go)
 		}
 		if !decode(w, r, &in) {
 			return
@@ -404,6 +416,9 @@ func (s *Server) Handler() http.Handler {
 			sendChannel = s.SendChannelSpoken
 		}
 		t, err := sendChannel(r.PathValue("id"), in.Text, in.Mode, in.Why, callerOf(r))
+		if err == nil && callerOf(r).Role == auth.Owner {
+			s.vocabLearn("", r.PathValue("id"), in.Text, in.Voice, in.Heard, t.Status)
+		}
 		if callerOf(r).Role != auth.Owner {
 			t = Task{ID: t.ID, Channel: t.Channel, Status: t.Status, Origin: t.Origin, Created: t.Created}
 		}
@@ -727,6 +742,9 @@ func (s *Server) channelSession(ref string) bool {
 // forMain says whether the main role may see e: nothing about a channel's
 // sessions or tasks, only channel and schedule summaries.
 func forMain(e Event) bool {
+	if e.Type == "vocab" {
+		return false // the phone's word lists (vocab.go)
+	}
 	if e.Channel == "" {
 		return true
 	}
