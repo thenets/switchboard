@@ -28,13 +28,17 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"sync"
 	"time"
 )
+
+// keyFile is the server's key, in its state directory.
+const keyFile = "tls-key.pem"
 
 // LoadOrCreate returns a certificate for the key in dir/tls-key.pem
 // (creating the key the first time) and the key's pin.
 func LoadOrCreate(dir string, hosts []string) (tls.Certificate, string, error) {
-	keyPath := filepath.Join(dir, "tls-key.pem")
+	keyPath := filepath.Join(dir, keyFile)
 	key, err := loadKey(keyPath)
 	if errors.Is(err, os.ErrNotExist) {
 		key, err = ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
@@ -45,6 +49,81 @@ func LoadOrCreate(dir string, hosts []string) (tls.Certificate, string, error) {
 	if err != nil {
 		return tls.Certificate{}, "", fmt.Errorf("tls key %s: %w", keyPath, err)
 	}
+	return certFor(key, hosts)
+}
+
+// Served is the server's key and certificate, which Rotate replaces
+// while the server runs: Config serves whichever is current.
+type Served struct {
+	dir   string
+	hosts []string
+
+	mu   sync.RWMutex
+	cert tls.Certificate
+	pin  string
+}
+
+// Load is LoadOrCreate, kept for Rotate.
+func Load(dir string, hosts []string) (*Served, error) {
+	cert, pin, err := LoadOrCreate(dir, hosts)
+	if err != nil {
+		return nil, err
+	}
+	return &Served{dir: dir, hosts: hosts, cert: cert, pin: pin}, nil
+}
+
+// Pin is the current key's pin.
+func (s *Served) Pin() string {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.pin
+}
+
+// Config serves the current certificate (ServerConfig's settings): a
+// rotation applies to every new connection at once.
+func (s *Served) Config() *tls.Config {
+	return &tls.Config{
+		MinVersion: tls.VersionTLS12,
+		GetCertificate: func(*tls.ClientHelloInfo) (*tls.Certificate, error) {
+			s.mu.RLock()
+			defer s.mu.RUnlock()
+			c := s.cert
+			return &c, nil
+		},
+	}
+}
+
+// Rotate makes a new key, replaces the one on disk (the old one is not
+// kept: a rotation is for a key that may have leaked), serves it from
+// now on, and returns its pin. Every client pinned to the old key must
+// pair again.
+func (s *Served) Rotate() (string, error) {
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		return "", err
+	}
+	cert, pin, err := certFor(key, s.hosts)
+	if err != nil {
+		return "", err
+	}
+	path := filepath.Join(s.dir, keyFile)
+	tmp := path + ".new"
+	_ = os.Remove(tmp)
+	if err := saveKey(tmp, key); err != nil {
+		return "", fmt.Errorf("tls key %s: %w", tmp, err)
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if err := os.Rename(tmp, path); err != nil {
+		_ = os.Remove(tmp)
+		return "", fmt.Errorf("tls key %s: %w", path, err)
+	}
+	s.cert, s.pin = cert, pin
+	return pin, nil
+}
+
+// certFor makes a fresh self-signed certificate for key, naming hosts.
+func certFor(key *ecdsa.PrivateKey, hosts []string) (tls.Certificate, string, error) {
 	pin, err := Pin(&key.PublicKey)
 	if err != nil {
 		return tls.Certificate{}, "", err
@@ -114,11 +193,19 @@ func ClientConfig(pin string) *tls.Config {
 				return err
 			}
 			if subtle.ConstantTimeCompare([]byte(got), []byte(pin)) != 1 {
-				return fmt.Errorf("server key %s does not match the pinned key %s: not the switchboard server you paired with", Short(got), Short(pin))
+				return &KeyMismatch{Got: got, Want: pin}
 			}
 			return nil
 		},
 	}
+}
+
+// KeyMismatch is a server whose key is not the pinned one: its key was
+// rotated (switchboard cert rotate), or it is another server.
+type KeyMismatch struct{ Got, Want string }
+
+func (e *KeyMismatch) Error() string {
+	return fmt.Sprintf("server key %s does not match the pinned key %s: not the switchboard server you paired with (if its key was rotated with switchboard cert rotate, pair again)", Short(e.Got), Short(e.Want))
 }
 
 // Short is a pin cut down for people to compare by eye.

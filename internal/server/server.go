@@ -99,6 +99,9 @@ type Config struct {
 	// codes. RemoteURLs may be nil.
 	Pin        string
 	RemoteURLs func() []string
+	// RotateTLS replaces the server's TLS key and returns the new pin
+	// (POST /tls/rotate, rotate.go); nil: the server cannot.
+	RotateTLS func() (string, error)
 	// Limits caps request bodies and sets per-request write deadlines
 	// (limits.go); the zero value means DefaultLimits.
 	Limits Limits
@@ -165,8 +168,10 @@ type Server struct {
 	mu  sync.Mutex
 	// routes is every pattern Handler registered (Routes).
 	routes []string
-	reg    *registry
-	subs   map[chan Event]struct{}
+	// pinMu guards cfg.Pin, which a rotation changes (rotate.go).
+	pinMu sync.Mutex
+	reg   *registry
+	subs  map[chan Event]struct{}
 	// dirty marks a registry change that emitted no event.
 	dirty bool
 
@@ -673,7 +678,8 @@ func (s *Server) launch(sess *Session, def *agent.Def) error {
 // a main-role token for this session (revoked when it ends), and the
 // Anthropic API key, both as read-only files, never in argv or env.
 func (s *Server) mainSpec(sess *Session, spec *host.RunSpec) error {
-	if s.cfg.Auth == nil || s.cfg.Pin == "" {
+	pin := s.pin()
+	if s.cfg.Auth == nil || pin == "" {
 		return errors.New("the main session needs the server's auth and TLS set up")
 	}
 	if st, err := os.Stat(s.cfg.MainKeyFile); err != nil || st.Size() == 0 {
@@ -688,7 +694,7 @@ func (s *Server) mainSpec(sess *Session, spec *host.RunSpec) error {
 		return err
 	}
 	sess.MainDevice = dev.ID
-	data, _ := json.Marshal(map[string]string{"url": s.cfg.Sandbox.ServerURL(), "pin": s.cfg.Pin, "token": tok})
+	data, _ := json.Marshal(map[string]string{"url": s.cfg.Sandbox.ServerURL(), "pin": pin, "token": tok})
 	if err := os.WriteFile(filepath.Join(secrets, "client.json"), data, 0o600); err != nil {
 		_ = s.cfg.Auth.Revoke(dev.ID)
 		return err

@@ -692,7 +692,7 @@ func (s *Server) Handler() http.Handler {
 			in.Name = "device"
 		}
 		code, exp, err := s.auth().NewCode(in.Name, in.Role, 10*time.Minute)
-		reply(w, map[string]any{"code": code, "expires": exp, "urls": s.remoteURLs(), "pin": s.cfg.Pin}, err)
+		reply(w, map[string]any{"code": code, "expires": exp, "urls": s.remoteURLs(), "pin": s.pin()}, err)
 	})
 	handle("POST /pair/claim", public, func(w http.ResponseWriter, r *http.Request) {
 		var in struct{ Code, Name string }
@@ -705,6 +705,12 @@ func (s *Server) Handler() http.Handler {
 			return
 		}
 		reply(w, map[string]any{"token": tok, "device": dev}, nil)
+	})
+	// A new TLS key (switchboard cert rotate): every other owner device
+	// must pair again (rotate.go).
+	handle("POST /tls/rotate", owner, func(w http.ResponseWriter, r *http.Request) {
+		res, err := s.RotateTLS(callerOf(r))
+		reply(w, res, err)
 	})
 	handle("GET /devices", owner, func(w http.ResponseWriter, r *http.Request) {
 		reply(w, s.auth().Devices(), nil)

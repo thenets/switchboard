@@ -64,6 +64,22 @@ func SaveCredentials(path string, c Credentials) error {
 	return os.Rename(tmp, path)
 }
 
+// SetPin changes the pin in the credentials file at path, keeping the
+// rest as the file has it (never the environment's overrides): after
+// switchboard cert rotate. The file must exist.
+func SetPin(path, pin string) error {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return err
+	}
+	var c Credentials
+	if err := json.Unmarshal(data, &c); err != nil {
+		return fmt.Errorf("%s: %w", path, err)
+	}
+	c.Pin = pin
+	return SaveCredentials(path, c)
+}
+
 // Client talks to one server over TLS, trusting only the pinned key.
 type Client struct {
 	Base  string
@@ -90,6 +106,16 @@ func New(c Credentials) (*Client, error) {
 	}, nil
 }
 
+// connErr explains a failed connection: a server with another key is
+// reachable but not ours (pair again), anything else is not reachable.
+func (c *Client) connErr(err error) error {
+	var km *tlsx.KeyMismatch
+	if errors.As(err, &km) {
+		return fmt.Errorf("server at %s: %w", c.Base, km)
+	}
+	return fmt.Errorf("server not reachable at %s (is `switchboard serve` running?): %w", c.Base, err)
+}
+
 // Do sends a request with an optional JSON body and decodes the JSON answer.
 func (c *Client) Do(method, path string, in, out any) error {
 	var body *bytes.Reader
@@ -112,7 +138,7 @@ func (c *Client) Do(method, path string, in, out any) error {
 	}
 	resp, err := c.HTTP.Do(req)
 	if err != nil {
-		return fmt.Errorf("server not reachable at %s (is `switchboard serve` running?): %w", c.Base, err)
+		return c.connErr(err)
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode >= 300 {
@@ -141,7 +167,7 @@ func (c *Client) Get(path string) (int, []byte, error) {
 	}
 	resp, err := c.HTTP.Do(req)
 	if err != nil {
-		return 0, nil, fmt.Errorf("server not reachable at %s (is `switchboard serve` running?): %w", c.Base, err)
+		return 0, nil, c.connErr(err)
 	}
 	defer resp.Body.Close()
 	body, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
@@ -164,7 +190,7 @@ func (c *Client) Events(ctx context.Context, session string, fn func([]byte)) er
 	}
 	resp, err := c.long.Do(req)
 	if err != nil {
-		return fmt.Errorf("server not reachable at %s: %w", c.Base, err)
+		return c.connErr(err)
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode >= 300 {

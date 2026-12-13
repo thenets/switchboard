@@ -76,6 +76,8 @@ Clients:
   join PAIRING-LINK [--name NAME]          pair this CLI with a server elsewhere
   devices                                  list paired clients
   revoke DEVICE                            unpair a client; its token stops working
+  cert rotate [--yes]                      give the server a new TLS key now; every
+                                           paired device must pair again
 
 Service (docs/production.md, step 2):
   install [--lan | --any-address] [--addr A]... [--binary PATH] [--no-copy] [--log FILE]
@@ -298,6 +300,8 @@ func main() {
 		err = cmdDevices()
 	case "revoke":
 		err = cmdRevoke(args)
+	case "cert":
+		err = cmdCert(args)
 	case "vocab":
 		err = cmdVocab(args)
 	case "profile":
@@ -444,16 +448,17 @@ func serve(args []string) (err error) {
 	if err != nil {
 		return err
 	}
-	cert, pin, err := tlsx.LoadOrCreate(*state, hosts)
+	served, err := tlsx.Load(*state, hosts)
 	if err != nil {
 		return err
 	}
+	pin := served.Pin()
 	store, err := auth.OpenForce(filepath.Join(*state, "auth.json"), *forceSchema)
 	if err != nil {
 		return err
 	}
 	if *anyAddr {
-		if err := server.CheckAnyAddress(tlsx.ServerConfig(cert), store); err != nil {
+		if err := server.CheckAnyAddress(served.Config(), store); err != nil {
 			return err
 		}
 	}
@@ -512,11 +517,28 @@ func serve(args []string) (err error) {
 	// request from anywhere else.
 	guard := &server.Guard{AnyAddress: *anyAddr}
 	var handler http.Handler
+	var conns server.Conns // closed after a key rotation
 	listeners := &server.ListenerSet{
 		Port: port, Fixed: addrs, Follow: *lan, AnyAddress: *anyAddr, Guard: guard,
 		NewServer: func(a string) *http.Server {
-			return server.NewHTTPServer(a, handler, tlsx.ServerConfig(cert), server.DefaultTimeouts())
+			hs := server.NewHTTPServer(a, handler, served.Config(), server.DefaultTimeouts())
+			conns.Track(hs)
+			return hs
 		},
+	}
+	// switchboard cert rotate (docs/security.md): the new key serves every
+	// new connection; this Mac's CLI gets its pin; the open connections are
+	// closed once the answer is out, so none goes on under the old key.
+	rotateTLS := func() (string, error) {
+		p, err := served.Rotate()
+		if err != nil {
+			return "", err
+		}
+		if err := client.SetPin(*clientCfg, p); err != nil {
+			slog.Warn("this Mac's CLI keeps the old TLS pin", "file", *clientCfg, "err", err)
+		}
+		time.AfterFunc(time.Second, conns.CloseAll)
+		return p, nil
 	}
 	srv, err := server.New(server.Config{
 		Machines:    server.Hub(mgr),
@@ -532,6 +554,7 @@ func serve(args []string) (err error) {
 		AllowHost:   *allowHost,
 		Auth:        store,
 		Pin:         pin,
+		RotateTLS:   rotateTLS,
 		RemoteURLs:  listeners.RemoteURLs,
 		MainKeyFile: filepath.Join(configDir(), "anthropic-api-key"),
 		ConfigDir:   configDir(),
@@ -542,7 +565,7 @@ func serve(args []string) (err error) {
 		AgentEnv: func(session string) map[string]string {
 			// A host agent's `switchboard speak` may speak for its own
 			// session and nothing else.
-			return map[string]string{"SWITCHBOARD_PIN": pin, "SWITCHBOARD_TOKEN": store.AgentToken(session)}
+			return map[string]string{"SWITCHBOARD_PIN": served.Pin(), "SWITCHBOARD_TOKEN": store.AgentToken(session)}
 		},
 	})
 	if err != nil {
