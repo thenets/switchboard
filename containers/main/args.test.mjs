@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { channelArgs, firstTaskArgs, harnessesArgs, laterRecord, speakRecord, startArgs, turnKind } from "./args.mjs";
+import { channelArgs, endCallRecord, firstTaskArgs, harnessesArgs, laterRecord, speakRecord, startArgs, turnKind } from "./args.mjs";
 
 test("start_worker without a harness leaves it to the machine's default", () => {
   assert.deepEqual(startArgs({ folder: "/p/api", name: "api" }),
@@ -62,4 +62,16 @@ test("start_worker's task is sent to the new session", () => {
   assert.equal(firstTaskArgs("started s-abc (claude in /p/api)", "  "), null);
   assert.equal(firstTaskArgs("started s-abc (claude in /p/api)", undefined), null);
   assert.equal(firstTaskArgs("harness claude is not signed in", "Fix it"), null);
+});
+
+// end_call (TN-503): one outbox line the server reads; it ends only the
+// voice conversation this turn came from, so a typed turn writes nothing.
+test("end_call writes its outbox line on a voice turn", () => {
+  assert.deepEqual(endCallRecord("voice", "he said let's finish the call", 5), { end_call: true, why: "he said let's finish the call", time: 5 });
+  assert.deepEqual(endCallRecord("voice-acked", "", 6), { end_call: true, why: "", time: 6 });
+});
+
+test("end_call writes nothing outside a voice turn", () => {
+  assert.equal(endCallRecord("text", "x", 1), null);
+  assert.equal(endCallRecord("event", "x", 1), null);
 });

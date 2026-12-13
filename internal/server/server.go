@@ -207,6 +207,9 @@ type Server struct {
 	clock    func() time.Time
 	// voc: the recognizer's word lists (vocab.go, docs/vocab.md).
 	voc *vocabState
+	// pendingEnds: end_calls read from the main session's outbox, said
+	// at the end of the Tick (goodbye.go). Under mu.
+	pendingEnds []pendingEnd
 }
 
 // New loads the registry and reconciles it with the terminals that are
@@ -802,7 +805,7 @@ func (s *Server) sendSpoken(ref, text string, conversation, interrupted bool) (T
 	if in != nil {
 		cleaned = s.cleanVoice(in)
 	}
-	t, err := s.send(ref, cleaned, &spoken{raw: text, interrupted: interrupted, id: ackID})
+	t, err := s.send(ref, cleaned, &spoken{raw: text, interrupted: interrupted, conversation: conversation, id: ackID})
 	if err == nil {
 		s.vocabSpoken(key, text, swapped, cleaned)
 	}
@@ -945,7 +948,8 @@ func (s *Server) readOutboxLocked(sess *Session) {
 		// {"text"} is a reply as shown, with optional "spoken" (as read
 		// aloud, when it differs) and "details" (the screen only);
 		// {"later": true, "text": note} is wait_for_result;
-		// {"heard_as": {"heard", "meant"}} is a mishearing it understood.
+		// {"heard_as": {"heard", "meant"}} is a mishearing it understood;
+		// {"end_call": true} is the main session's end_call (goodbye.go).
 		var msg struct {
 			Text    string
 			Spoken  string
@@ -953,11 +957,14 @@ func (s *Server) readOutboxLocked(sess *Session) {
 			Later   bool
 			// HeardAs: the main session's heard_as (vocab.go).
 			HeardAs *struct{ Heard, Meant string } `json:"heard_as"`
+			EndCall bool                           `json:"end_call"`
 		}
 		if json.Unmarshal([]byte(line), &msg) != nil {
 			continue
 		}
 		switch {
+		case msg.EndCall:
+			s.endCallLocked(sess)
 		case msg.HeardAs != nil:
 			s.heardAsLocked(sess, msg.HeardAs.Heard, msg.HeardAs.Meant)
 		case msg.Later:
@@ -1395,6 +1402,8 @@ func (s *Server) Tick() {
 		}
 	}
 
+	s.endCalls() // the main session's end_call, worded outside the lock (goodbye.go)
+
 	s.mu.Lock()
 	before = s.reg.Seq
 	s.syncChannelStatusLocked()
@@ -1476,7 +1485,9 @@ func (s *Server) observeLocked(sess *Session, screen string) *dispatch {
 			}
 			startedLongAgo := t.Started != nil && time.Since(*t.Started) > 20*time.Second
 			gaveUp := t.resubmits >= maxResubmits
-			if (t.sawBusy || (startedLongAgo && gaveUp)) && time.Since(t.idleSince) >= s.cfg.IdleGrace {
+			// A turn the main session ended with end_call gets the goodbye
+			// line as its reply (endCalls, goodbye.go).
+			if (t.sawBusy || (startedLongAgo && gaveUp)) && time.Since(t.idleSince) >= s.cfg.IdleGrace && !t.ending {
 				s.finishLocked(t, TaskDone, "", "finished without a spoken reply; see the screen")
 			}
 		}

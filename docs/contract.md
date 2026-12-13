@@ -62,6 +62,10 @@ over the spoken reply; your replies to his earlier messages were not read
 aloud]`, so the main session can fold anything important from those
 replies into its one answer (docs/voice-call.md, "Barge-in").
 
+A voice-conversation turn (owner, `voice` and `conversation`) is kept with
+`conversation: true` on its task: the only kind of turn the main session's
+`end_call` may end ("Voice goodbye", "end_call").
+
 ## Replies
 
 The agent replies by running `<abs path>/switchboard speak "<short line>"
@@ -100,7 +104,10 @@ nothing happens but a `voice.later` event without a task, for the log
 (`srv.voice.later` in `switchboard diag`) ("Voice pacing" below). A line `{"heard_as": {"heard": "tail scale", "meant":
 "Tailscale"}}` (the main session's `heard_as` tool) says nothing and
 touches no task: it saves a mishearing for the main session's project,
-swapped from its next spoken message on (docs/vocab.md).
+swapped from its next spoken message on (docs/vocab.md). A line
+`{"end_call": true, "why": "..."}` (the main session's `end_call` tool)
+ends the voice conversation its turn came from ("Voice goodbye", "end_call"
+below).
 
 ## Events
 
@@ -134,8 +141,11 @@ channel, so the main session gets them.
 - `voice.end` (session: the main session, task: the goodbye's task, status
   `goodbye`): Luiz said goodbye in a voice conversation and the server
   answered it ("Voice goodbye" below). Text: `Luiz said goodbye by voice
-  ("ok bye") and the voice conversation ended. He heard: "<line>"`. The app
-  ends the conversation; the main session takes it as a note, not a turn.
+  ("ok bye") and the voice conversation ended. He heard: "<line>"`, or,
+  after the main session's `end_call`, `Luiz asked to end the voice
+  conversation ("<his words>") and you ended it with end_call. He heard:
+  "<line>"`. The app ends the conversation; the main session takes it as a
+  note, not a turn.
 - `voice.ack`, `voice.progress`, `voice.later`, `voice.job` (session: the
   main session, task: the acknowledged turn's task): "Voice pacing" below.
 - `profile` (no session): Luiz changed his profile; text is the profile in
@@ -312,6 +322,7 @@ one: he does these things himself.
 | Profile | `POST /profile` | owner only (main reads it) | His. |
 | Machines: add, change, trust, remove, check, ack | `/machines…` | owner only (main reads names and states) | Security. |
 | Recent files (was the Make tab's, removed in TN-501; no app caller now) | `GET /files/recent` | owner only | Paths of his files. |
+| **End the voice conversation** | none | **main can, only the conversation its turn came from** (`end_call`, an outbox line, no route) | When Luiz asks to end the call in words the goodbye rule misses ("Voice goodbye", "end_call"). |
 | **Teach a mishearing** | `POST /vocab/fixes` / `vocab fix` | **main can, its own project only** (`heard_as`, an outbox line, no route) | A pair (heard, meant) swapped in his later spoken messages to it; he can see and drop them (`vocab`, `vocab forget`). Read or drop a list: owner only (docs/vocab.md). |
 
 ### Action requests
@@ -388,9 +399,13 @@ from his words as heard (`IsVoiceGoodbye` and `voiceGoodbye` in
    and a test checks that.)
 3. The words: lower-cased, accents and apostrophes dropped ("até" is
    *ate*, "that's" is *thats*), split on everything that isn't a letter or
-   digit, **at most 10 words**. Read from the left, the longest phrase
-   wins at each word; every word must be part of a goodbye, an extra, filler
-   or a name, and at least one goodbye must be there:
+   digit, **at most 12 words**. Read from the left, the longest phrase
+   wins at each word; every word must be part of a goodbye, an extra, filler,
+   a negation or a name, and at least one goodbye must be there. A word
+   said twice in a row ("that's that's fine") counts once. A negation
+   (*no, não*) may not share its clause (the words between punctuation)
+   with a goodbye: "No, that's fine. Let's finish the call" matches, "não
+   encerra a chamada" and "no end the call" do not:
    - goodbyes: *bye, bye bye, byebye, goodbye, good bye, bye now, see you,
      see ya, cya, see you later / soon / tomorrow / around, talk later, talk
      soon, talk tomorrow, talk to you later / soon / tomorrow, speak soon,
@@ -400,19 +415,31 @@ from his words as heard (`IsVoiceGoodbye` and `voiceGoodbye` in
      for now / today, signing off, over and out*; Portuguese *tchau, tchau
      tchau, até mais, até logo, até amanhã, até depois, até a próxima, boa
      noite, falou, fui, adeus, por hoje é só, por hoje é isso, é isso por
-     hoje, só isso por hoje*;
+     hoje, só isso por hoje*; asking to end the call (TN-503): *end the call,
+     finish the call, stop the call, end call, end / finish the
+     conversation, hang up, you can hang up, you can end the call, let's hang
+     up, let's finish (the call / here), let's end (the call / here), let's
+     stop (the call / here), we're done (here), I'm done (here), that will
+     be all, that'll be all*; Portuguese *encerrar, encerra, pode encerrar,
+     desligar, pode desligar, terminar a chamada, encerrar a chamada, encerra
+     a chamada, pode encerrar / terminar / desligar a chamada*;
    - extras: *for now, for today, for tonight, now, then, again, everyone,
      everybody, por hoje, por enquanto, então*;
    - filler: *ok, okay, um, uh, oh, ah, hm, hmm, well, so, alright, all
      right, right, yeah, hey, thanks, thank you, thanks a lot, thank you so
      much, cheers, great, cool, perfect, nice, valeu, obrigado/a, muito
-     obrigado/a, beleza, bom, tá, certo, pronto*;
+     obrigado/a, beleza, bom, tá, certo, pronto, please, that's fine,
+     that's ok / okay, por favor, tudo bem, tudo certo*;
+   - negations: *no, não* (see above);
    - names: his `name` and `call_me` (each word), and *Switchboard*.
 
    So "bye", "ok bye Luiz", "bye Switchboard", "that's all for now",
    "thanks, see you", "valeu, tchau" and "até mais" match; "say bye to the
    vita worker", "close the session and say goodbye to it", "bye vita",
-   "that's it" (bare), "that's all the tests", "thanks" and "ok" do not.
+   "that's it" (bare), "that's all the tests", "thanks" and "ok" do not; nor
+   do "no, don't end the call", "end the call with the vendor tomorrow",
+   "finish the call notes", "I'm done with the tests" or "pode encerrar o
+   vita".
 4. The message is **consumed**: it is never pasted to the main session. It
    is kept as a finished task of the main session (`voice: true`, the words
    as heard, the line as its reply), and the server emits, in this order,
@@ -420,6 +447,29 @@ from his words as heard (`IsVoiceGoodbye` and `voiceGoodbye` in
    workers, channels and schedules go on.
 5. If the target isn't the live main session or the words don't match, the
    message goes on as usual (cleanup, then the main session).
+
+### end_call
+
+Words the rule misses ("ok, I think we can wrap up the call now") reach
+the main session as a turn. Its `end_call` tool, for when Luiz clearly asks
+to end the call, writes `{"end_call": true, "why": "<his words>"}` to its
+outbox (only on a `[voice]` turn). The server ends the conversation as for
+a spoken goodbye, with the same line from the same state and the same
+`speak`, `task.done`, `voice.end` (status `goodbye`, the note saying he
+asked and `end_call` ended it), but only the one that turn came from:
+
+- the turn must be a voice-conversation turn (`conversation: true` on the
+  task: the app's voice mode), either still running, or the main session's
+  newest task answered less than 2 minutes ago and not already ended by a
+  goodbye;
+- running, the turn gets the line as its reply; already answered (it
+  called `speak` first), the line is its own entry;
+- anything else (a typed or dictated turn, no turn, a worker or channel
+  session, a second `end_call`) is refused, logged as
+  `srv.voice.endcall ended=false` with why.
+
+The line is worded outside the lock, at the end of the poll that read the
+outbox line.
 
 ### The goodbye line
 

@@ -149,6 +149,9 @@ type Task struct {
 	// the spoken reply (barge-in); replies to his earlier messages were
 	// not read aloud. Pasted as a line under the message.
 	Interrupted bool `json:"interrupted,omitempty"`
+	// Conversation: a turn of a voice conversation (the app's voice mode),
+	// the only kind the main session's end_call may end (TN-503).
+	Conversation bool `json:"conversation,omitempty"`
 	// Ack: the acknowledgment said aloud for this voice turn (pacing.go),
 	// pasted under the message when it came in time.
 	Ack string `json:"ack,omitempty"`
@@ -169,6 +172,11 @@ type Task struct {
 	// key may not have; pressed once the machine answers again.
 	submitLost bool
 	idleSince  time.Time // when the session went idle while it ran
+	// ending: the main session ended the conversation on this turn
+	// (end_call); the goodbye line is its reply.
+	ending bool
+	// hungUp: a goodbye ended its conversation; nothing ends it again.
+	hungUp bool
 }
 
 func (t *Task) open() bool {

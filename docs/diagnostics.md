@@ -128,6 +128,7 @@ Server (`client` = `server`):
 | `srv.pasted`, `srv.paste.fail` | the text typed into the terminal | `terminal`, `task`, `machine`, `len`, `err` |
 | `srv.speak` | any spoken reply | `session`, `task`, `text_len`/`text_head` |
 | `srv.voice.end` | the goodbye ended the conversation | `task`, `status` |
+| `srv.voice.endcall` | the main session's `end_call`: accepted, or refused and why | `session`, `task`, `ended`, `why` |
 | `srv.voice.ack` | the acknowledgment of a conversation turn (docs/voice-call.md, "Pacing") | `task`, `source` (`model`, `fallback`, `none`), `ms` (his turn arriving to the line), `skipped` (`answered`), `err` |
 | `srv.voice.progress` | a progress update said | `task`, `kind`, `source` (`model`, `template`), `ms`, `job_s` |
 | `srv.voice.status` | "how's it going?" answered from the latest step | `task`, `job`, `kind`, `source`, `ms` |

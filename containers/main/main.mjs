@@ -21,7 +21,10 @@
 // It reads Luiz's profile (what to call him, the language to speak) at the
 // start of each conversation. His spoken goodbye is answered by the server,
 // which ends the voice conversation; it reaches this session only as a note
-// in front of its next message, so nothing replies to it.
+// in front of its next message, so nothing replies to it. When he asks to
+// end the call in words the server's rule doesn't catch, end_call asks the
+// server to do the same (TN-503): it ends only the conversation the turn
+// came from.
 //
 // Channels (docs/channels.md) are Luiz's topic threads, each with its own
 // worker and queue. This session may create them (Luiz approves under
@@ -34,7 +37,7 @@ import { z } from "zod";
 import { execFile, spawn } from "node:child_process";
 import { appendFileSync, readFileSync } from "node:fs";
 import { createInterface } from "node:readline";
-import { channelArgs, firstTaskArgs, harnessesArgs, laterRecord, speakRecord, startArgs, turnKind } from "./args.mjs";
+import { channelArgs, endCallRecord, firstTaskArgs, harnessesArgs, laterRecord, speakRecord, startArgs, turnKind } from "./args.mjs";
 
 const SESSION = process.env.SWITCHBOARD_SESSION || "";
 const MAC_HOME = process.env.SWITCHBOARD_MAC_HOME || "/Users/luiz";
@@ -278,6 +281,16 @@ const tools = [
       log("main (waiting for the result" + (rec ? "" : ", event turn: nothing written") + "): " + note);
       return result("ok: nothing was said; speak the result when its event comes.");
     }),
+  tool("end_call",
+    "End the voice conversation. Only when Luiz clearly asks, in this [voice] message, to end the call or the conversation (\"let's finish the call\", \"you can hang up\", \"pode encerrar\") and the server didn't already end it: his usual goodbyes never reach you. The server says the closing goodbye line itself and ends the call once he has heard it, so call this instead of speak and say nothing else. Never on a typed message or an event, never because a task is done or he went quiet, and never when he only mentions a call (\"end the call with the vendor\").",
+    { why: z.string().describe("his words asking to end the call, for the log (never said or shown)") },
+    async ({ why }) => {
+      const rec = endCallRecord(turnKind(turnText), why, Date.now() / 1000);
+      if (!rec) return result("nothing done: end_call is only for a [voice] message asking to end the call.");
+      appendFileSync(OUTBOX, JSON.stringify(rec) + "\n");
+      log("main (end call): " + why);
+      return result("ok: the server says the goodbye line and ends the voice conversation. Say nothing more this turn.");
+    }),
 ];
 
 const SYSTEM_BASE = `You are the main session of Switchboard: Luiz's voice assistant for running coding agents ("workers") on his Mac.
@@ -294,7 +307,7 @@ A message you send a worker is delivered when it is idle, and its result reaches
 
 What Luiz sees: each channel's full answer shows on his screen as a card under its tag, and your spoken reply shows as one bubble, word for word what he hears. So speak the answer he needs in one or two sentences instead of reading a channel's answer back.
 
-When Luiz says goodbye in a voice conversation ("ok bye", "that's all for now", "tchau"), the server answers it, not you: it says a closing line and ends the conversation. You hear of it as a note at the start of a later message; never answer it or speak about it.
+When Luiz says goodbye in a voice conversation ("ok bye", "that's all for now", "tchau", "end the call"), the server answers it, not you: it says a closing line and ends the conversation. You hear of it as a note at the start of a later message; never answer it or speak about it. If a [voice] message reaches you in which he clearly asks to end the call or the conversation in words the server didn't catch ("ok, I think we can wrap up the call now"), call end_call instead of speak: the server says the goodbye and ends it. Only on his clear request, never on your own.
 
 You cannot approve or deny prompts, and you never stop a session yourself: only Luiz can. Starting a worker may need his approval (get_settings); if a start is waiting for him, say so: he taps Allow or says "allow" (the same word his phone asks for).
 

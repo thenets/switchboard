@@ -51,9 +51,10 @@ type Turn struct {
 //
 // interrupted: a voice-conversation turn he began by talking over a reply.
 type spoken struct {
-	raw         string
-	interrupted bool
-	id          string // the task's id, picked early for its acknowledgment (pacing.go)
+	raw          string
+	interrupted  bool
+	conversation bool   // a turn of a voice conversation
+	id           string // the task's id, picked early for its acknowledgment (pacing.go)
 }
 
 // glossaryTerms are always in the glossary.
@@ -379,6 +380,7 @@ func (sp *spoken) mark(t *Task) {
 	}
 	t.Voice = true
 	t.Interrupted = sp.interrupted
+	t.Conversation = sp.conversation
 	if sp.raw != t.Text {
 		t.Raw = sp.raw
 	}

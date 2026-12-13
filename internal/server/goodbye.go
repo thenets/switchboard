@@ -48,6 +48,16 @@ var goodbyeCores = phraseSet(
 	// Portuguese
 	"tchau", "tchau tchau", "ate mais", "ate logo", "ate amanha", "ate depois", "ate a proxima",
 	"boa noite", "falou", "fui", "adeus", "por hoje e so", "por hoje e isso", "e isso por hoje", "so isso por hoje",
+	// Asking to end the call (TN-503). Anything after them that is on no
+	// list ("end the call with the vendor", "finish the call notes")
+	// still makes the message a request.
+	"end the call", "finish the call", "stop the call", "end call", "end the conversation", "finish the conversation",
+	"hang up", "you can hang up", "you can end the call", "lets hang up",
+	"lets finish", "lets finish the call", "lets finish here", "lets end", "lets end the call", "lets end here",
+	"lets stop", "lets stop the call", "lets stop here", "were done", "were done here", "im done", "im done here",
+	"that will be all", "thatll be all",
+	"encerrar", "encerra", "pode encerrar", "desligar", "pode desligar", "terminar a chamada", "encerrar a chamada",
+	"encerra a chamada", "pode encerrar a chamada", "pode terminar a chamada", "pode desligar a chamada",
 )
 
 // Extras: they ride along with a goodbye without changing it.
@@ -59,10 +69,16 @@ var goodbyeFiller = phraseSet(
 	"ok", "okay", "um", "uh", "oh", "ah", "hm", "hmm", "well", "so", "alright", "all right", "right", "yeah", "hey",
 	"thanks", "thank you", "thanks a lot", "thank you so much", "cheers", "great", "cool", "perfect", "nice",
 	"valeu", "obrigado", "obrigada", "muito obrigado", "muito obrigada", "beleza", "bom", "ta", "certo", "pronto",
+	"please", "thats fine", "thats ok", "thats okay", "por favor", "tudo bem", "tudo certo",
 )
 
+// Negations ride along like filler, but only in a clause (between
+// punctuation) of their own words: "No, that's fine, let's finish" is a
+// goodbye, "não encerra a chamada" and "no end the call" are not.
+var goodbyeNegations = phraseSet("no", "nao")
+
 // maxGoodbyeWords: a goodbye is short; anything longer is a request.
-const maxGoodbyeWords = 10
+const maxGoodbyeWords = 12
 
 // phraseSet maps each phrase to its words.
 func phraseSet(phrases ...string) map[string][]string {
@@ -77,10 +93,31 @@ func phraseSet(phrases ...string) map[string][]string {
 // "thats", "até" is "ate") and splits it on everything that is not a
 // letter or digit.
 func foldWords(text string) []string {
+	words, _ := foldClauses(text)
+	return words
+}
+
+// foldClauses is foldWords with, for each word, the clause it is in:
+// clauses are split by , . ; : ! ? and dashes between words.
+func foldClauses(text string) ([]string, []int) {
+	var words []string
+	var clauses []int
 	var b strings.Builder
+	clause := 0
+	flush := func() {
+		if b.Len() > 0 {
+			words = append(words, b.String())
+			clauses = append(clauses, clause)
+			b.Reset()
+		}
+	}
 	for _, r := range strings.ToLower(text) {
 		switch r {
 		case '\'', '’', '‘', '`':
+			continue
+		case ',', '.', ';', ':', '!', '?', '—', '–':
+			flush()
+			clause++
 			continue
 		}
 		if f, ok := accentFold[r]; ok {
@@ -89,10 +126,11 @@ func foldWords(text string) []string {
 		if unicode.IsLetter(r) || unicode.IsDigit(r) {
 			b.WriteRune(r)
 		} else {
-			b.WriteByte(' ')
+			flush()
 		}
 	}
-	return strings.Fields(b.String())
+	flush()
+	return words, clauses
 }
 
 var accentFold = map[rune]rune{
@@ -102,13 +140,16 @@ var accentFold = map[rune]rune{
 }
 
 // IsVoiceGoodbye says whether a spoken message is a short goodbye: after
-// folding, every word is part of a goodbye, an extra, filler, or one of
-// names (Luiz's name and what he is called; "switchboard" always counts),
-// at least one goodbye is there, and there are at most maxGoodbyeWords
-// words. The longest phrase wins at each word. "say bye to the vita
-// worker" is not one: "say", "to", "the", "vita" and "worker" are on no list.
+// folding, every word is part of a goodbye, an extra, filler, a negation
+// or one of names (Luiz's name and what he is called; "switchboard"
+// always counts), at least one goodbye is there, and there are at most
+// maxGoodbyeWords words. The longest phrase wins at each word. "say bye
+// to the vita worker" is not one: "say", "to", "the", "vita" and "worker"
+// are on no list. A word said twice in a row ("that's that's fine") counts
+// once. A negation ("no", "não") never shares its clause with a goodbye:
+// "No, I'm done" is one, "não encerra a chamada" is not.
 func IsVoiceGoodbye(text string, names ...string) bool {
-	words := foldWords(text)
+	words, clauses := foldClauses(text)
 	if len(words) == 0 || len(words) > maxGoodbyeWords {
 		return false
 	}
@@ -119,20 +160,34 @@ func IsVoiceGoodbye(text string, names ...string) bool {
 		}
 	}
 	cores := 0
+	coreIn, negIn := map[int]bool{}, map[int]bool{}
 	for i := 0; i < len(words); {
 		if n := longestPhrase(goodbyeCores, words[i:]); n > 0 {
 			cores++
+			coreIn[clauses[i]] = true
 			i += n
 			continue
 		}
 		n := max(longestPhrase(goodbyeExtras, words[i:]), longestPhrase(goodbyeFiller, words[i:]))
+		if n == 0 && longestPhrase(goodbyeNegations, words[i:]) > 0 {
+			negIn[clauses[i]] = true
+			n = 1
+		}
 		if n == 0 && name[words[i]] {
 			n = 1
+		}
+		if n == 0 && i+1 < len(words) && words[i] == words[i+1] {
+			n = 1 // a stutter: the next one is judged
 		}
 		if n == 0 {
 			return false
 		}
 		i += n
+	}
+	for c := range negIn {
+		if coreIn[c] {
+			return false
+		}
 	}
 	return cores > 0
 }
@@ -629,31 +684,146 @@ func joinNamesPt(names []string) string {
 func (s *Server) voiceGoodbye(ref, text string) (Task, bool) {
 	s.mu.Lock()
 	p := s.profileLocked()
-	sess, err := s.findLocked(ref)
-	if err != nil || !sess.live() || s.cfg.Agents[sess.Agent] == nil || !s.cfg.Agents[sess.Agent].IsMain() ||
-		!IsVoiceGoodbye(text, p.Name, p.CallMe) {
+	sess := s.liveMainLocked(ref)
+	if sess == nil || !IsVoiceGoodbye(text, p.Name, p.CallMe) {
 		s.mu.Unlock()
 		return Task{}, false
 	}
 	mainID := sess.ID
-	g := s.goodbyeStateLocked(mainID, time.Now())
 	s.mu.Unlock()
 
-	line := s.goodbyeLine(g) // the model, outside the lock
+	line := s.goodbyeLineFor(mainID) // the model, outside the lock
 
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	now := time.Now()
 	heard := strings.TrimSpace(text)
 	t := &Task{ID: newID("t"), Session: mainID, Text: heard, Status: TaskRunning,
-		Created: now, Started: &now, Voice: true}
+		Created: now, Started: &now, Voice: true, Conversation: true}
 	s.reg.Tasks = append(s.reg.Tasks, t)
+	s.endConversationLocked(mainID, t, line,
+		fmt.Sprintf("Luiz said goodbye by voice (%q) and the voice conversation ended. He heard: %q", heard, line))
+	return *t, true
+}
+
+// goodbyeLineFor reads what is live and words the line from it.
+// s.mu NOT held.
+func (s *Server) goodbyeLineFor(mainID string) string {
+	s.mu.Lock()
+	g := s.goodbyeStateLocked(mainID, time.Now())
+	s.mu.Unlock()
+	return s.goodbyeLine(g)
+}
+
+// endConversationLocked is how every goodbye ends: the line is said
+// (`speak`) as t's reply, t is finished, and `voice.end` (with note, for
+// the main session) ends the conversation in the app once the line has
+// been heard. Nothing is stopped. s.mu held.
+func (s *Server) endConversationLocked(mainID string, t *Task, line, note string) {
+	t.ending, t.hungUp = false, true
+	if j := s.jobOfLocked(t.ID); j != nil {
+		s.closeJobLocked(j, "conversation ended") // no progress line after the goodbye
+	}
 	s.emit(Event{Type: "speak", Session: mainID, Task: t.ID, Text: line})
 	s.finishLocked(t, TaskDone, line, "")
-	s.emit(Event{Type: "voice.end", Session: mainID, Task: t.ID, Status: "goodbye",
-		Text: fmt.Sprintf("Luiz said goodbye by voice (%q) and the voice conversation ended. He heard: %q", heard, line)})
+	s.emit(Event{Type: "voice.end", Session: mainID, Task: t.ID, Status: "goodbye", Text: note})
 	s.saveLocked()
-	return *t, true
+}
+
+// ---- end_call: the main session ends the conversation (TN-503) ----
+
+// endCallWindow: an end_call after its turn's reply still ends that
+// turn's conversation for this long after the reply.
+const endCallWindow = 2 * time.Minute
+
+// pendingEnd is an accepted end_call, said at the end of the Tick.
+type pendingEnd struct {
+	main, task string
+}
+
+// endCallLocked is the main session's end_call (its outbox): when Luiz
+// clearly asked to end the call in words the rule above didn't catch.
+// It ends only the conversation its turn came from: the turn (running, or
+// just answered and still its newest) must be a voice-conversation turn.
+// Anything else (a typed or dictated turn, no turn, a worker, a second
+// end_call) is refused and logged. The line is worded outside the lock,
+// at the end of the Tick (endCalls). s.mu held.
+func (s *Server) endCallLocked(sess *Session) {
+	refuse := func(why string) {
+		s.dlog("srv.voice.endcall", map[string]any{"session": sess.ID, "ended": false, "why": why})
+	}
+	if s.liveMainLocked(sess.ID) == nil {
+		refuse("not the main session")
+		return
+	}
+	t := s.runningTaskLocked(sess.ID)
+	if t == nil {
+		for _, x := range s.reg.Tasks {
+			if x.Session == sess.ID {
+				t = x // the newest
+			}
+		}
+		if t != nil && (t.open() || t.Ended == nil || time.Since(*t.Ended) > endCallWindow) {
+			t = nil
+		}
+	}
+	switch {
+	case t == nil:
+		refuse("no turn")
+		return
+	case !t.Conversation:
+		refuse("not a voice-conversation turn")
+		return
+	case t.hungUp:
+		refuse("already ended")
+		return
+	}
+	for _, p := range s.pendingEnds {
+		if p.task == t.ID {
+			return // already ending
+		}
+	}
+	if t.open() {
+		t.ending = true
+	}
+	s.pendingEnds = append(s.pendingEnds, pendingEnd{main: sess.ID, task: t.ID})
+}
+
+// endCalls says the accepted end_calls: the goodbye line, as the turn's
+// reply while it is open (its own entry otherwise), then `voice.end`.
+// s.mu NOT held.
+func (s *Server) endCalls() {
+	s.mu.Lock()
+	ends := s.pendingEnds
+	s.pendingEnds = nil
+	s.mu.Unlock()
+	for _, p := range ends {
+		line := s.goodbyeLineFor(p.main)
+		s.mu.Lock()
+		var turn *Task
+		for _, x := range s.reg.Tasks {
+			if x.ID == p.task {
+				turn = x
+			}
+		}
+		if s.liveMainLocked(p.main) == nil || turn == nil {
+			if turn != nil {
+				turn.ending = false
+			}
+			s.mu.Unlock()
+			continue
+		}
+		t := turn
+		if !t.open() {
+			now := time.Now()
+			t = &Task{ID: newID("t"), Session: p.main, Status: TaskRunning, Created: now, Started: &now}
+			s.reg.Tasks = append(s.reg.Tasks, t)
+		}
+		s.dlog("srv.voice.endcall", map[string]any{"session": p.main, "task": t.ID, "ended": true})
+		s.endConversationLocked(p.main, t, line, fmt.Sprintf(
+			"Luiz asked to end the voice conversation (%q) and you ended it with end_call. He heard: %q", turn.Text, line))
+		s.mu.Unlock()
+	}
 }
 
 // ---- the model ----

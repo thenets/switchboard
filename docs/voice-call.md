@@ -551,8 +551,12 @@ worker" is still a request, and the goodbye never reaches the main session
 as a message. The line is built from live state only (busy workers with
 their task, what waits for him, work due soon, machines out of reach) and
 worded by Haiku within 1.5 s, or by a template; it uses the name from his
-profile. Ending the conversation never stops work. The rule, the line's
-rules and the events are in docs/contract.md, "Voice goodbye".
+profile. Ending the conversation never stops work. "Let's finish the
+call", "you can hang up" and "pode encerrar" count as goodbyes too. When
+he asks to end it in words the rule misses, the main session's `end_call`
+tool has the server do the same for the conversation that turn came from
+(TN-503). The rule, the line's rules and the events are in
+docs/contract.md, "Voice goodbye".
 
 What the app does:
 

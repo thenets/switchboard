@@ -293,7 +293,7 @@ func (s *Server) pacingOnLocked() bool {
 	return s.cfg.Lines != nil && *s.settingsLocked().VoicePacing
 }
 
-// mainLocked is ref as the live main session, or nil. s.mu held.
+// liveMainLocked is ref as the live main session, or nil. s.mu held.
 func (s *Server) liveMainLocked(ref string) *Session {
 	sess, err := s.findLocked(ref)
 	if err != nil || !sess.live() || s.cfg.Agents[sess.Agent] == nil || !s.cfg.Agents[sess.Agent].IsMain() {

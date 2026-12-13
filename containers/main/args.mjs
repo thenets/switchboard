@@ -71,3 +71,11 @@ export function speakRecord({ text, spoken, details }, time) {
   rec.time = time;
   return rec;
 }
+
+// endCallRecord: the outbox line end_call writes (TN-503), or null for
+// none. The server ends only the voice conversation the turn came from
+// (goodbye.go), so a typed message or an event writes nothing.
+export function endCallRecord(kind, why, time) {
+  if (kind !== "voice" && kind !== "voice-acked") return null;
+  return { end_call: true, why: why || "", time };
+}

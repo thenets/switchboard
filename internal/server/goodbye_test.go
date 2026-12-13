@@ -6,6 +6,8 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -23,6 +25,13 @@ var goodbyes = []string{
 	"um, okay, bye for now", "bye for now", "bye now", "ok that's all, bye", "great, thanks, goodbye Switchboard",
 	"tchau", "Tchau!", "tchau tchau", "até mais", "Até logo!", "ate amanha", "valeu, tchau", "valeu tchau Luiz",
 	"boa noite", "obrigado, até mais", "beleza, falou", "por hoje é só", "é isso por hoje", "ok bye Lu",
+	// Asking to end the call (TN-503).
+	"No, that's fine, thank you. Let's finish the call", "No, that's that's fine so thank you. Let's finish the call",
+	"end the call", "End call.", "ok, finish the call", "stop the call", "you can hang up", "hang up", "let's finish",
+	"Let's stop here.", "let's end here", "we're done", "we're done here, thanks", "I'm done", "no, I'm done, bye",
+	"that will be all", "that's fine, that will be all", "that's ok, let's end the call", "thanks, end the call please",
+	"encerrar", "pode encerrar", "Não, tudo bem, pode encerrar.", "encerra", "desligar", "pode desligar, valeu",
+	"terminar a chamada", "encerrar a chamada", "tudo bem, pode encerrar a chamada", "não, obrigado. Pode desligar",
 }
 
 var notGoodbyes = []string{
@@ -31,7 +40,13 @@ var notGoodbyes = []string{
 	"bye the way", "goodbye world program", "see you in the logs", "good night mode", "that's it",
 	"that's all the tests", "that's all for vita", "write a goodbye message", "bye vita", "tchau vita",
 	"boa noite pro vita", "see you later alligator", "is that all", "ok bye, and close the session",
-	"bye bye bye bye bye bye bye bye bye bye bye", // eleven words: too long
+	"bye bye bye bye bye bye bye bye bye bye bye bye bye", // thirteen words: too long
+	// Not asking to end this call (TN-503).
+	"no, don't end the call", "don't hang up", "no end the call", "não encerra a chamada", "não, não desliga",
+	"end the call with the vendor tomorrow", "finish the call notes", "stop the call recording",
+	"end the call and close vita", "I'm done with the tests", "we're done with vita", "pode encerrar o vita",
+	"desligar o servidor", "encerrar a sessão do vita", "terminar a chamada com o cliente", "no", "não",
+	"that's fine", "no, that's fine", "tudo bem", "that's ok", "hang up the vita worker", "let's finish the tests",
 	"before you go, bye", "goodbye to the old api", "send bye", "byebyebye",
 }
 
@@ -356,5 +371,166 @@ func TestVoiceGoodbyeAPI(t *testing.T) {
 	}
 	if tk := send(ownerTok, map[string]any{"text": "bye", "voice": true, "conversation": true}); tk.Status != TaskDone || tk.Reply != "All quiet. Bye Luiz, talk soon." {
 		t.Fatalf("his goodbye: %+v", tk)
+	}
+}
+
+// endCallOutbox writes the main session's end_call (TN-503) to a
+// session's outbox, as the tool does.
+func endCallOutbox(t *testing.T, s *Server, id string, lines ...string) {
+	t.Helper()
+	sess, _ := s.Session(id)
+	if sess.Outbox == "" {
+		t.Fatalf("%s has no outbox", id)
+	}
+	f, err := os.OpenFile(filepath.Join(sess.Outbox, "outbox.jsonl"), os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	for _, l := range lines {
+		f.WriteString(l + "\n")
+	}
+}
+
+// taskOf reads a task back.
+func taskOf(t *testing.T, s *Server, id string) Task {
+	t.Helper()
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, tk := range s.reg.Tasks {
+		if tk.ID == id {
+			return *tk
+		}
+	}
+	t.Fatalf("no task %s", id)
+	return Task{}
+}
+
+// The main session's end_call (TN-503): on a turn of a voice
+// conversation, the server says the goodbye line as that turn's reply and
+// ends the conversation, exactly as for a spoken goodbye.
+func TestEndCallEndsTheConversationItCameFrom(t *testing.T) {
+	s, h, m, _ := withMain(t)
+	s.SetProfile(ProfileUpdate{Name: ptr("Luiz")})
+	vita, _ := s.StartSession("fake", t.TempDir(), "vita", luiz)
+	f := &fakeFarewell{line: "Okay, bye Luiz. Vita is still working on the tests."}
+	s.cfg.Farewell = f
+	h.set(vita.Terminal, "> ")
+	s.Tick()
+	s.Send(vita.ID, "run the tests")
+	s.Tick()
+
+	// Words the rule doesn't catch reach the main session as a turn.
+	tk, err := s.SendConversation(m.ID, "alright, I think we can wrap this up now")
+	if err != nil || tk.Status != TaskQueued || !tk.Conversation {
+		t.Fatalf("turn: %+v %v", tk, err)
+	}
+	h.set(m.Terminal, "> ")
+	s.Tick() // delivered
+	h.set(m.Terminal, "WORKING")
+	s.Tick()
+	if len(eventsOf(t, s, "voice.end")) != 0 {
+		t.Fatal("ended before end_call")
+	}
+
+	// It calls end_call and its turn ends at once.
+	endCallOutbox(t, s, m.ID, `{"end_call":true,"time":1}`)
+	h.set(m.Terminal, "> ")
+	s.Tick()
+	s.Tick()
+
+	line := "Okay, bye Luiz. Vita is still working on the tests."
+	got := taskOf(t, s, tk.ID)
+	if got.Status != TaskDone || got.Reply != line {
+		t.Fatalf("the turn: %+v", got)
+	}
+	var order []string
+	for _, e := range recordedEvents(t, s) {
+		if e.Task == tk.ID && (e.Type == "speak" || e.Type == "task.done" || e.Type == "voice.end") {
+			order = append(order, e.Type)
+		}
+	}
+	if strings.Join(order, " ") != "speak task.done voice.end" {
+		t.Fatalf("events: %v", order)
+	}
+	end := eventsOf(t, s, "voice.end")
+	if len(end) != 1 || end[0].Session != m.ID || end[0].Status != "goodbye" || !strings.Contains(end[0].Text, line) ||
+		!strings.Contains(end[0].Text, "end_call") {
+		t.Fatalf("voice.end: %+v", end)
+	}
+	if len(f.got) != 1 || len(f.got[0].Working) != 1 {
+		t.Fatalf("the model got: %+v", f.got)
+	}
+	// A second end_call has no conversation left to end.
+	endCallOutbox(t, s, m.ID, `{"end_call":true,"time":2}`)
+	s.Tick()
+	if n := len(eventsOf(t, s, "voice.end")); n != 1 {
+		t.Fatalf("%d voice.end", n)
+	}
+	if x, _ := s.Session(vita.ID); !x.live() {
+		t.Fatal("end_call stopped a worker")
+	}
+}
+
+// It said its reply first, then end_call: the line follows as its own
+// entry and the conversation still ends.
+func TestEndCallAfterSpeak(t *testing.T) {
+	s, h, m, _ := withMain(t)
+	s.cfg.Farewell = &fakeFarewell{err: errors.New("no model")}
+	tk, _ := s.SendConversation(m.ID, "ok I think that's everything for today then")
+	h.set(m.Terminal, "> ")
+	s.Tick()
+	h.set(m.Terminal, "WORKING")
+	s.Tick()
+	endCallOutbox(t, s, m.ID, `{"text":"Sure, Luiz."}`, `{"end_call":true}`)
+	s.Tick()
+	if got := taskOf(t, s, tk.ID); got.Reply != "Sure, Luiz." {
+		t.Fatalf("the turn: %+v", got)
+	}
+	end := eventsOf(t, s, "voice.end")
+	if len(end) != 1 || end[0].Task == tk.ID {
+		t.Fatalf("voice.end: %+v", end)
+	}
+	if got := taskOf(t, s, end[0].Task); got.Reply != "All quiet. Bye, talk soon." || got.Session != m.ID {
+		t.Fatalf("the goodbye: %+v", got)
+	}
+}
+
+// end_call ends only a voice conversation, from the turn it came from:
+// never on a typed or dictated turn, and never from a worker.
+func TestEndCallOnlyInAConversation(t *testing.T) {
+	s, h, m, _ := withMain(t)
+	s.cfg.Farewell = &fakeFarewell{err: errors.New("no model")}
+
+	// No turn at all.
+	h.set(m.Terminal, "> ")
+	s.Tick()
+	endCallOutbox(t, s, m.ID, `{"end_call":true}`)
+	s.Tick()
+	// A typed turn, then a dictated one.
+	for _, send := range []func(string, string) (Task, error){s.Send, s.SendSpoken} {
+		tk, _ := send(m.ID, "we can wrap this up")
+		h.set(m.Terminal, "> ")
+		s.Tick()
+		h.set(m.Terminal, "WORKING")
+		s.Tick()
+		endCallOutbox(t, s, m.ID, `{"end_call":true}`)
+		h.set(m.Terminal, "> ")
+		s.Tick()
+		s.Tick()
+		if got := taskOf(t, s, tk.ID); got.Reply != "" {
+			t.Fatalf("a goodbye on a turn outside a conversation: %+v", got)
+		}
+	}
+	// A worker's outbox.
+	w, _ := s.StartSession("boxed", t.TempDir(), "vita", luiz)
+	h.set(w.Terminal, "> ")
+	s.Tick()
+	s.SendConversation(w.ID, "we can wrap this up")
+	s.Tick()
+	endCallOutbox(t, s, w.ID, `{"end_call":true}`)
+	s.Tick()
+	if n := len(eventsOf(t, s, "voice.end")); n != 0 {
+		t.Fatalf("%d voice.end", n)
 	}
 }
