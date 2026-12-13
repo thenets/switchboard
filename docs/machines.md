@@ -156,6 +156,7 @@ switchboard machines add lab --host 192.168.50.20 --user luiz [--port 22] [--key
 switchboard machines trust lab            # shows the fingerprint, asks y/N
 switchboard machines ls                   # name, address, state, agents, warnings
 switchboard machines check lab            # connect, update sb-node, probe again
+switchboard machines default lab claude   # the harness a session there runs when none is named
 switchboard machines rm lab [--stop-sessions --uninstall [--delete-logs]]   # asks when flags are missing
 ```
 
@@ -173,6 +174,8 @@ been acknowledged.
 - `POST /machines/{name}/trust` (sends the fingerprint it is trusting)
 - `POST /machines/{name}/check`
 - `POST /machines/{name}/ack` (acknowledge a warning)
+- `POST /machines/{name}/default-harness` `{harness}` (its default harness;
+  `this` is the server; docs/harnesses.md)
 
 The main session's role may read a machine's name, state, agents and roots
 (Luiz: the list is part of the main session's setup). It cannot call any of
@@ -234,6 +237,11 @@ the code.
 `git` missing only removes the git features: channels on a repo, and the
 git marker in the folder picker. A machine with no harness at all can still
 be added; it just has no agents to offer.
+
+Each machine also has a **default harness** (`default_harness` in its
+record): the one a session there runs when Luiz names none. Choosing a
+harness, the defaults and the not-installed and not-signed-in refusals are
+in docs/harnesses.md.
 
 ## 5. sb-node, the thin layer
 

@@ -82,7 +82,8 @@ This is a plan only. It changes no code. Facts about the harnesses are marked
   (free). The container is the security boundary.
 - **Claude Code** has **no container**. `claude.toml` runs
   `claude --allowedTools "Bash({switchboard} speak:*)"` on the Mac, and only
-  when the server runs with `--allow-host-agents`.
+  when the server runs with `--allow-host-agents`. (Since TN-488 it runs in
+  `switchboard-claude:2.1.346-relay1`, in structured mode: §12.)
 - **Pi** has no key file and no image yet.
 - **main** is a Claude Agent SDK program (`containers/main/main.mjs`) on the
   control network. It drives workers through tools such as `send_to_worker`,
@@ -1197,3 +1198,26 @@ PI_CODING_AGENT_DIR=<scratch> pi --mode rpc --provider zen --model big-pickle �
 {"id":"b1","type":"bash","command":"echo one; sleep 1; echo two"}   # bash_execution_update ×2, response
 {"type":"get_state"} ; {"type":"get_messages"}
 ```
+
+## 12. What is built (phase 4, Claude Code; TN-488)
+
+Built on 2026-12-13. Claude Code is a structured harness like opencode;
+choosing between them, the defaults, readiness and sign-in are in
+docs/harnesses.md.
+
+- `containers/claude`: `switchboard-claude:2.1.346-relay1`, one container per
+  session on the worker network, the project at `/work`, no credentials.
+- `sb-relay claude` (`cmd/sb-relay/claude.go`) runs `claude -p` with
+  stream-json in and out, `--permission-prompt-tool stdio`, `--setting-sources
+  project` and `--session-id`; sends `initialize`, then turns the server's
+  commands into user messages, `interrupt`, `can_use_tool` answers and
+  `stop_task`. It drops `control_response` lines (the initialize answer holds
+  account details).
+- `internal/native/claude.go`, the adapter: text and thinking from
+  `stream_event` deltas, `tool_use`/`tool_result` as tool calls with
+  `structuredPatch` diffs, `can_use_tool` as permission items (Edit approvals
+  show the proposed diff), `task_*` system events as background jobs, the
+  Agent tool as subagents, `result` as the turn end (an error result fails the
+  task with Claude's text, e.g. "Not logged in · Please run /login").
+- Not done from phase 4: `--resume` after a container restart,
+  `--forward-subagent-text`, the hand-off to the TUI, budget flags.

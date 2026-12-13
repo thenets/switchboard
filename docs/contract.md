@@ -267,7 +267,9 @@ one: he does these things himself.
 | Action | Luiz (route / CLI / app) | Main session | Why |
 |---|---|---|---|
 | List sessions, agents, tasks, channels, schedules, settings, profile, machines | `GET` routes / `ls`, `channels`… / app | main can (`list_*`, `get_*`) | Reading. Channel conversations stay hidden from it (docs/channels.md). |
-| Start a worker | `POST /sessions` / `start` / New session | main can; under `ask` Luiz approves the start | Unchanged. |
+| Start a worker | `POST /sessions` / `start` / New session | main can; under `ask` Luiz approves the start | Unchanged. It takes a harness (`harness` or `agent`, any spelling) and a machine; with no harness, the machine's default (docs/harnesses.md). |
+| Read harnesses | `GET /harnesses` / `harnesses` / New session, a machine's page | main can (`list_harnesses`) | Reading: per machine, installed, signed in, ready, default. |
+| Set a machine's default harness | `POST /machines/{name}/default-harness` (`this`: the server) / `machines default` / a machine's page | no | Machines and settings are his. |
 | **Cancel its own pending start** | (deny it) | **main can** (`cancel_worker_start`, `POST /sessions/{id}/withdraw`, `switchboard withdraw S`) | Only its own request; there is no terminal yet. Emits `session.withdrawn`. |
 | Send to a worker, interrupt it, read its screen | `POST …/messages`, `/interrupt`, `GET …/screen` | main can | Unchanged. |
 | **Rename a session** | `POST /sessions/{id}/title` / `rename S T` / Rename… | **main can** (`rename_worker`) | A name is reversible. Never a channel's session (404). Emits `session.title`. |
