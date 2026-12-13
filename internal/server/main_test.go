@@ -161,3 +161,28 @@ func TestAnsweringChecksWhichPrompt(t *testing.T) {
 		t.Fatalf("approved start did not launch: %v", h.started)
 	}
 }
+
+// TN-495: start_worker's task is sent to the new session at once; it waits
+// in the queue while the start waits for Luiz, and a denied start fails it.
+func TestATaskSentToAPendingStartWaitsForTheAnswer(t *testing.T) {
+	h := newFakeHost()
+	s := newTestServer(t, t.TempDir(), h)
+	req, err := s.StartSession("boxed", t.TempDir(), "w1", mainCaller)
+	if err != nil {
+		t.Fatal(err)
+	}
+	task, err := s.Send(req.ID, "Fix the login bug")
+	if err != nil {
+		t.Fatalf("a pending start refused its first task: %v", err)
+	}
+	s.Tick()
+	if got, _ := s.Task(task.ID); got.Status != TaskQueued {
+		t.Fatalf("delivered before the start was approved: %+v", got)
+	}
+	if _, err := s.Answer(req.ID, false); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := s.Task(task.ID); got.Status != TaskFailed {
+		t.Fatalf("a denied start left its task %s", got.Status)
+	}
+}

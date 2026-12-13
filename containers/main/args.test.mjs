@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { channelArgs, harnessesArgs, laterRecord, speakRecord, startArgs, turnKind } from "./args.mjs";
+import { channelArgs, firstTaskArgs, harnessesArgs, laterRecord, speakRecord, startArgs, turnKind } from "./args.mjs";
 
 test("start_worker without a harness leaves it to the machine's default", () => {
   assert.deepEqual(startArgs({ folder: "/p/api", name: "api" }),
@@ -52,4 +52,14 @@ test("speak writes the written form, and the spoken one only when it differs", (
     { text: "Vita's latest commit is 26dce8a.", spoken: "Vita's latest commit is two six d c e eight a.", details: "", time: 1 });
   assert.deepEqual(speakRecord({ text: "Done.", spoken: "Done." }, 1), { text: "Done.", details: "", time: 1 });
   assert.deepEqual(speakRecord({ text: "Done.", details: "make ok" }, 1), { text: "Done.", details: "make ok", time: 1 });
+});
+
+// TN-495: a task given with the start goes to the new worker as its first
+// message, queued until Luiz approves the start, not left to memory.
+test("start_worker's task is sent to the new session", () => {
+  assert.deepEqual(firstTaskArgs("started s-abc (claude in /p/api)", "Fix the login bug"),
+    ["send", "s-abc", "--no-wait", "--", "Fix the login bug"]);
+  assert.equal(firstTaskArgs("started s-abc (claude in /p/api)", "  "), null);
+  assert.equal(firstTaskArgs("started s-abc (claude in /p/api)", undefined), null);
+  assert.equal(firstTaskArgs("harness claude is not signed in", "Fix it"), null);
 });

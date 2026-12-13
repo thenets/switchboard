@@ -513,8 +513,12 @@ A worker start the main session asks for waits for Luiz (the setting
 `main_starts_workers = ask`). In a call the app says "The main session
 wants to start opencode for <name>, in <folder>. Say approve or deny." and
 takes only the exact words approve / aprovar or deny / negar (bare "yes" is
-too easy to pick up from the room); anything else is asked once more, then
-left on the screen. The answer goes through the owner API with
+too easy to pick up from the room). Anything else he says there is his
+turn: it is sent to the main session like any other (TN-495; a task he gave
+with the start used to be dropped), and the server still takes a short
+"allow" there as approval. The start stays on the screen. `start_worker`
+takes the task too, sent to the new worker as its first message and queued
+until the start is approved (a denied start fails it). The answer goes through the owner API with
 `?prompt=start`: the server refuses it if the session now waits on another
 prompt, so a late "approve" can never answer a worker's own permission
 question. The main session itself still cannot approve anything.

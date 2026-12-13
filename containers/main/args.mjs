@@ -13,6 +13,16 @@ export function startArgs({ folder, name, harness, machine, agent }) {
   return args;
 }
 
+// firstTaskArgs: start_worker's task (TN-495), sent to the session the
+// start made as its first message. It waits in the session's queue until
+// Luiz approves the start (a denied start fails it). null: no task, or the
+// start didn't happen.
+export function firstTaskArgs(started, task) {
+  const id = /started (\S+)/.exec(started || "")?.[1];
+  const t = (task || "").trim();
+  return id && t ? ["send", id, "--no-wait", "--", t] : null;
+}
+
 // channelArgs: create_channel, the same rule for the harness.
 export function channelArgs({ name, folder, topic, harness, machine, agent }) {
   const args = ["channel", "new", name, "--folder", folder, "--topic", topic];

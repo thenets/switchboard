@@ -518,41 +518,44 @@ final class CallController {
         }
     }
 
-    /// Approving a worker start by voice: only the exact words count.
+    /// Approving a worker start by voice: only the exact words count here.
+    /// Anything else he says is his turn, sent to the main session like any
+    /// other (TN-495: a task given with the start was dropped); the server
+    /// still takes a short "allow" there as approval (stop.go).
     private func ask(_ req: StartRequest) async {
         askedStarts.insert(req.session)
         phase = .asking
         let what = req.name == req.folder ? req.name : "\(req.name), in \(req.folder),"
         await mouth.say("The main session wants to start \(req.agent) for \(what). Say approve or deny.")
-        for attempt in 0..<2 {
-            guard phase != .ended, starts.contains(where: { $0.session == req.session }) else { return }
-            phase = .asking
-            partial = ""
-            let heard = await ear.listen { [weak self] words in self?.partial = words }
-            partial = ""
-            guard case let .said(text) = heard else {
-                if heard == .silence { await mouth.say("I'll leave it on the screen.") }
-                return
-            }
-            lastActivity = now()
-            if Self.isEndPhrase(text) {
-                Diag.log("call.end", ["reason": "end_phrase"])
-                await mouth.say("Ending the call.")
-                end()
-                return
-            }
-            if let allow = Self.decision(text) {
-                do {
-                    try await line.answerStart(req.session, allow: allow)
-                    starts.removeAll { $0.session == req.session }
-                    await mouth.say(allow ? "Approved." : "Denied.")
-                } catch {
-                    await mouth.say("That didn't go through: \(error.localizedDescription)")
-                }
-                return
-            }
-            await mouth.say(attempt == 0 ? "Say approve or deny." : "I'll leave it on the screen.")
+        guard phase != .ended, starts.contains(where: { $0.session == req.session }) else { return }
+        phase = .asking
+        partial = ""
+        let heard = await ear.listen { [weak self] words in self?.partial = words }
+        Diag.shared.heard(Diag.kind(heard), ["asking": req.session], text: { if case let .said(t) = heard { t } else { nil } }())
+        partial = ""
+        guard phase != .ended else { return }
+        guard case let .said(text) = heard else {
+            if heard == .silence { await mouth.say("I'll leave it on the screen.") }
+            return
         }
+        lastActivity = now()
+        if Self.isEndPhrase(text) {
+            Diag.log("call.end", ["reason": "end_phrase"])
+            await mouth.say("Ending the call.")
+            end()
+            return
+        }
+        if let allow = Self.decision(text) {
+            do {
+                try await line.answerStart(req.session, allow: allow)
+                starts.removeAll { $0.session == req.session }
+                await mouth.say(allow ? "Approved." : "Denied.")
+            } catch {
+                await mouth.say("That didn't go through: \(error.localizedDescription)")
+            }
+            return
+        }
+        await send(text)
     }
 
     private var woken = false

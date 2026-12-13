@@ -196,15 +196,31 @@ final class CallTests: XCTestCase {
         await until("listening") { [self] in ear.parkedNow }
         line.push(.startPending(StartRequest(session: "s1", name: "w", agent: "opencode", folder: "w")))
         await until("asked") { [self] in mouth.said.count == 1 && ear.parkedNow }
+        // Not a decision on the phone: it goes to the main session as a turn
+        // (the server judges short approvals from the words, stop.go).
         ear.say("yes sure")
-        await until("asked again") { [self] in mouth.said.last == "Say approve or deny." && ear.parkedNow }
-        ear.say("sim")
-        await until("left on screen") { [self] in mouth.said.last == "I'll leave it on the screen." }
+        await until("sent") { [self] in line.sent == ["yes sure"] }
         XCTAssertTrue(line.answers.isEmpty)
-        await until("back to listening") { [self] in ear.parkedNow }
+        line.push(.reply(task: "t1", text: "Okay."))
+        await until("back to listening") { [self] in ear.parkedNow && mouth.said.last == "Okay." }
         // Not asked again.
         try? await Task.sleep(for: .milliseconds(50))
-        XCTAssertEqual(mouth.said.count, 3)
+        XCTAssertEqual(mouth.said.count, 2)
+    }
+
+    /// TN-495: what he says while a start waits for approval is his turn,
+    /// not noise: it reaches the main session, and the question isn't
+    /// repeated over it.
+    func testSpeechDuringAnApprovalReachesTheMainSession() async {
+        call.start()
+        await until("listening") { [self] in ear.parkedNow }
+        line.push(.startPending(StartRequest(session: "s1", name: "api", agent: "claude", folder: "api")))
+        await until("asked") { [self] in mouth.said.count == 1 && ear.parkedNow }
+        ear.say("It should fix the login bug in the API")
+        await until("sent") { [self] in line.sent == ["It should fix the login bug in the API"] }
+        XCTAssertTrue(line.answers.isEmpty, "not an answer to the start")
+        XCTAssertEqual(mouth.said.count, 1, "no re-prompt over his words: \(mouth.said)")
+        await until("waiting for the reply") { [self] in call.phase == .waiting }
     }
 
     func testEndPhraseEndsTheCall() async {

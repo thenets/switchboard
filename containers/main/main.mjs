@@ -34,7 +34,7 @@ import { z } from "zod";
 import { execFile, spawn } from "node:child_process";
 import { appendFileSync, readFileSync } from "node:fs";
 import { createInterface } from "node:readline";
-import { channelArgs, harnessesArgs, laterRecord, speakRecord, startArgs, turnKind } from "./args.mjs";
+import { channelArgs, firstTaskArgs, harnessesArgs, laterRecord, speakRecord, startArgs, turnKind } from "./args.mjs";
 
 const SESSION = process.env.SWITCHBOARD_SESSION || "";
 const MAC_HOME = process.env.SWITCHBOARD_MAC_HOME || "/Users/luiz";
@@ -92,18 +92,25 @@ const tools = [
     { machine: z.string().optional().describe('one machine; "this" is the server Luiz talks to') },
     async ({ machine }) => result(await sb(...harnessesArgs(machine)))),
   tool("start_worker",
-    "Start a worker in a project folder, on Luiz's Mac (this server) or on one of his machines. Pass harness only when Luiz names one (\"with Claude Code\", \"with opencode\"); without it the machine's default harness runs. If the harness isn't installed or signed in there, the reply says so in one line: tell Luiz that line, don't pick another harness on your own. If the setting is 'ask', the start waits for Luiz to approve it on his phone; the reply says so.",
+    "Start a worker in a project folder, on Luiz's Mac (this server) or on one of his machines. Pass harness only when Luiz names one (\"with Claude Code\", \"with opencode\"); without it the machine's default harness runs. If the harness isn't installed or signed in there, the reply says so in one line: tell Luiz that line, don't pick another harness on your own. If the setting is 'ask', the start waits for Luiz to approve it on his phone; the reply says so. When Luiz says what the worker should do, pass it as task: it is the worker's first message, delivered once it starts (no need to remember it or send it again).",
     {
       folder: z.string().describe(`absolute project folder, e.g. ${MAC_HOME}/projects/<name> on the Mac; on a machine, a path there`),
       name: z.string().describe("short name to address the worker by, e.g. the project name"),
       harness: z.string().optional().describe("claude (Claude Code) or opencode, only when Luiz names one; default: the machine's"),
       machine: z.string().optional().describe("one of Luiz's machines (list_harnesses); omit for this server"),
       agent: z.string().optional().describe("old name for harness"),
+      task: z.string().optional().describe("what Luiz asked the worker to do, if he said it: sent as its first message, self-contained"),
     },
     async (a) => {
       const started = await sb(...startArgs(a));
       const id = /started (\S+)/.exec(started)?.[1];
-      return result(id ? started + "\n" + (await sb("show", id)) : started);
+      let out = id ? started + "\n" + (await sb("show", id)) : started;
+      const send = firstTaskArgs(started, a.task);
+      if (send) {
+        const sent = await sb(...send);
+        out += "\n" + (sent.startsWith("error") ? sent : sent + "\nThe task is queued for it: don't send it again.");
+      }
+      return result(out);
     }),
   tool("send_to_worker",
     "Send a task to a worker. It is delivered when the worker is idle; the result comes back later as a [switchboard event]. Make the task specific and self-contained.",
