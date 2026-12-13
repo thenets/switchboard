@@ -958,11 +958,15 @@ func (s *Server) readOutboxLocked(sess *Session) {
 			// HeardAs: the main session's heard_as (vocab.go).
 			HeardAs *struct{ Heard, Meant string } `json:"heard_as"`
 			EndCall bool                           `json:"end_call"`
+			// PlanTool: a channel's tool call about a task (plantools.go).
+			PlanTool *planToolReq `json:"plan_tool"`
 		}
 		if json.Unmarshal([]byte(line), &msg) != nil {
 			continue
 		}
 		switch {
+		case msg.PlanTool != nil:
+			s.planToolLocked(sess, *msg.PlanTool)
 		case msg.EndCall:
 			s.endCallLocked(sess)
 		case msg.HeardAs != nil:

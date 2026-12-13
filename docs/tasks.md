@@ -128,3 +128,51 @@ reset for the next run.
 - **History.** A plan keeps its last 20 runs and 50 log lines in the
   registry; older ones are appended to `plan-history.jsonl` in the state
   folder (`planhist.go`), never deleted. Revisions all stay in the registry.
+
+## The channel's side (phase 3)
+
+A channel session can't reach the server (docs/channels.md, Isolation).
+Its replies already go through its outbox (`switchboard speak` appends to
+`/switchboard/outbox.jsonl`), so its task tools do too
+(`internal/server/plantools.go`, `containers/*/switchboard`, the same file
+in both images):
+
+- the command appends `{"plan_tool": {"id", "op", ...}}` to the outbox;
+- the server reads it with the replies (`readOutboxLocked`) and answers in
+  `/switchboard/replies/<id>.json` (world-readable, like `in.jsonl`);
+- the command waits for that file (30 s at most), prints its text and
+  removes it.
+
+| Command | Tool | What |
+|---|---|---|
+| `switchboard plan` | plan_read | the plan: steps with their state in the open run (locked when done), dependencies, approvals, who wrote each and why, the trigger, the last 5 changes |
+| `switchboard plan edit add\|edit\|remove\|trigger\|title … --why "…"` | plan_edit | a change as the channel; the reason is required. The server's locks apply: an edit to a step this run finished becomes a new step |
+| `switchboard step start [step]` | step_start | with no run going, starts one (when Luiz says go); during a run, takes the step in progress and its new notes |
+| `switchboard step done <step> [--result …]` | step_done | the step is done and locked for the run |
+| `switchboard step redo <step> --why …` | step_redo | the step in progress (or done) is sent again once the channel replies, with the plan as it is then |
+| `switchboard notes [--all]` | notes_since | the changes that came during the run and the channel has not had, each once |
+| `switchboard history [--step s2] [--rev 4] [--from D] [--to D]` | history | by step, one revision, or a date range; reads the registry and `plan-history.jsonl`; at most 80 lines |
+
+Every command takes `--task <id>`; by default it is the task of the
+message in progress, else the last task the session worked on. A channel
+reaches only its own channel's tasks.
+
+**The task's conversation** in its channel: `POST /plans/{id}/messages`
+(`{text, voice, conversation, heard}`) sends Luiz's words to the channel
+as a message with `Task.Plan` and no run, continuing the channel's
+session. `POST /plans` with `text` starts a task that way (its title comes
+from the words). `GET /plans/{id}/messages` is the conversation, oldest
+first, the runs' step messages included. These messages never fire event
+triggers.
+
+**What the channel gets with each message** (never the whole history,
+decision 3):
+
+- a planning message: `[task <id> "<title>", planning …]`, the plan as
+  `switchboard plan` shows it with the last 3 changes, and the planning
+  tools;
+- a step: `[task <id> "<title>", run N, step sK (i of n)]`, the notes that
+  came since its last step (between steps), and the step tools.
+
+A session on another machine (no outbox) gets the plan and the step, not
+the tools: the steps still run, driven by the server.

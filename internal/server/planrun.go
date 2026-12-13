@@ -45,9 +45,8 @@ type Run struct {
 	Note    string     `json:"note,omitempty"` // why it ended, when not done
 	Steps   []*RunStep `json:"steps"`
 	// Notes are the changes and words for the channel made while it ran,
-	// in order; NotesSent is how many the channel has been given.
-	Notes     []*RunNote `json:"notes,omitempty"`
-	NotesSent int        `json:"notes_sent,omitempty"`
+	// in order; the channel gets each once (RunNote.Sent).
+	Notes []*RunNote `json:"notes,omitempty"`
 	// Session is the channel session the run's steps go to.
 	Session string `json:"session,omitempty"`
 }
@@ -77,6 +76,8 @@ type RunNote struct {
 	// Step: the step that was running when it came (redo it if the note
 	// changes it).
 	Step string `json:"step,omitempty"`
+	// Sent: the channel has it (a note of its own change is sent).
+	Sent bool `json:"sent,omitempty"`
 }
 
 func (r *Run) open() bool { return r.Status == RunRunning || r.Status == RunWaiting }
@@ -152,7 +153,7 @@ func (s *Server) planNoteLocked(p *Plan, run *Run, author, text, why string) {
 		}
 	}
 	run.Notes = append(run.Notes, &RunNote{N: len(run.Notes) + 1, Time: time.Now(), Author: author,
-		Text: text, Why: clip(oneLine(why), planWhyMax), Step: cur})
+		Text: text, Why: clip(oneLine(why), planWhyMax), Step: cur, Sent: author == AuthorChannel})
 }
 
 // planLogLocked adds a line to a plan's log.
@@ -286,7 +287,7 @@ func (s *Server) advanceRunLocked(p *Plan, run *Run) {
 		}
 	}
 	for _, rs := range run.Steps {
-		if rs.State == RSRunning {
+		if rs.State == RSRunning || s.messageOpenLocked(rs.Task) {
 			s.runStatusLocked(p, run, RunRunning)
 			return
 		}
@@ -462,6 +463,12 @@ func (s *Server) stepEndedLocked(t *Task) {
 	s.advanceRunLocked(p, run)
 }
 
+// messageOpenLocked: the message id is queued or running.
+func (s *Server) messageOpenLocked(id string) bool {
+	t := s.findTaskLocked(id)
+	return t != nil && t.open()
+}
+
 func (p *Plan) findRun(id string) *Run {
 	for _, r := range p.Runs {
 		if r.ID == id {
@@ -564,10 +571,20 @@ func (s *Server) planContextLocked(t *Task) string {
 	if err != nil {
 		return ""
 	}
+	// The tools go through a container's outbox: a session without one
+	// (on another machine) is told the plan, not the tools.
+	tools := true
+	if sess, err := s.findLocked(t.Session); err == nil && sess.Outbox == "" && sess.Machine != "" {
+		tools = false
+	}
 	var b strings.Builder
 	run := p.findRun(t.Run)
 	if run == nil {
-		fmt.Fprintf(&b, "[task %s %q, planning: Luiz is building this task's plan with you]\n", p.ID, p.Title)
+		fmt.Fprintf(&b, "[task %s %q, planning: Luiz is building this task's plan with you, in its own conversation]\n", p.ID, p.Title)
+		b.WriteString("[the plan now]\n" + s.planSummaryLocked(p, 3) + "\n[end of the plan]\n")
+		if tools {
+			b.WriteString(planToolsHelp)
+		}
 		return b.String()
 	}
 	if t.Session != "" {
@@ -581,5 +598,14 @@ func (s *Server) planContextLocked(t *Task) string {
 		of++
 	}
 	fmt.Fprintf(&b, "[task %s %q, run %d, step %s (%d of %d)]\n", p.ID, p.Title, run.N, t.Step, n, of)
+	if notes := s.takeNotesLocked(run, false); len(notes) > 0 {
+		b.WriteString("[changes to the plan since your last step: redo the step in progress (switchboard step redo) if one changes it]\n")
+		for _, n := range notes {
+			b.WriteString(n.line() + "\n")
+		}
+	}
+	if tools {
+		b.WriteString(stepToolsHelp)
+	}
 	return b.String()
 }

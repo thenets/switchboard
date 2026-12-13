@@ -183,9 +183,12 @@ type PlanSpec struct {
 	Title   string     `json:"title"`
 	Steps   []StepSpec `json:"steps"`
 	Trigger *Trigger   `json:"trigger"`
-	// Every and On are the old schedule fields (AddSchedule).
-	MaxRetries *int `json:"max_retries"`
-	LimitMin   int  `json:"limit_min"`
+	// Text: Luiz's first words about it, sent to the channel as the start
+	// of the task's conversation (the title comes from them if none).
+	Text       string `json:"text"`
+	Voice      bool   `json:"voice"`
+	MaxRetries *int   `json:"max_retries"`
+	LimitMin   int    `json:"limit_min"`
 }
 
 // StepSpec is a step given whole (POST /plans, an add).
@@ -224,6 +227,9 @@ func (s *Server) createPlanLocked(in PlanSpec, author, id string) (*Plan, error)
 	}
 	if title == "" && len(in.Steps) > 0 {
 		title = clip(oneLine(in.Steps[0].Text), 60)
+	}
+	if title == "" {
+		title = clip(oneLine(in.Text), 60)
 	}
 	if title == "" {
 		return nil, errors.New("a task needs a title or a first step")

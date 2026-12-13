@@ -349,13 +349,20 @@ func (s *Server) channelViewLocked(ch *Channel, full bool) ChannelView {
 // SendChannel queues a task on a channel. mode is auto, continue or fresh;
 // why is the main session's reason for routing it here.
 func (s *Server) SendChannel(ref, text, mode, why string, caller auth.Caller) (Task, error) {
-	return s.sendChannel(ref, text, mode, why, caller, nil)
+	return s.sendChannel(ref, text, mode, why, caller, nil, "")
 }
 
 // SendChannelSpoken is SendChannel for words Luiz said: the cleanup fixes
 // misheard words first (cleanup.go), outside the lock, with the channel's
 // conversation as context, and the task keeps what was heard.
 func (s *Server) SendChannelSpoken(ref, text, mode, why string, caller auth.Caller) (Task, error) {
+	return s.sendChannelSpoken(ref, text, mode, why, caller, "", false)
+}
+
+// sendChannelSpoken: plan, when set, makes the message part of that
+// task's conversation (plantools.go); conversation marks a turn of a voice
+// conversation.
+func (s *Server) sendChannelSpoken(ref, text, mode, why string, caller auth.Caller, plan string, conversation bool) (Task, error) {
 	text = strings.TrimSpace(text)
 	if err := checkChannelSend(text, mode); err != nil {
 		return Task{}, err
@@ -372,7 +379,7 @@ func (s *Server) SendChannelSpoken(ref, text, mode, why string, caller auth.Call
 	if in != nil {
 		cleaned = s.cleanVoice(in)
 	}
-	t, err := s.sendChannel(ref, cleaned, mode, why, caller, &spoken{raw: text})
+	t, err := s.sendChannel(ref, cleaned, mode, why, caller, &spoken{raw: text, conversation: conversation}, plan)
 	if err == nil {
 		s.vocabSpoken(key, text, swapped, cleaned)
 	}
@@ -390,7 +397,7 @@ func checkChannelSend(text, mode string) error {
 	return fmt.Errorf("mode must be auto, continue or fresh, not %q", mode)
 }
 
-func (s *Server) sendChannel(ref, text, mode, why string, caller auth.Caller, sp *spoken) (Task, error) {
+func (s *Server) sendChannel(ref, text, mode, why string, caller auth.Caller, sp *spoken, plan string) (Task, error) {
 	text = strings.TrimSpace(text)
 	if err := checkChannelSend(text, mode); err != nil {
 		return Task{}, err
@@ -416,6 +423,7 @@ func (s *Server) sendChannel(ref, text, mode, why string, caller auth.Caller, sp
 		}
 	}
 	sp.mark(t)
+	t.Plan = plan
 	s.queueLocked(t)
 	return *t, nil
 }

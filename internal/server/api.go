@@ -551,6 +551,12 @@ func (s *Server) Handler() http.Handler {
 			return
 		}
 		p, err := s.CreatePlan(in, callerOf(r))
+		if err == nil && strings.TrimSpace(in.Text) != "" {
+			// Planned by conversation: his first words go to the channel.
+			if _, err = s.SendPlanMessage(p.ID, in.Text, in.Voice, false, callerOf(r)); err == nil {
+				p, err = s.GetPlan(p.ID)
+			}
+		}
 		reply(w, p, err)
 	})
 	handle("GET /plans/{id}", owner, func(w http.ResponseWriter, r *http.Request) {
@@ -574,6 +580,27 @@ func (s *Server) Handler() http.Handler {
 		}
 		res, err := s.UndoPlan(r.PathValue("id"), in.Rev, callerOf(r))
 		reply(w, res, err)
+	})
+	// The task's own conversation in its channel (plantools.go).
+	handle("GET /plans/{id}/messages", owner, func(w http.ResponseWriter, r *http.Request) {
+		ts, err := s.PlanMessages(r.PathValue("id"))
+		reply(w, ts, err)
+	})
+	handle("POST /plans/{id}/messages", owner, func(w http.ResponseWriter, r *http.Request) {
+		var in struct {
+			Text         string `json:"text"`
+			Voice        bool   `json:"voice"`
+			Conversation bool   `json:"conversation"`
+			Heard        string `json:"heard"`
+		}
+		if !decode(w, r, &in) {
+			return
+		}
+		t, err := s.SendPlanMessage(r.PathValue("id"), in.Text, in.Voice, in.Conversation, callerOf(r))
+		if err == nil {
+			s.vocabLearn("", t.Channel, in.Text, in.Voice, in.Heard, t.Status)
+		}
+		reply(w, t, err)
 	})
 	handle("POST /plans/{id}/run", owner, func(w http.ResponseWriter, r *http.Request) {
 		p, err := s.RunPlan(r.PathValue("id"), OriginLuiz)

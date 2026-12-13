@@ -1,48 +1,255 @@
 #!/bin/sh
-# switchboard, as seen from inside an agent container. Only `speak` exists:
-# it appends the reply to /switchboard/outbox.jsonl (a per-session folder
-# the server watches). The container has no route to the server itself.
+# switchboard, as seen from inside an agent container. The container has no
+# route to the server itself: everything goes through /switchboard, a
+# per-session folder the server watches.
 #
 #   switchboard speak "<reply as shown>" [--spoken "<the same, as said aloud>"]
+#     appends the reply to /switchboard/outbox.jsonl. The text is what
+#     Luiz's screen shows (26dce8a, sb/vita); --spoken, when given, is what
+#     is read aloud instead (TN-492).
 #
-# The text is what Luiz's screen shows (26dce8a, sb/vita); --spoken, when
-# given, is what is read aloud instead (TN-492).
+# A channel's tools for a task (TN-502, docs/tasks.md): each appends a
+# {"plan_tool": ...} line to the outbox and waits for the server's answer
+# in /switchboard/replies/<id>.json.
+#
+#   switchboard plan                          read the task's plan
+#   switchboard plan edit add "<step>" [--after s1|^] [--needs-approval] [--depends-on s1,s2] --why "..."
+#   switchboard plan edit edit <step> "<text>" [--needs-approval|--no-approval] [--depends-on ...] --why "..."
+#   switchboard plan edit remove <step> --why "..."
+#   switchboard plan edit trigger now|every <6h>|on <2026-12-20T09:00>|event <done|failed>:<channel> --why "..."
+#   switchboard plan edit title "<title>" --why "..."
+#   switchboard step start [<step>]           start a run (none going), or take the step in progress
+#   switchboard step done <step> [--result "..."]
+#   switchboard step redo <step> --why "..."
+#   switchboard notes [--all]                 changes made while you worked
+#   switchboard history [--step s2] [--rev 4] [--from 2026-12-01] [--to 2026-12-13]
+#
+# Every tool takes --task <id> to name a task; otherwise it is the task of
+# the message in progress.
 set -eu
-usage='usage: switchboard speak "<reply as shown>" [--spoken "<the same, as said aloud>"]'
-if [ "${1:-}" != "speak" ]; then
-  echo "$usage" >&2
+case "${1:-}" in
+speak|plan|step|notes|history) ;;
+*)
+  echo 'usage: switchboard speak "<reply as shown>" [--spoken "<the same, as said aloud>"]' >&2
+  echo '       switchboard plan [edit ...] | step start|done|redo ... | notes | history ...' >&2
   exit 2
-fi
-shift
+  ;;
+esac
 # Parse and JSON-escape with python (in the image) so quotes and newlines
 # survive.
-exec python3 - "${SWITCHBOARD_OUTBOX:-/switchboard/outbox.jsonl}" "$usage" "$@" <<'PY'
-import json, sys, time
-box, usage, args = sys.argv[1], sys.argv[2], sys.argv[3:]
-words, spoken, i = [], "", 0
-while i < len(args):
-    a = args[i]
-    if a == "--":
-        words += args[i + 1:]
-        break
-    if a == "--spoken":
-        if i + 1 >= len(args):
-            sys.exit(usage)
-        spoken = args[i + 1]
-        i += 2
-        continue
-    if a.startswith("--spoken="):
-        spoken = a[len("--spoken="):]
+exec python3 - "${SWITCHBOARD_OUTBOX:-/switchboard/outbox.jsonl}" "$@" <<'PY'
+import json, os, sys, time, uuid
+
+box, cmd, args = sys.argv[1], sys.argv[2], sys.argv[3:]
+SPEAK_USAGE = 'usage: switchboard speak "<reply as shown>" [--spoken "<the same, as said aloud>"]'
+
+
+def append(msg):
+    with open(box, "a") as f:
+        f.write(json.dumps(msg) + "\n")
+
+
+def speak(args):
+    words, spoken, i = [], "", 0
+    while i < len(args):
+        a = args[i]
+        if a == "--":
+            words += args[i + 1:]
+            break
+        if a == "--spoken":
+            if i + 1 >= len(args):
+                sys.exit(SPEAK_USAGE)
+            spoken = args[i + 1]
+            i += 2
+            continue
+        if a.startswith("--spoken="):
+            spoken = a[len("--spoken="):]
+        else:
+            words.append(a)
+        i += 1
+    text = " ".join(words).strip()
+    if not text:
+        sys.exit("switchboard speak: empty reply\n" + SPEAK_USAGE)
+    msg = {"text": text, "time": time.time()}
+    if spoken.strip():
+        msg["spoken"] = spoken.strip()
+    append(msg)
+    print("said.")
+
+
+# Flags that take a value, and flags that don't.
+VALUED = {"--task", "--why", "--after", "--depends-on", "--result", "--step", "--rev", "--from", "--to"}
+BARE = {"--needs-approval", "--no-approval", "--all"}
+
+
+def parse(args):
+    flags, pos, i = {}, [], 0
+    while i < len(args):
+        a = args[i]
+        if a == "--":
+            pos += args[i + 1:]
+            break
+        name, eq, val = a.partition("=")
+        if name in VALUED:
+            if not eq:
+                if i + 1 >= len(args):
+                    sys.exit("switchboard: %s needs a value" % name)
+                val = args[i + 1]
+                i += 1
+            flags[name[2:]] = val
+        elif a in BARE:
+            flags[a[2:]] = True
+        elif a.startswith("--"):
+            sys.exit("switchboard: unknown flag %s" % a)
+        else:
+            pos.append(a)
+        i += 1
+    return flags, pos
+
+
+def need(pos, n, usage):
+    if len(pos) < n:
+        sys.exit("usage: switchboard " + usage)
+
+
+def call(req, timeout=30.0):
+    req["id"] = uuid.uuid4().hex[:16]
+    replies = os.path.join(os.path.dirname(box), "replies")
+    path = os.path.join(replies, req["id"] + ".json")
+    append({"plan_tool": req, "time": time.time()})
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        try:
+            with open(path) as f:
+                rep = json.load(f)
+        except (OSError, ValueError):
+            time.sleep(0.2)
+            continue
+        try:
+            os.remove(path)
+        except OSError:
+            pass
+        if not rep.get("ok"):
+            sys.exit("switchboard: " + rep.get("error", "refused"))
+        print(rep.get("text", "done."))
+        return
+    sys.exit("switchboard: no answer from the server in %ds (is this a channel's session?)" % timeout)
+
+
+def common(flags):
+    req = {}
+    if "task" in flags:
+        req["task"] = flags["task"]
+    if "why" in flags:
+        req["why"] = flags["why"]
+    return req
+
+
+def deps(v):
+    return [d.strip() for d in v.split(",") if d.strip()]
+
+
+def plan(args):
+    flags, pos = parse(args)
+    if not pos:
+        req = common(flags)
+        req["op"] = "read"
+        return call(req)
+    if pos[0] != "edit":
+        sys.exit("usage: switchboard plan [edit add|edit|remove|trigger|title ...]")
+    pos = pos[1:]
+    need(pos, 1, "plan edit add|edit|remove|trigger|title ...")
+    op, pos = pos[0], pos[1:]
+    req = common(flags)
+    req.update({"op": "edit", "edit_op": op})
+    if "why" not in req:
+        sys.exit("switchboard: say why (--why \"...\"): Luiz sees it, and can undo the change")
+    if op == "add":
+        need(pos, 1, 'plan edit add "<step>" [--after s1] [--needs-approval] [--depends-on s1,s2] --why "..."')
+        req["text"] = " ".join(pos)
+        if "after" in flags:
+            req["after"] = flags["after"]
+    elif op == "edit":
+        need(pos, 1, 'plan edit edit <step> ["<text>"] [--needs-approval|--no-approval] [--depends-on s1] --why "..."')
+        req["step"] = pos[0]
+        if len(pos) > 1:
+            req["text"] = " ".join(pos[1:])
+    elif op == "remove":
+        need(pos, 1, 'plan edit remove <step> --why "..."')
+        req["step"] = pos[0]
+    elif op == "trigger":
+        need(pos, 1, 'plan edit trigger now|every 6h|on 2026-12-20T09:00|event done:<channel> --why "..."')
+        kind = pos[0]
+        tr = {"kind": kind}
+        if kind == "every":
+            need(pos, 2, "plan edit trigger every <duration>")
+            tr["every"] = pos[1]
+        elif kind == "on":
+            need(pos, 2, "plan edit trigger on <2026-12-20T09:00>")
+            req["at"] = " ".join(pos[1:])
+        elif kind == "event":
+            need(pos, 2, "plan edit trigger event done:<channel>|failed:<channel>")
+            tr["event"] = pos[1]
+        req["trigger"] = tr
+    elif op == "title":
+        need(pos, 1, 'plan edit title "<title>" --why "..."')
+        req["title"] = " ".join(pos)
     else:
-        words.append(a)
-    i += 1
-text = " ".join(words).strip()
-if not text:
-    sys.exit("switchboard speak: empty reply\n" + usage)
-msg = {"text": text, "time": time.time()}
-if spoken.strip():
-    msg["spoken"] = spoken.strip()
-with open(box, "a") as f:
-    f.write(json.dumps(msg) + "\n")
-print("said.")
+        sys.exit("switchboard: plan edit is add, edit, remove, trigger or title, not %r" % op)
+    if flags.get("needs-approval"):
+        req["needs_approval"] = True
+    if flags.get("no-approval"):
+        req["needs_approval"] = False
+    if "depends-on" in flags:
+        req["depends_on"] = deps(flags["depends-on"])
+    call(req)
+
+
+def step(args):
+    flags, pos = parse(args)
+    need(pos, 1, "step start|done|redo ...")
+    op, pos = pos[0], pos[1:]
+    req = common(flags)
+    if op == "start":
+        req["op"] = "start"
+        if pos:
+            req["step"] = pos[0]
+    elif op == "done":
+        need(pos, 1, 'step done <step> [--result "..."]')
+        req.update({"op": "done", "step": pos[0]})
+        if "result" in flags:
+            req["result"] = flags["result"]
+    elif op == "redo":
+        need(pos, 1, 'step redo <step> --why "..."')
+        req.update({"op": "redo", "step": pos[0]})
+    else:
+        sys.exit("switchboard: step is start, done or redo, not %r" % op)
+    call(req)
+
+
+def notes(args):
+    flags, _ = parse(args)
+    req = common(flags)
+    req["op"] = "notes"
+    if flags.get("all"):
+        req["all"] = True
+    call(req)
+
+
+def history(args):
+    flags, _ = parse(args)
+    req = common(flags)
+    req["op"] = "history"
+    for k in ("step", "from", "to"):
+        if k in flags:
+            req[k] = flags[k]
+    if "rev" in flags:
+        try:
+            req["rev"] = int(flags["rev"])
+        except ValueError:
+            sys.exit("switchboard: --rev is a number")
+    call(req)
+
+
+{"speak": speak, "plan": plan, "step": step, "notes": notes, "history": history}[cmd](args)
 PY
