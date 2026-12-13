@@ -266,6 +266,7 @@ func New(cfg Config) (*Server, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.announceRecoveriesLocked()
+	s.migrateIsolationFailuresLocked()
 	for _, sess := range reg.Sessions {
 		if sess.live() && sess.Launching {
 			// The dispatcher was starting it when the server went away: it
@@ -502,13 +503,13 @@ func (s *Server) startSessionOn(agentName, dir, name, machine string, caller aut
 			return Session{}, errors.New("only Luiz starts the main session")
 		}
 		dir = "" // it gets no project folder
-	} else if err := s.checkHarnessReady(agentName, ""); err != nil {
+	} else if err := s.checkHarnessReady(agentName, "", old != nil && old.plainTerminal()); err != nil {
 		return Session{}, err
 	} else if err := s.checkWorker(def, "", dir); err != nil {
 		return Session{}, err
 	}
 	if machine != "" {
-		if err := s.checkHarnessReady(agentName, machine); err != nil {
+		if err := s.checkHarnessReady(agentName, machine, false); err != nil {
 			return Session{}, err
 		}
 	}
@@ -657,10 +658,8 @@ func (s *Server) launch(sess *Session, def *agent.Def) error {
 		return s.launchOnMachine(sess, def)
 	}
 	onHost := s.hostWorker(def)
-	if sess.Recovering && ((def.Container != nil && !onHost) != sess.wasContainer || onHost && !sess.structured()) {
-		return errors.New("worker isolation or mode changed")
-	}
-	if def.Container != nil && !onHost {
+	container := def.Container != nil && !onHost
+	if container {
 		if s.cfg.Sandbox == nil {
 			return fmt.Errorf("agent %q needs the container sandbox, which this server has not set up", def.Name)
 		}
@@ -691,28 +690,24 @@ func (s *Server) launch(sess *Session, def *agent.Def) error {
 			env[k] = v
 		}
 	}
-	if onHost || def.Container == nil {
+	if !container {
 		s.setHostEnv(env)
 	}
-	if onHost {
+	s.chooseLaunchMode(sess, def, onHost)
+	if onHost && sess.structured() {
 		return s.launchHostWorker(sess, def, env)
 	}
-	if !sess.Recovering {
-		s.chooseMode(sess, def)
-	}
 	exe := s.cfg.Exe
-	if def.Container != nil {
+	if container {
 		exe = "switchboard" // the image's own, which writes to the outbox
 	}
 	argv := make([]string, len(def.Command))
 	for i, a := range def.Command {
 		argv[i] = strings.ReplaceAll(a, ExePlaceholder, exe)
 	}
-	if sess.structured() {
-		argv = sess.relayArgs(relayCommand(def))
-	}
+	var undoHistory func() error
 	cwd := sess.Dir
-	if def.Container != nil {
+	if container {
 		// The agent replies by writing to its outbox. A worker gets no
 		// address for the server, and its network could not reach it anyway.
 		sess.Container = sess.Terminal
@@ -747,14 +742,22 @@ func (s *Server) launch(sess *Session, def *agent.Def) error {
 				host.Mount{Host: key, Container: "/run/anthropic/api-key", ReadOnly: true})
 		}
 		if sess.structured() {
-			if err := sess.mountHistory(&spec); err != nil {
+			var err error
+			undoHistory, err = sess.mountHistory(&spec)
+			if err != nil {
 				return err
 			}
+			spec.Cmd = sess.relayArgs(relayCommand(def))
 		}
 		argv = s.cfg.Sandbox.Command(spec)
 		env = map[string]string{}
 	}
 	if err := s.startTerminal(sess, cwd, env, argv); err != nil {
+		if undoHistory != nil {
+			if restoreErr := undoHistory(); restoreErr != nil {
+				return fmt.Errorf("%w (restoring harness history: %v)", err, restoreErr)
+			}
+		}
 		if sess.MainDevice != "" && s.cfg.Auth != nil {
 			_ = s.cfg.Auth.Revoke(sess.MainDevice)
 		}

@@ -25,7 +25,11 @@ const (
 // Only the three local worker adapters opt out of their container.
 // Custom terminal agents still require --allow-host-agents.
 func (s *Server) hostWorker(d *agent.Def) bool {
-	return !d.IsMain() && known(d.Name) && s.Settings().Isolation == isolationHost
+	return runsOnHost(d, s.Settings().Isolation)
+}
+
+func runsOnHost(d *agent.Def, isolation string) bool {
+	return !d.IsMain() && known(d.Name) && isolation == isolationHost
 }
 
 // Use the same absolute directories for probes and the relay, even when
@@ -144,7 +148,6 @@ func (s *Server) launchHostWorker(sess *Session, def *agent.Def, env map[string]
 	if hostBinary(def.Name) == "" {
 		return fmt.Errorf("%s is missing from PATH", def.Name)
 	}
-	sess.Mode, sess.Harness = ModeStructured, def.Name
 	sess.Outbox = filepath.Join(filepath.Dir(sess.Log), "outbox")
 	if err := os.MkdirAll(sess.Outbox, 0700); err != nil {
 		return err

@@ -41,7 +41,8 @@ const (
 type Session struct {
 	ReplacedBy          string `json:"replaced_by,omitempty"`
 	RecoveryAttempted   bool   `json:"recovery_attempted,omitempty"`
-	Recovering          bool   `json:"recovering,omitempty"` // replacement has not reached ready
+	RecoveryRetried     bool   `json:"recovery_retried,omitempty"` // a retry has already been granted for this loss
+	Recovering          bool   `json:"recovering,omitempty"`       // replacement has not reached ready
 	LostPrompt          bool   `json:"lost_prompt,omitempty"`
 	Persistent          bool   `json:"persistent,omitempty"` // relay launched with persistent storage
 	resume, previousLog string // launch inputs only

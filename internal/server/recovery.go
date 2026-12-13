@@ -66,6 +66,72 @@ func (s *Server) recoverableLocked(old *Session) bool {
 	return false
 }
 
+// Only build 227 produced this exact refusal. Clear it on the first
+// startup so even a crash before the watcher runs leaves one pending try.
+const isolationRefusal = "recovery failed: worker isolation or mode changed"
+
+func (s *Server) migrateIsolationFailuresLocked() {
+	for _, old := range s.reg.Sessions {
+		if old.RecoveryAttempted && !old.RecoveryRetried && old.ModeNote == isolationRefusal {
+			s.queueRetryLocked(old, false)
+		}
+	}
+}
+
+// RetryRecovery re-arms a failed claim. The watcher (or channel dispatcher)
+// takes it once the destination is ready, just like the initial recovery.
+func (s *Server) RetryRecovery(ref string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	old, err := s.findLocked(ref)
+	if err != nil {
+		return err
+	}
+	if !old.RecoveryAttempted || !strings.HasPrefix(old.ModeNote, "recovery failed") {
+		return fmt.Errorf("session %s has no failed recovery to retry", old.ID)
+	}
+	before := *old
+	if !s.queueRetryLocked(old, true) {
+		return fmt.Errorf("session %s is no longer eligible for recovery", old.ID)
+	}
+	if err := s.reg.save(s.cfg.registryPath()); err != nil {
+		*old = before
+		return err
+	}
+	s.emit(Event{Type: "session.status", Session: old.ID, Status: SessLost, Text: "Recovery queued."})
+	s.saveLocked()
+	return nil
+}
+
+func (s *Server) queueRetryLocked(old *Session, manual bool) bool {
+	candidate := *old
+	candidate.RecoveryAttempted = false
+	candidate.RecoveryRetried = true
+	if manual {
+		// An explicit owner request opens a new window for this session alone.
+		candidate.Updated = s.now()
+	}
+	if !s.recoverableLocked(&candidate) {
+		return false
+	}
+	if old.Channel != "" {
+		ch, err := s.findChannelLocked(old.Channel)
+		if err != nil || ch.Archived || ch.Pending || old.Agent != ch.Agent || old.Dir != ch.Dir || old.Machine != ch.Machine {
+			return false
+		}
+	}
+	candidate.ModeNote = ""
+	*old = candidate
+	return true
+}
+
+// Readiness belongs to the destination. The source container may have
+// disappeared long before Docker is available on this boot.
+func (s *Server) recoveryNeedsDockerLocked(old *Session) bool {
+	d := s.cfg.Agents[old.Agent]
+	return old.Machine == "" && d != nil && d.Container != nil && !runsOnHost(d, s.reg.Settings.Isolation)
+}
+
 // Channel launches reserve their slot through dispatchLocked, including
 // when there is no queued task. Never revive an older conversation.
 func (s *Server) lostChannelLocked(ch *Channel) *Session {
@@ -110,7 +176,7 @@ func (s *Server) scheduleRecovery() {
 		if old.Channel != "" || !s.recoverableLocked(old) || !s.machineOnline(old.Machine) {
 			continue
 		}
-		if old.Container == "" {
+		if !s.recoveryNeedsDockerLocked(old) {
 			candidates = append(candidates, *old)
 		} else if s.imagesReady() {
 			containers = append(containers, *old)
@@ -186,19 +252,63 @@ func restoreLaunch(sess, old *Session, def *agent.Def) error {
 		sess.ModeNote = "The previous permission request was cancelled. No action was replayed."
 	}
 	if sess.structured() {
-		if def.Structured == nil || def.Structured.Adapter != sess.Harness {
+		if def.Structured != nil && def.Structured.Adapter != sess.Harness {
 			return errors.New("structured adapter changed")
 		}
 		sess.resume = old.HarnessSession
-		if !old.Persistent && (old.Harness == "codex" || old.Container != "") {
+		if sess.resume == "" || !old.Persistent && (old.Harness == "codex" || old.Container != "") {
 			sess.resume = ""
-			sess.ModeNote = strings.TrimSpace(sess.ModeNote + " Previous conversation was not stored. Started fresh.")
+			sess.ModeNote = strings.TrimSpace(sess.ModeNote + " Previous conversation unavailable. Started fresh.")
 		}
 		if old.Container != "" && old.Persistent {
 			sess.previousLog = old.Log
 		}
 	}
 	return nil
+}
+
+func (sess *Session) plainTerminal() bool {
+	return (sess.Mode == "" || sess.Mode == ModeTerminal) && sess.Harness == ""
+}
+
+// Retain a terminal command that never had a relay. For relay workers,
+// choose the current mode before deciding whether the saved ID is usable.
+func (s *Server) chooseLaunchMode(sess *Session, def *agent.Def, onHost bool) {
+	oldMode, oldNote := sess.Mode, sess.ModeNote
+	plain := sess.Recovering && sess.plainTerminal()
+	sess.ModeNote, sess.Harness = "", ""
+	switch {
+	case plain:
+		sess.Mode = ModeTerminal
+	case onHost:
+		sess.Mode, sess.Harness = ModeStructured, def.Name
+	default:
+		s.chooseMode(sess, def)
+	}
+	if !sess.Recovering {
+		return
+	}
+	sess.ModeNote = strings.TrimSpace(oldNote + " " + sess.ModeNote)
+	container := def.Container != nil && !onHost
+	moved := container != sess.wasContainer
+	if moved {
+		note := "Was in a container. Restarted on the Mac."
+		if container {
+			note = "Was on the Mac. Restarted in a container."
+		}
+		sess.ModeNote = strings.TrimSpace(sess.ModeNote + " " + note)
+	}
+	if oldMode != sess.Mode {
+		sess.ModeNote = strings.TrimSpace(sess.ModeNote + " Restarted in " + sess.Mode + " mode.")
+	}
+	if moved || oldMode != sess.Mode {
+		// A container's /work project and CLI home are separate from the
+		// user's host profile. Never import a container-writable transcript.
+		if sess.resume != "" {
+			sess.ModeNote += " Previous conversation unavailable here. Started fresh."
+		}
+		sess.resume, sess.previousLog = "", ""
+	}
 }
 
 func (sess *Session) relayArgs(argv []string) []string {
@@ -212,7 +322,8 @@ func (sess *Session) relayArgs(argv []string) []string {
 // Docker --rm discards the writable layer. Move just the harness data
 // directory to the successor so pruning the previous session remains safe.
 // Codex already has its persistent home mounted.
-func (sess *Session) mountHistory(spec *host.RunSpec) error {
+// The caller rolls the move back if the terminal fails to start.
+func (sess *Session) mountHistory(spec *host.RunSpec) (undo func() error, err error) {
 	var dest string
 	switch sess.Harness {
 	case "claude":
@@ -220,16 +331,26 @@ func (sess *Session) mountHistory(spec *host.RunSpec) error {
 	case "opencode":
 		dest = "/home/node/.local/share/opencode"
 	default:
-		return nil
+		return nil, nil
 	}
 	dir := filepath.Join(filepath.Dir(sess.Log), "history")
 	if sess.previousLog != "" {
-		if err := os.Rename(filepath.Join(filepath.Dir(sess.previousLog), "history"), dir); err != nil {
-			return fmt.Errorf("moving harness history: %w", err)
+		source := filepath.Join(filepath.Dir(sess.previousLog), "history")
+		switch err := os.Rename(source, dir); {
+		case err == nil:
+			undo = func() error { return os.Rename(dir, source) }
+		case os.IsNotExist(err):
+			sess.resume = ""
+			sess.ModeNote = strings.TrimSpace(sess.ModeNote + " Saved history missing. Started fresh.")
+		default:
+			return nil, fmt.Errorf("moving harness history: %w", err)
 		}
-	} else if err := os.MkdirAll(dir, 0700); err != nil {
-		return err
+	}
+	if undo == nil {
+		if err := os.MkdirAll(dir, 0700); err != nil {
+			return nil, err
+		}
 	}
 	spec.Mounts = append(spec.Mounts, host.Mount{Host: dir, Container: dest})
-	return nil
+	return undo, nil
 }

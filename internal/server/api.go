@@ -177,6 +177,9 @@ func (s *Server) Handler() http.Handler {
 		sess, err := s.Session(r.PathValue("id"))
 		reply(w, sess, err)
 	})
+	handle("POST /sessions/{id}/recover", owner, func(w http.ResponseWriter, r *http.Request) {
+		reply(w, ok(), s.RetryRecovery(r.PathValue("id")))
+	})
 	handle("DELETE /sessions/{id}", owner, func(w http.ResponseWriter, r *http.Request) {
 		reply(w, ok(), s.Stop(r.PathValue("id")))
 	})

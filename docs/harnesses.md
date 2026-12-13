@@ -365,8 +365,9 @@ per session, the project at `/work`, the worker network.
 
 ## 8. Limits
 
-- A container restart starts a new Claude conversation (no `--resume` yet);
-  a server restart doesn't (the journal is re-read).
-- Codex starts a fresh thread on container restart.
+- Structured workers resume saved conversations within the same isolation.
+  Switching between the Mac and a container starts fresh because the
+  harnesses use separate profiles and project paths. A terminal without a
+  relay restarts its command in the same folder.
 - Remote sessions use terminal mode for all three harnesses.
 - Pi is not a harness yet.

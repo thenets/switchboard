@@ -704,6 +704,18 @@ which returns to the queue. The replacement starts with an empty input
 queue and records a cancelled permission in `mode_note`. Failed recovery
 leaves a lost session with the reason in `mode_note`.
 
+Recovery uses the current worker isolation and mode. A terminal with no
+relay restarts its command in the original folder. Moving between the Mac
+and a container starts a fresh conversation and leaves the original
+history in place. The new session explains the change in `mode_note`.
+
+An owner can run `switchboard recover SESSION` or send
+`POST /sessions/{id}/recover` to queue one more attempt after a failure.
+The request opens a new recovery window for that loss. The watcher waits
+for the destination to be ready. Use `switchboard ls` to see the replacement
+or the failure reason. Stopped, superseded and already queued sessions
+cannot be retried.
+
 Stopping (SIGTERM or SIGINT; docs/production.md, step 1a) is graceful, within
 15 s: `GET /health` turns 503, event clients get `server.restarting` and
 are let go, the listeners stop taking connections and the requests in

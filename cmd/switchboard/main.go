@@ -18,6 +18,7 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"os/exec"
 	"os/signal"
@@ -117,6 +118,7 @@ Sessions:
                                            to close it
   interrupt SESSION                        send the agent's interrupt key
   stop SESSION                             kill the session
+  recover SESSION                          retry a failed recovery once (owner)
   request-stop SESSION [--why W]           (main session) ask Luiz to close it;
                                            nothing stops until he approves
   rename SESSION TITLE...                  name a session (no title: the model
@@ -277,6 +279,8 @@ func main() {
 		err = cmdAnswer(cmd, args)
 	case "interrupt":
 		err = cmdSimple(args, "POST", "/interrupt", "interrupted")
+	case "recover":
+		err = cmdRecover(args)
 	case "stop":
 		err = cmdSimple(args, "DELETE", "", "stopped")
 	case "request-stop":
@@ -1021,6 +1025,17 @@ func cmdRequestStop(args []string) error {
 	} else {
 		fmt.Printf("a request to close %s (%s) already waits for Luiz; nothing new was filed\n", name, out.Session.ID)
 	}
+	return nil
+}
+
+func cmdRecover(args []string) error {
+	if len(args) != 1 || args[0] == "" {
+		return errors.New("usage: switchboard recover SESSION")
+	}
+	if err := api().Do("POST", "/sessions/"+url.PathEscape(args[0])+"/recover", nil, nil); err != nil {
+		return err
+	}
+	fmt.Println("Recovery queued. Check switchboard ls for the replacement.")
 	return nil
 }
 

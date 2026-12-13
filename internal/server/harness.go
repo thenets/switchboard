@@ -220,6 +220,12 @@ func (s *Server) apiKeyMount(def *agent.Def) string {
 
 // localHarness is one harness's readiness on this server.
 func (s *Server) localHarness(name string) HarnessState {
+	return s.localHarnessFor(name, false)
+}
+
+// A recovered terminal launches its command directly. Check the CLI and
+// sign-in as usual, but it does not depend on the structured relay.
+func (s *Server) localHarnessFor(name string, terminal bool) HarnessState {
 	def := s.cfg.Agents[name]
 	onHost := s.hostWorker(def)
 	st := HarnessState{Name: name, Display: agent.DisplayName(name), SignedIn: SignedCantTell}
@@ -271,7 +277,7 @@ func (s *Server) localHarness(name string) HarnessState {
 		}
 	default:
 		cmd := def.Command[0]
-		if onHost {
+		if onHost && !terminal {
 			cmd = name
 		}
 		bin := hostBinary(cmd)
@@ -297,7 +303,7 @@ func (s *Server) localHarness(name string) HarnessState {
 			}
 		}
 	}
-	if onHost && st.Message == "" {
+	if onHost && !terminal && st.Message == "" {
 		if err := s.checkHostRelay(def); err != nil {
 			st.Message = err.Error()
 		}
@@ -392,13 +398,13 @@ func (s *Server) Harnesses() []MachineHarnesses {
 
 // checkHarnessReady refuses a harness that can't run on machine now:
 // not installed, or not signed in, with the one line that says so.
-func (s *Server) checkHarnessReady(name, machine string) error {
+func (s *Server) checkHarnessReady(name, machine string, terminal bool) error {
 	if d := s.cfg.Agents[name]; d == nil || d.IsMain() {
 		return nil
 	}
 	var h HarnessState
 	if isThisServer(machine) {
-		h = s.localHarness(name)
+		h = s.localHarnessFor(name, terminal)
 	} else {
 		if s.cfg.Machines == nil {
 			return errNoMachines

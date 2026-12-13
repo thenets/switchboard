@@ -142,7 +142,7 @@ func (s *Server) CreateChannelOn(name, folder, topic, agentName, machine string,
 	if !ok || def.IsMain() {
 		return Channel{}, fmt.Errorf("unknown worker agent %q (have: %s)", agentName, strings.Join(agent.Names(s.cfg.Agents), ", "))
 	}
-	if err := s.checkHarnessReady(agentName, machine); err != nil {
+	if err := s.checkHarnessReady(agentName, machine, false); err != nil {
 		return Channel{}, err
 	}
 	folder = filepath.Clean(folder)
@@ -718,7 +718,7 @@ func (s *Server) dispatchLocked(now time.Time) []*Session {
 		var lost *Session
 		if sess == nil && (t == nil || !s.wantsFreshLocked(t)) {
 			lost = s.lostChannelLocked(ch)
-			if lost != nil && lost.Container != "" && !s.imagesReady() {
+			if lost != nil && s.recoveryNeedsDockerLocked(lost) && !s.imagesReady() {
 				continue
 			}
 		}

@@ -310,3 +310,221 @@ func TestRecoverManualMain(t *testing.T) {
 		t.Fatal("restarted a stopped main")
 	}
 }
+
+const oldIsolationFailure = "recovery failed: worker isolation or mode changed"
+
+func TestRecoverIsolationMigration(t *testing.T) {
+	for _, mode := range []string{ModeTerminal, ModeStructured} {
+		t.Run(mode, func(t *testing.T) {
+			s, _, _ := newHarnessServer(t)
+			h := &relayHost{fakeHost: newFakeHost()}
+			s.cfg.Host = h
+			s.cfg.Sandbox = nil // The old container must not gate a host launch.
+			bin := t.TempDir()
+			t.Setenv("PATH", bin)
+			s.cfg.Exe = filepath.Join(bin, "switchboard")
+			files := []string{"claude"}
+			if mode == ModeStructured {
+				files = append(files, "sb-relay")
+			}
+			for _, f := range files {
+				if err := os.WriteFile(filepath.Join(bin, f), []byte("#!/bin/sh\nexit 0\n"), 0700); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if _, err := s.SetSettings(Settings{Isolation: isolationHost}); err != nil {
+				t.Fatal(err)
+			}
+			now := time.Now()
+			old := &Session{ID: "sold", Agent: "claude", Name: "work", Dir: t.TempDir(), Mode: mode, Container: "old", Status: SessLost, Updated: now, RecoveryAttempted: true, ModeNote: oldIsolationFailure}
+			if mode == ModeStructured {
+				old.Harness, old.HarnessSession, old.Persistent = "claude", "old-thread", true
+				old.Log = filepath.Join(t.TempDir(), "terminal.log")
+				if err := os.Mkdir(filepath.Join(filepath.Dir(old.Log), "history"), 0700); err != nil {
+					t.Fatal(err)
+				}
+			}
+			unrelated := *old
+			unrelated.ID, unrelated.Name, unrelated.ModeNote = "sother", "other", oldIsolationFailure+" (unrelated)"
+			s.reg.Sessions = append(s.reg.Sessions, old, &unrelated)
+			s.saveLocked()
+			next, err := New(s.cfg)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer next.StopVocab()
+			next.clock = func() time.Time { return now.Add(time.Hour) }
+			tick(next)
+			got, _ := next.Session(old.Name)
+			prior, _ := next.Session(old.ID)
+			if len(h.started) != 1 || got.ID == old.ID || got.Container != "" || got.Mode != mode || got.Harness != old.Harness || got.Dir != old.Dir || h.dir != old.Dir || prior.ReplacedBy != got.ID {
+				t.Fatalf("missing host replacement: %q %q %v", got.ID, got.ModeNote, h.argv)
+			}
+			if !strings.Contains(got.ModeNote, "container") || !strings.Contains(got.ModeNote, "Mac") {
+				t.Fatalf("missing move note: %q", got.ModeNote)
+			}
+			if mode == ModeStructured {
+				if h.argv[0] != s.hostRelay() || strings.Contains(strings.Join(h.argv, " "), "--resume") || !strings.Contains(got.ModeNote, "unavailable") {
+					t.Fatalf("unsafe resume: %v %q", h.argv, got.ModeNote)
+				}
+			} else if strings.Join(h.argv, " ") != strings.ReplaceAll(strings.Join(s.cfg.Agents[old.Agent].Command, " "), ExePlaceholder, s.cfg.Exe) {
+				t.Fatalf("terminal command changed: %v", h.argv)
+			}
+			again, err := New(next.cfg)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer again.StopVocab()
+			tick(again)
+			if len(h.started) != 1 {
+				t.Fatal("migration ran twice")
+			}
+		})
+	}
+}
+
+func TestRecoverChangedMode(t *testing.T) {
+	h := newFakeHost()
+	s := newStructuredServer(t, t.TempDir(), h, true)
+	old, err := s.StartSession("oc", t.TempDir(), "work", luiz)
+	if err != nil {
+		t.Fatal(err)
+	}
+	appendRaw(t, old, `{"kind":"ready","session":"saved"}`)
+	tick(s)
+	off := false
+	if _, err := s.SetSettings(Settings{StructuredSessions: &off}); err != nil {
+		t.Fatal(err)
+	}
+	h.gone[old.Terminal] = true
+	tick(s)
+	got, _ := s.Session(old.Name)
+	cmd := s.cfg.Sandbox.(*relaySandbox).last.Cmd
+	if got.ID == old.ID || got.Mode != ModeTerminal || got.Harness != "" || strings.Join(cmd, " ") != "opencode" || !strings.Contains(got.ModeNote, "terminal") {
+		t.Fatalf("mode %q note %q command %v", got.Mode, got.ModeNote, cmd)
+	}
+}
+
+func TestRecoverRetry(t *testing.T) {
+	h := &brokenStart{fakeHost: newFakeHost()}
+	s := newTestServer(t, t.TempDir(), h.fakeHost)
+	s.cfg.Host = h
+	now := time.Now()
+	s.clock = func() time.Time { return now }
+	old := &Session{ID: "sold", Agent: "fake", Name: "work", Dir: t.TempDir(), Mode: ModeTerminal, Status: SessLost, Updated: now, RecoveryAttempted: true, ModeNote: "recovery failed: fixture failure"}
+	s.reg.Sessions = append(s.reg.Sessions, old)
+	a := newAPICaller(t, s)
+	post := func(token, ref string) int {
+		code, _ := a.do(token, "POST", "/sessions/"+ref+"/recover", nil)
+		return code
+	}
+	for _, tok := range []string{a.agent, a.main} {
+		if code := post(tok, old.ID); code != 403 {
+			t.Fatalf("non-owner got %d", code)
+		}
+	}
+	if code := post(a.owner, "work"); code != 200 {
+		t.Fatalf("owner got %d", code)
+	}
+	if post(a.owner, old.ID) == 200 {
+		t.Fatal("duplicate retry accepted")
+	}
+	tick(s)
+	tick(s)
+	if h.calls != 1 || !old.RecoveryAttempted || !strings.Contains(old.ModeNote, "fixture failure") {
+		t.Fatalf("failed retry: %d %s", h.calls, old.ModeNote)
+	}
+	next, err := New(s.cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer next.StopVocab()
+	tick(next)
+	if h.calls != 1 {
+		t.Fatal("retried again on reboot")
+	}
+	next.cfg.Host = h.fakeHost
+	a.s = next
+	if post(a.owner, old.ID) != 200 {
+		t.Fatal("owner retry rejected")
+	}
+	tick(next)
+	got, _ := next.Session("work")
+	if got.ID == old.ID || !got.live() || post(a.owner, old.ID) == 200 || post(a.owner, got.ID) == 200 {
+		t.Fatal("bad replacement or accepted duplicate")
+	}
+	if err := next.Stop(got.ID); err != nil {
+		t.Fatal(err)
+	}
+	if post(a.owner, got.ID) == 200 {
+		t.Fatal("recovered stopped session")
+	}
+}
+
+func TestRecoverHostToContainer(t *testing.T) {
+	h := newFakeHost()
+	s := newStructuredServer(t, t.TempDir(), h, true)
+	now := time.Now()
+	s.clock = func() time.Time { return now }
+	old := &Session{ID: "sold", Name: "worker", Agent: "oc", Mode: ModeStructured, Harness: "opencode", HarnessSession: "host-id", Persistent: true, Status: SessLost, Updated: now, Dir: t.TempDir()}
+	s.reg.Sessions = append(s.reg.Sessions, old)
+	box := s.cfg.Sandbox.(*relaySandbox)
+	box.failPrep = true
+	tick(s)
+	if old.RecoveryAttempted {
+		t.Fatal("used attempt before destination ready")
+	}
+	box.failPrep = false
+	tick(s)
+	got, _ := s.Session(old.Name)
+	if got.ID == old.ID || got.Container == "" || !got.structured() || got.Dir != old.Dir || strings.Contains(strings.Join(box.last.Cmd, " "), "--resume") || !strings.Contains(got.ModeNote, "unavailable") {
+		t.Fatalf("bad cross-isolation launch: %v %s", box.last.Cmd, got.ModeNote)
+	}
+}
+
+func TestRecoverMigrationFailureOnce(t *testing.T) {
+	h := &brokenStart{fakeHost: newFakeHost()}
+	s := newTestServer(t, t.TempDir(), h.fakeHost)
+	s.cfg.Host = h
+	now := time.Now()
+	old := &Session{ID: "sold", Name: "worker", Agent: "fake", Dir: t.TempDir(), Mode: ModeTerminal, Container: "old", Status: SessLost, Updated: now, RecoveryAttempted: true, ModeNote: oldIsolationFailure}
+	s.reg.Sessions = append(s.reg.Sessions, old)
+	s.saveLocked()
+	for range 2 {
+		next, err := New(s.cfg)
+		if err != nil {
+			t.Fatal(err)
+		}
+		next.clock = func() time.Time { return now.Add(time.Hour) }
+		tick(next)
+		got, _ := next.Session(old.ID)
+		if h.calls != 1 || !got.RecoveryAttempted || !strings.Contains(got.ModeNote, "fixture failure") {
+			t.Fatalf("migration attempted %d times: %s", h.calls, got.ModeNote)
+		}
+		next.StopVocab()
+	}
+}
+
+func TestRecoverRetryContainerHistory(t *testing.T) {
+	h := newFakeHost()
+	s := newStructuredServer(t, t.TempDir(), h, true)
+	old, err := s.StartSession("oc", t.TempDir(), "work", luiz)
+	if err != nil {
+		t.Fatal(err)
+	}
+	appendRaw(t, old, `{"kind":"ready","session":"saved"}`)
+	tick(s)
+	h.gone[old.Terminal] = true
+	s.cfg.Host = &brokenStart{fakeHost: h}
+	tick(s)
+	s.cfg.Host = h
+	if err := s.RetryRecovery(old.ID); err != nil {
+		t.Fatal(err)
+	}
+	tick(s)
+	got, _ := s.Session(old.Name)
+	box := s.cfg.Sandbox.(*relaySandbox)
+	if got.ID == old.ID || !strings.Contains(strings.Join(box.last.Cmd, " "), "--resume saved") {
+		t.Fatalf("retry lost the history: %s", got.ModeNote)
+	}
+}
