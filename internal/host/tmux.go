@@ -62,11 +62,26 @@ func (t Tmux) StartPiped(name, dir string, env map[string]string, argv []string,
 		args = append(args, "-e", k+"="+v)
 	}
 	args = append(args, "--")
+	// Apply PATH at exec as well as in the tmux session. A long-lived
+	// tmux server may start the pane with its own minimal PATH.
+	if path := env["PATH"]; path != "" {
+		args = append(args, "/usr/bin/env", "PATH="+path)
+	}
 	args = append(args, argv...)
 	if _, err := t.run(args...); err != nil {
 		return err
 	}
 	_, err := t.run("pipe-pane", "-o", "-t", name, pipeCommand(pipe))
+	if err != nil && strings.Contains(err.Error(), "target pane has exited") {
+		// remain-on-exit preserves diagnostics printed before the log pipe
+		// attached. Only report the relay's error, not arbitrary pane output.
+		screen, _ := t.run("capture-pane", "-p", "-J", "-t", name)
+		for _, line := range strings.Split(screen, "\n") {
+			if strings.HasPrefix(line, "sb-relay: ") {
+				return fmt.Errorf("%s", strings.TrimSpace(line))
+			}
+		}
+	}
 	return err
 }
 

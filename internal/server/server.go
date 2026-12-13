@@ -648,6 +648,9 @@ func (s *Server) launch(sess *Session, def *agent.Def) error {
 			env[k] = v
 		}
 	}
+	if onHost || def.Container == nil {
+		s.setHostEnv(env)
+	}
 	if onHost {
 		return s.launchHostWorker(sess, def, env)
 	}

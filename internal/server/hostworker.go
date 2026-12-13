@@ -125,6 +125,17 @@ func (s *Server) checkHostRelay(def *agent.Def) error {
 	return nil
 }
 
+func (s *Server) setHostEnv(env map[string]string) {
+	env["PATH"] = hostPath()
+	if filepath.IsAbs(s.cfg.Exe) {
+		env["PATH"] += string(os.PathListSeparator) + filepath.Dir(s.cfg.Exe)
+	}
+	if home, err := os.UserHomeDir(); err == nil {
+		env["HOME"] = home
+	}
+	env["SWITCHBOARD_HOST_WORKER"] = "1"
+}
+
 func (s *Server) launchHostWorker(sess *Session, def *agent.Def, env map[string]string) error {
 	if err := s.checkHostRelay(def); err != nil {
 		return err
@@ -140,11 +151,6 @@ func (s *Server) launchHostWorker(sess *Session, def *agent.Def, env map[string]
 	if err := os.WriteFile(filepath.Join(sess.Outbox, "in.jsonl"), nil, 0600); err != nil {
 		return err
 	}
-	env["PATH"] = hostPath() + string(os.PathListSeparator) + filepath.Dir(s.cfg.Exe)
-	if home, err := os.UserHomeDir(); err == nil {
-		env["HOME"] = home
-	}
-	env["SWITCHBOARD_HOST_WORKER"] = "1"
 	argv := []string{s.hostRelay(), def.Name, "--dir", sess.Dir, "--io", sess.Outbox, "--ask", "bash,edit,webfetch"}
 	if def.Name == "opencode" {
 		argv = append(argv, "--port", "0")
