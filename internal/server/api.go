@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -574,6 +575,14 @@ func (s *Server) Handler() http.Handler {
 		res, err := s.UndoPlan(r.PathValue("id"), in.Rev, callerOf(r))
 		reply(w, res, err)
 	})
+	handle("POST /plans/{id}/run", owner, func(w http.ResponseWriter, r *http.Request) {
+		p, err := s.RunPlan(r.PathValue("id"), OriginLuiz)
+		reply(w, p, err)
+	})
+	handle("POST /plans/{id}/cancel", owner, func(w http.ResponseWriter, r *http.Request) {
+		p, err := s.CancelRun(r.PathValue("id"))
+		reply(w, p, err)
+	})
 	handle("POST /plans/{id}/pause", owner, func(w http.ResponseWriter, r *http.Request) {
 		p, err := s.PausePlan(r.PathValue("id"), "paused by Luiz")
 		reply(w, p, err)
@@ -587,7 +596,12 @@ func (s *Server) Handler() http.Handler {
 	})
 	// Action requests (actions.go): the main session asks, Luiz answers.
 	handle("GET /requests", read, func(w http.ResponseWriter, r *http.Request) {
-		reply(w, s.Requests(), nil)
+		all := s.Requests()
+		if callerOf(r).Role != auth.Owner {
+			// A task's step approvals are about a channel's work: Luiz's.
+			all = slices.DeleteFunc(all, func(q ActionRequest) bool { return q.Kind == ActApproveStep })
+		}
+		reply(w, all, nil)
 	})
 	handle("POST /requests", drive, func(w http.ResponseWriter, r *http.Request) {
 		var in struct{ Kind, Target, Why string }

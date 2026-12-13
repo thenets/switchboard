@@ -5,7 +5,10 @@ package server
 // the next run starts them all over.
 
 import (
+	"errors"
+	"fmt"
 	"slices"
+	"strings"
 	"time"
 )
 
@@ -155,5 +158,428 @@ func (s *Server) planNoteLocked(p *Plan, run *Run, author, text, why string) {
 // planLogLocked adds a line to a plan's log.
 func (s *Server) planLogLocked(p *Plan, kind, run, step, text string) {
 	p.Log = append(p.Log, &PlanLog{Time: time.Now(), Kind: kind, Run: run, Step: step, Text: text})
+	for len(p.Log) > logKept {
+		s.archivePlanLocked(p, "log", p.Log[0])
+		p.Log = p.Log[1:]
+	}
 	s.dirty = true
+}
+
+// ---- running a plan (s.mu held) ----
+
+// runsKept is how many runs a plan keeps in the registry; older ones go
+// to the plan history file (planhist.go).
+const runsKept = 20
+
+// startRunLocked starts a run from the plan's latest revision. Its steps
+// then go to the channel one at a time (decision 1), in the plan's order
+// as far as their dependencies allow.
+func (s *Server) startRunLocked(p *Plan, origin string, now time.Time) *Run {
+	p.RunSeq++
+	run := &Run{ID: fmt.Sprintf("%s-r%d", p.ID, p.RunSeq), N: p.RunSeq, Status: RunRunning, Origin: origin,
+		Rev: p.rev(), Started: now}
+	for _, st := range p.Steps {
+		run.Steps = append(run.Steps, &RunStep{Step: st.ID, State: RSPending})
+	}
+	p.Runs = append(p.Runs, run)
+	p.LastRun = &now
+	s.planLogLocked(p, "run", run.ID, "", fmt.Sprintf("Run %d started (%s).", run.N, origin))
+	s.emit(Event{Type: "plan.run", Channel: p.Channel, Plan: p.ID, Status: RunRunning,
+		Text: fmt.Sprintf("Run %d of %s", run.N, p.describe(s))})
+	s.advanceRunLocked(p, run)
+	s.trimRunsLocked(p)
+	return run
+}
+
+// RunPlan starts a run now (Luiz's Run button; the channel's step_start
+// with nothing running). A run already going is not doubled.
+func (s *Server) RunPlan(id, origin string) (Plan, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	p, err := s.findPlanLocked(id)
+	if err != nil {
+		return Plan{}, err
+	}
+	if r := p.activeRun(); r != nil {
+		return Plan{}, fmt.Errorf("run %d is still %s", r.N, r.Status)
+	}
+	if len(p.Steps) == 0 {
+		return Plan{}, errors.New("the task has no steps yet")
+	}
+	ch, err := s.findChannelLocked(p.Channel)
+	if err != nil {
+		return Plan{}, err
+	}
+	if ch.Archived || ch.Pending {
+		return Plan{}, fmt.Errorf("channel %s can't run anything now", ch.Name)
+	}
+	s.startRunLocked(p, origin, time.Now())
+	s.saveLocked()
+	return p.view(), nil
+}
+
+// CancelRun ends the plan's open run: its running step's message is
+// cancelled, its approvals withdrawn.
+func (s *Server) CancelRun(id string) (Plan, error) {
+	s.mu.Lock()
+	p, err := s.findPlanLocked(id)
+	if err != nil {
+		s.mu.Unlock()
+		return Plan{}, err
+	}
+	run := p.activeRun()
+	if run == nil {
+		s.mu.Unlock()
+		return Plan{}, errors.New("no run is going")
+	}
+	var open []string
+	for _, rs := range run.Steps {
+		if rs.State == RSRunning && rs.Task != "" {
+			open = append(open, rs.Task)
+		}
+	}
+	s.endRunLocked(p, run, RunCancelled, noteCancelled)
+	s.saveLocked()
+	s.mu.Unlock()
+	for _, tid := range open {
+		_, _ = s.CancelTask(tid) // the run is over either way
+	}
+	return s.GetPlan(id)
+}
+
+// stepReady says whether a pending step can start, must wait, or will
+// never run (a step it depends on failed or was skipped).
+func (p *Plan) stepReady(run *Run, st *Step) (ready, never bool) {
+	ready = true
+	for _, d := range st.DependsOn {
+		switch run.stateOf(d) {
+		case RSDone, "":
+		case RSFailed, RSSkipped:
+			return false, true
+		default:
+			ready = false
+		}
+	}
+	return ready, false
+}
+
+// advanceRunLocked moves a run on: the next step that can go is sent to
+// the channel, unless one is running; a step that needs Luiz waits for
+// his approval, and so do the steps that depend on it, while the others
+// keep going. With nothing left to send, the run waits or ends.
+func (s *Server) advanceRunLocked(p *Plan, run *Run) {
+	if !run.open() {
+		return
+	}
+	// Skips can cascade: go round until nothing changes.
+	for changed := true; changed; {
+		changed = false
+		for _, st := range p.Steps {
+			rs := run.runStep(st.ID)
+			if rs == nil || (rs.State != RSPending && rs.State != RSRedone && rs.State != RSApproved && rs.State != RSWaiting) {
+				continue
+			}
+			if _, never := p.stepReady(run, st); never {
+				s.skipStepLocked(p, run, rs, "a step it depends on did not happen")
+				changed = true
+			}
+		}
+	}
+	for _, rs := range run.Steps {
+		if rs.State == RSRunning {
+			s.runStatusLocked(p, run, RunRunning)
+			return
+		}
+	}
+	for _, st := range p.Steps {
+		rs := run.runStep(st.ID)
+		if rs == nil || (rs.State != RSPending && rs.State != RSRedone && rs.State != RSApproved) {
+			continue
+		}
+		if ready, _ := p.stepReady(run, st); !ready {
+			continue
+		}
+		if st.NeedsApproval && rs.State != RSApproved {
+			s.askApprovalLocked(p, run, st, rs)
+			continue
+		}
+		s.sendStepLocked(p, run, st, rs)
+		s.runStatusLocked(p, run, RunRunning)
+		return
+	}
+	waiting, failed := false, false
+	for _, rs := range run.Steps {
+		switch rs.State {
+		case RSWaiting:
+			waiting = true
+		case RSFailed:
+			failed = true
+		case RSPending, RSRedone, RSApproved:
+			waiting = true // behind an approval
+		}
+	}
+	switch {
+	case waiting:
+		s.runStatusLocked(p, run, RunWaiting)
+	case failed:
+		s.endRunLocked(p, run, RunFailed, "a step failed")
+	default:
+		s.endRunLocked(p, run, RunDone, "")
+	}
+}
+
+func (s *Server) runStatusLocked(p *Plan, run *Run, status string) {
+	if run.Status == status {
+		return
+	}
+	run.Status = status
+	s.emit(Event{Type: "plan.run", Channel: p.Channel, Plan: p.ID, Status: status, Text: fmt.Sprintf("Run %d of %s", run.N, p.Title)})
+}
+
+// sendStepLocked queues the message that carries out one step. The first
+// step of a timed run starts a fresh session; the rest continue it.
+func (s *Server) sendStepLocked(p *Plan, run *Run, st *Step, rs *RunStep) {
+	now := time.Now()
+	t := &Task{ID: newID("t"), Channel: p.Channel, Text: st.Text, Status: TaskQueued, Created: now,
+		Origin: run.Origin, Plan: p.ID, Run: run.ID, Step: st.ID, LimitMin: p.LimitMin}
+	if p.scheduled() || p.Trigger.Kind == TrigOn {
+		t.Schedule = p.ID
+	}
+	switch {
+	case run.Session != "":
+		t.Continues = run.Session
+	case run.Origin == OriginSchedule || run.Origin == OriginEvent:
+		t.Fresh = true
+	default:
+		if sess := s.channelSessionLocked(p.Channel); sess != nil {
+			t.Continues = sess.ID
+		}
+	}
+	if rs.State == RSRedone {
+		rs.Redos++
+	}
+	rs.State, rs.Task, rs.Text, rs.Started, rs.Ended, rs.Result = RSRunning, t.ID, st.Text, &now, nil, ""
+	p.LastTask = t.ID
+	s.queueLocked(t)
+}
+
+// askApprovalLocked puts a step that needs Luiz on hold, with an approval
+// card (an action request, so it shows under Needs you). It waits with no
+// timeout.
+func (s *Server) askApprovalLocked(p *Plan, run *Run, st *Step, rs *RunStep) {
+	if rs.State == RSWaiting && rs.Request != "" {
+		return
+	}
+	rs.State = RSWaiting
+	rs.Request = s.fileStepApprovalLocked(p, run, st).ID
+	s.planLogLocked(p, "approval", run.ID, st.ID, "Step "+st.ID+" waits for Luiz's approval.")
+}
+
+// skipStepLocked marks a step that will not run in this run.
+func (s *Server) skipStepLocked(p *Plan, run *Run, rs *RunStep, why string) {
+	now := time.Now()
+	if rs.Request != "" {
+		s.dropRequestLocked(rs.Request)
+		rs.Request = ""
+	}
+	rs.State, rs.Result, rs.Ended = RSSkipped, why, &now
+}
+
+// endRunLocked closes a run: what never ran is skipped, its approvals
+// withdrawn, the failure count kept, and the event triggers watching the
+// channel fire (a run counts as one task for them).
+func (s *Server) endRunLocked(p *Plan, run *Run, status, note string) {
+	if !run.open() {
+		return
+	}
+	now := time.Now()
+	for _, rs := range run.Steps {
+		switch rs.State {
+		case RSPending, RSWaiting, RSApproved, RSRedone, RSRunning:
+			s.skipStepLocked(p, run, rs, firstNonEmpty(note, "the run ended"))
+		}
+	}
+	run.Status, run.Note, run.Ended = status, note, &now
+	text := fmt.Sprintf("Run %d %s", run.N, status)
+	if note != "" {
+		text += ": " + note
+	}
+	s.planLogLocked(p, "run", run.ID, "", text+".")
+	s.emit(Event{Type: "plan.run", Channel: p.Channel, Plan: p.ID, Status: status, Text: text + " — " + p.Title})
+	switch status {
+	case RunDone:
+		p.Failures = 0
+	case RunFailed:
+		s.runFailedLocked(p, note)
+	}
+	if status != RunCancelled && run.Origin != OriginEvent {
+		kind := "failed"
+		if status == RunDone {
+			kind = "done"
+		}
+		s.fireEventsLocked(p.Channel, kind)
+	}
+}
+
+// stepEndedLocked: a message carrying out a step ended.
+func (s *Server) stepEndedLocked(t *Task) {
+	p, err := s.findPlanLocked(t.Plan)
+	if err != nil {
+		return
+	}
+	run := p.findRun(t.Run)
+	if run == nil || !run.open() {
+		return
+	}
+	rs := run.runStep(t.Step)
+	if rs == nil || rs.Task != t.ID {
+		return // an older message of a step sent again
+	}
+	if t.Session != "" {
+		run.Session = t.Session
+	}
+	now := time.Now()
+	switch {
+	case t.Status == TaskDone:
+		if rs.State == RSRunning {
+			rs.State, rs.Ended, rs.Result = RSDone, &now, clip(oneLine(firstNonEmpty(rs.Result, firstNonEmpty(t.Final, t.Reply))), 500)
+		}
+	case t.Note == noteStopped || t.Note == noteArchived || t.Note == noteDenied || t.Note == noteCancelled:
+		s.endRunLocked(p, run, RunCancelled, t.Note)
+		return
+	case rs.Attempt < p.MaxRetries && !p.Paused && rs.State == RSRunning:
+		rs.Attempt++
+		r := s.retryTaskLocked(p, t, rs.Attempt)
+		if r.Continues == "" && run.Session != "" {
+			r.Continues = run.Session
+		}
+		rs.Task = r.ID
+		s.queueLocked(r)
+		return
+	default:
+		rs.State, rs.Ended, rs.Result = RSFailed, &now, clip(t.Note, 300)
+	}
+	s.advanceRunLocked(p, run)
+}
+
+func (p *Plan) findRun(id string) *Run {
+	for _, r := range p.Runs {
+		if r.ID == id {
+			return r
+		}
+	}
+	return nil
+}
+
+// trimRunsLocked keeps the last runsKept finished runs in the registry;
+// older ones go to the history file.
+func (s *Server) trimRunsLocked(p *Plan) {
+	for len(p.Runs) > runsKept && !p.Runs[0].open() {
+		s.archivePlanLocked(p, "run", p.Runs[0])
+		p.Runs = p.Runs[1:]
+	}
+}
+
+// ---- approvals ----
+
+// stepTarget is an approval request's target: plan/run/step.
+func stepTarget(p *Plan, run *Run, step string) string { return p.ID + "/" + run.ID + "/" + step }
+
+// fileStepApprovalLocked files the approval card for a step (the server
+// files it, on the plan's behalf; Luiz answers it like any request).
+func (s *Server) fileStepApprovalLocked(p *Plan, run *Run, st *Step) ActionRequest {
+	target := stepTarget(p, run, st.ID)
+	for _, r := range s.reg.Requests {
+		if r.Kind == ActApproveStep && r.Target == target {
+			return *r
+		}
+	}
+	req, _ := s.actionTargetLocked(ActApproveStep, target)
+	req.ID, req.Asked = newID("r"), time.Now()
+	req.Why = st.Why
+	s.reg.Requests = append(s.reg.Requests, &req)
+	s.emit(Event{Type: "request.filed", Request: req.ID, Status: ActApproveStep, Channel: p.Channel, Plan: p.ID,
+		Text: req.Title + " " + clip(st.Text, 200)})
+	return req
+}
+
+// stepOfTargetLocked finds an approval request's plan, run and step.
+func (s *Server) stepOfTargetLocked(target string) (*Plan, *Run, *RunStep, error) {
+	parts := strings.Split(target, "/")
+	if len(parts) != 3 {
+		return nil, nil, nil, fmt.Errorf("no step %q", target)
+	}
+	p, err := s.findPlanLocked(parts[0])
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	run := p.findRun(parts[1])
+	if run == nil || !run.open() {
+		return nil, nil, nil, fmt.Errorf("run %s is over", parts[1])
+	}
+	rs := run.runStep(parts[2])
+	if rs == nil || rs.State != RSWaiting {
+		return nil, nil, nil, fmt.Errorf("step %s does not wait for an approval", parts[2])
+	}
+	return p, run, rs, nil
+}
+
+// answerStepLocked approves or declines a step that waits: approved, it
+// runs in its turn; declined, it and the steps that depend on it are
+// skipped, and the run goes on with the rest.
+func (s *Server) answerStepLocked(target string, allow bool) error {
+	p, run, rs, err := s.stepOfTargetLocked(target)
+	if err != nil {
+		return err
+	}
+	rs.Request = ""
+	if allow {
+		rs.State = RSApproved
+		s.planLogLocked(p, "approval", run.ID, rs.Step, "Luiz approved step "+rs.Step+".")
+	} else {
+		s.skipStepLocked(p, run, rs, "Luiz declined it")
+		s.planLogLocked(p, "approval", run.ID, rs.Step, "Luiz declined step "+rs.Step+".")
+	}
+	s.advanceRunLocked(p, run)
+	return nil
+}
+
+// dropRequestLocked removes a request that no longer applies.
+func (s *Server) dropRequestLocked(id string) {
+	s.reg.Requests = slices.DeleteFunc(s.reg.Requests, func(r *ActionRequest) bool { return r.ID == id })
+	s.dirty = true
+}
+
+// ---- what the channel is told (s.mu held) ----
+
+// planContextLocked goes ahead of a plan message's text when it is
+// delivered: which task, run and step it is, and the notes that came
+// since the channel last heard (decision 3: never the whole history).
+// It also records the session the run is on.
+func (s *Server) planContextLocked(t *Task) string {
+	if t.Plan == "" {
+		return ""
+	}
+	p, err := s.findPlanLocked(t.Plan)
+	if err != nil {
+		return ""
+	}
+	var b strings.Builder
+	run := p.findRun(t.Run)
+	if run == nil {
+		fmt.Fprintf(&b, "[task %s %q, planning: Luiz is building this task's plan with you]\n", p.ID, p.Title)
+		return b.String()
+	}
+	if t.Session != "" {
+		run.Session = t.Session
+	}
+	n, of := 0, 0
+	for i, st := range p.Steps {
+		if st.ID == t.Step {
+			n = i + 1
+		}
+		of++
+	}
+	fmt.Fprintf(&b, "[task %s %q, run %d, step %s (%d of %d)]\n", p.ID, p.Title, run.N, t.Step, n, of)
+	return b.String()
 }

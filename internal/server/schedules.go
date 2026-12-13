@@ -218,91 +218,6 @@ func (s *Server) fireLocked(p *Plan, origin string, now time.Time) *Run {
 	return s.startRunLocked(p, origin, now)
 }
 
-// startRunLocked starts a run from the plan's latest revision.
-func (s *Server) startRunLocked(p *Plan, origin string, now time.Time) *Run {
-	p.RunSeq++
-	run := &Run{ID: fmt.Sprintf("%s-r%d", p.ID, p.RunSeq), N: p.RunSeq, Status: RunRunning, Origin: origin,
-		Rev: p.rev(), Started: now}
-	for _, st := range p.Steps {
-		run.Steps = append(run.Steps, &RunStep{Step: st.ID, State: RSRunning, Text: st.Text, Started: &now})
-	}
-	p.Runs = append(p.Runs, run)
-	p.LastRun = &now
-	t := &Task{ID: newID("t"), Channel: p.Channel, Text: p.text(), Status: TaskQueued, Created: now,
-		Origin: origin, Fresh: true, Schedule: p.ID, Plan: p.ID, Run: run.ID, LimitMin: p.LimitMin}
-	p.LastTask = t.ID
-	s.emit(Event{Type: "plan.run", Channel: p.Channel, Plan: p.ID, Status: RunRunning, Text: p.describe(s)})
-	s.queueLocked(t)
-	return run
-}
-
-// endRunLocked closes a run.
-func (s *Server) endRunLocked(p *Plan, run *Run, status, note string) {
-	now := time.Now()
-	run.Status, run.Note, run.Ended = status, note, &now
-	for _, st := range run.Steps {
-		if st.State == RSRunning || st.State == RSPending {
-			st.Ended = &now
-			if status == RunDone {
-				st.State = RSDone
-			} else {
-				st.State = RSFailed
-			}
-		}
-	}
-	s.emit(Event{Type: "plan.run", Channel: p.Channel, Plan: p.ID, Status: status, Text: firstNonEmpty(note, p.describe(s))})
-}
-
-// planRunEndedLocked applies a plan's rules to one of its run's messages
-// that ended: the run is done, or a retry with backoff, or a failure
-// counted (and a pause at 3).
-func (s *Server) planRunEndedLocked(t *Task) {
-	p, err := s.findPlanLocked(firstNonEmpty(t.Plan, t.Schedule))
-	if err != nil {
-		return
-	}
-	var run *Run
-	for _, r := range p.Runs {
-		if r.ID == t.Run {
-			run = r
-		}
-	}
-	if t.Status == TaskDone {
-		p.Failures = 0
-		if run != nil && run.open() {
-			s.endRunLocked(p, run, RunDone, "")
-		}
-		return
-	}
-	if t.Note == noteStopped || t.Note == noteArchived || t.Note == noteDenied || t.Note == noteCancelled {
-		if run != nil && run.open() {
-			s.endRunLocked(p, run, RunCancelled, t.Note)
-		}
-		return // Luiz ended it: not a failure, nothing to retry
-	}
-	if t.Attempt < p.MaxRetries && !p.Paused {
-		n := t.Attempt + 1
-		at := time.Now().Add(retryBackoff[min(n, len(retryBackoff))-1])
-		text := fmt.Sprintf("Retry %d of a scheduled task. The last attempt failed: %s. "+
-			"First check what it already did (commits, pushes, messages, files) and don't repeat any of it.\n\n%s",
-			n, t.Note, p.text())
-		r := &Task{ID: newID("t"), Channel: t.Channel, Text: text, Status: TaskQueued, Created: time.Now(),
-			Origin: t.Origin, Fresh: true, Schedule: p.ID, Plan: p.ID, Run: t.Run, Attempt: n, RetryAt: &at, LimitMin: t.LimitMin}
-		p.LastTask = r.ID
-		s.queueLocked(r)
-		return
-	}
-	if run != nil && run.open() {
-		s.endRunLocked(p, run, RunFailed, t.Note)
-	}
-	p.Failures++
-	if p.Failures >= pauseAfter && !p.Paused {
-		p.Paused = true
-		p.PausedWhy = fmt.Sprintf("failed %d times in a row; last: %s", p.Failures, t.Note)
-		s.emit(Event{Type: "schedule.paused", Channel: p.Channel, Schedule: p.ID, Plan: p.ID, Text: p.describe(s) + " — " + p.PausedWhy})
-	}
-}
-
 // triggersLocked fires the event triggers that watch t's channel. Tasks an
 // event started never fire any.
 func (s *Server) triggersLocked(t *Task) {
@@ -316,8 +231,14 @@ func (s *Server) triggersLocked(t *Task) {
 	if t.Note == noteArchived || t.Note == noteDenied {
 		return
 	}
+	s.fireEventsLocked(t.Channel, kind)
+}
+
+// fireEventsLocked starts the plans whose event trigger is kind ("done"
+// or "failed") in channel.
+func (s *Server) fireEventsLocked(channel, kind string) {
 	for _, p := range s.reg.Plans {
-		if p.Paused || p.Trigger.Kind != TrigEvent || p.Trigger.Event != kind+":"+t.Channel {
+		if p.Paused || p.Trigger.Kind != TrigEvent || p.Trigger.Event != kind+":"+channel {
 			continue
 		}
 		if ch, err := s.findChannelLocked(p.Channel); err != nil || ch.Archived || ch.Pending {
@@ -327,15 +248,75 @@ func (s *Server) triggersLocked(t *Task) {
 	}
 }
 
-// taskEndedLocked runs after any task ends (finishLocked).
+// taskEndedLocked runs after any task ends (finishLocked). A plan's
+// messages never fire event triggers themselves: its run does, when it
+// ends (planrun.go).
 func (s *Server) taskEndedLocked(t *Task) {
 	if t.Channel == "" {
 		return
 	}
-	if t.Run != "" || (t.Schedule != "" && t.Plan == "") {
-		s.planRunEndedLocked(t)
+	switch {
+	case t.Run != "":
+		s.stepEndedLocked(t)
+		return
+	case t.Plan != "":
+		return // the task's planning conversation
+	case t.Schedule != "":
+		s.legacyRunEndedLocked(t)
 	}
 	s.triggersLocked(t)
+}
+
+// legacyRunEndedLocked: a message a schedule queued before schedules
+// became plans ended. Its retries and failures count on the plan.
+func (s *Server) legacyRunEndedLocked(t *Task) {
+	p, err := s.findPlanLocked(t.Schedule)
+	if err != nil {
+		return
+	}
+	if t.Status == TaskDone {
+		p.Failures = 0
+		return
+	}
+	if t.Note == noteStopped || t.Note == noteArchived || t.Note == noteDenied || t.Note == noteCancelled {
+		return
+	}
+	if t.Attempt < p.MaxRetries && !p.Paused {
+		r := s.retryTaskLocked(p, t, t.Attempt+1)
+		r.Schedule = p.ID
+		s.queueLocked(r)
+		return
+	}
+	s.runFailedLocked(p, t.Note)
+}
+
+// retryTaskLocked is retry n of a failed message, after its backoff.
+func (s *Server) retryTaskLocked(p *Plan, t *Task, n int) *Task {
+	at := time.Now().Add(retryBackoff[min(n, len(retryBackoff))-1])
+	body := t.Text
+	if t.Attempt > 0 {
+		if _, rest, ok := strings.Cut(body, "\n\n"); ok {
+			body = rest
+		}
+	}
+	text := fmt.Sprintf("Retry %d of a scheduled task. The last attempt failed: %s. "+
+		"First check what it already did (commits, pushes, messages, files) and don't repeat any of it.\n\n%s",
+		n, t.Note, body)
+	r := &Task{ID: newID("t"), Channel: t.Channel, Text: text, Status: TaskQueued, Created: time.Now(),
+		Origin: t.Origin, Fresh: t.Fresh, Continues: t.Continues, Schedule: t.Schedule, Plan: t.Plan, Run: t.Run,
+		Step: t.Step, Attempt: n, RetryAt: &at, LimitMin: t.LimitMin}
+	p.LastTask = r.ID
+	return r
+}
+
+// runFailedLocked counts a failed run, and pauses the plan at 3 in a row.
+func (s *Server) runFailedLocked(p *Plan, note string) {
+	p.Failures++
+	if p.Failures >= pauseAfter && !p.Paused {
+		p.Paused = true
+		p.PausedWhy = fmt.Sprintf("failed %d times in a row; last: %s", p.Failures, note)
+		s.emit(Event{Type: "schedule.paused", Channel: p.Channel, Schedule: p.ID, Plan: p.ID, Text: p.describe(s) + " — " + p.PausedWhy})
+	}
 }
 
 func (s *Server) findTaskLocked(id string) *Task {

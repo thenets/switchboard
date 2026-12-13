@@ -695,7 +695,7 @@ func (s *Server) dispatchLocked(now time.Time) []*Session {
 			continue
 		}
 		if sess != nil {
-			cont := t.Continues == sess.ID && s.settingsLocked().SessionPolicy != PolicyNew
+			cont := t.Continues == sess.ID && (s.settingsLocked().SessionPolicy != PolicyNew || t.Run != "")
 			if cont || !s.wantsFreshLocked(t) {
 				s.assignLocked(t, sess)
 				continue
@@ -730,6 +730,9 @@ func (s *Server) dispatchLocked(now time.Time) []*Session {
 }
 
 func (s *Server) wantsFreshLocked(t *Task) bool {
+	if t.Run != "" && t.Continues != "" {
+		return false // a run's later step: the run's own session
+	}
 	if t.Origin == OriginSchedule || t.Origin == OriginEvent {
 		return true
 	}
@@ -954,6 +957,11 @@ func (s *Server) findChannelLocked(ref string) (*Channel, error) {
 
 // channelOfLocked says which channel an event is about.
 func (s *Server) channelOfLocked(e Event) string {
+	if e.Plan != "" {
+		if p, err := s.findPlanLocked(e.Plan); err == nil {
+			return p.Channel
+		}
+	}
 	if e.Task != "" {
 		for _, t := range s.reg.Tasks {
 			if t.ID == e.Task {

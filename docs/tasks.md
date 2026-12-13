@@ -86,3 +86,45 @@ step; pause, resume and delete act on the plan with that id.
 
 Events: `plan.created`, `plan.edited` (status: the op), `plan.run`
 (status: the run's), and the `schedule.*` ones for timed plans, as before.
+
+## Runs (phase 2)
+
+`internal/server/planrun.go`. A run starts from the plan's latest revision
+(`Run.Rev`) with every step pending; its step states are its own, so locks
+reset for the next run.
+
+- **One step at a time** (decision 1). The next step to go is the first, in
+  the plan's order, whose dependencies are done. Its message is a channel
+  task (`Task.Plan`, `Run`, `Step`; the text is the step's), queued like any
+  other. The first step of a timed or event run starts a fresh session; the
+  later ones continue the run's session (`Run.Session`), whatever the
+  session policy.
+- **What the channel is told.** At delivery the message gets a line ahead
+  of it: `[task <id> "<title>", run N, step sK (i of n)]` (and, from phase
+  3, the notes since the last step and the tools).
+- **A step ends** when its message does. Done: the step is done (its
+  result is the reply). Failed: it is retried up to the plan's
+  `max_retries` with the old backoff and the old "Retry N of a scheduled
+  task…" text, then fails; the steps that depend on it are skipped, the
+  others go on. Luiz's stop, archive or cancel ends the run `cancelled`.
+- **The run ends** when no step is left: `failed` if any step failed, else
+  `done`. A failed run counts towards the pause after 3 in a row, as
+  schedules did. A run is one task for event triggers: they fire when it
+  ends, once, never per step.
+- **Overlaps** (decision 5). A trigger that fires while a run is going
+  (running or waiting) only adds a `skip` line to the task's log and emits
+  `schedule.skipped`; no alert.
+- **Approvals.** A step with `needs_approval` waits (`waiting`) with an
+  action request of kind `plan.step` (target `plan/run/step`), so the app
+  shows it under Needs you and answers it with `POST
+  /requests/{id}/approve|deny` (or a spoken "allow"). Only Luiz sees and
+  answers it: `GET /requests` leaves it out for the main session. It waits
+  with no timeout. The steps that depend on it wait too; the others keep
+  going, one at a time. With only waiting steps left, the run is
+  `waiting`. Declined, the step and what depends on it are skipped.
+- `POST /plans/{id}/run` starts a run now (refused while one is going, or
+  with no steps); `POST /plans/{id}/cancel` ends the open run, cancels its
+  running message and withdraws its approvals.
+- **History.** A plan keeps its last 20 runs and 50 log lines in the
+  registry; older ones are appended to `plan-history.jsonl` in the state
+  folder (`planhist.go`), never deleted. Revisions all stay in the registry.

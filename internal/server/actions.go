@@ -31,6 +31,10 @@ const (
 	// ActStopSession is a stop request (stop.go), listed with the others
 	// by GET /requests under the id "stop-<session id>".
 	ActStopSession = "session.stop"
+	// ActApproveStep: a task's step that needs Luiz (planrun.go). The
+	// server files it, never the main session; its target is
+	// plan/run/step.
+	ActApproveStep = "plan.step"
 )
 
 // stopRequestPrefix marks a stop request's id in GET /requests.
@@ -67,6 +71,8 @@ func (r *ActionRequest) verb() string {
 		return "cancelling"
 	case ActDeleteSchedule:
 		return "removing"
+	case ActApproveStep:
+		return "running"
 	}
 	return "doing"
 }
@@ -209,6 +215,23 @@ func (s *Server) actionTargetLocked(kind, ref string) (ActionRequest, error) {
 		r.Title = "Remove a schedule on #" + ch.Name + "?"
 		r.Detail = p.describe(s) + ". Tasks it already queued stay."
 		return r, nil
+	case ActApproveStep:
+		p, run, rs, err := s.stepOfTargetLocked(ref)
+		if err != nil {
+			return r, err
+		}
+		st := p.step(rs.Step)
+		if st == nil {
+			return r, fmt.Errorf("step %s is gone", rs.Step)
+		}
+		name := p.Channel
+		if ch, err := s.findChannelLocked(p.Channel); err == nil {
+			name = ch.Name
+		}
+		r.Target, r.Label = ref, "a step of "+p.Title
+		r.Title = fmt.Sprintf("Run step %s of %s on #%s?", st.ID, p.Title, name)
+		r.Detail = fmt.Sprintf("Run %d waits for you: \"%s\". Declining skips it and the steps that depend on it.", run.N, clip(st.Text, 200))
+		return r, nil
 	}
 	return r, fmt.Errorf("unknown action %q", kind)
 }
@@ -303,6 +326,17 @@ func (s *Server) AnswerAction(id string, allow, voice bool) (ActionRequest, erro
 	how := ""
 	if voice {
 		how = " by voice"
+	}
+	if r.Kind == ActApproveStep {
+		// A task's step: answered here, under the lock.
+		defer s.mu.Unlock()
+		err := s.answerStepLocked(r.Target, allow)
+		verdict := map[bool]string{true: "allow", false: "deny"}[allow]
+		planID, _, _ := strings.Cut(r.Target, "/")
+		s.emit(Event{Type: "request.answered", Request: r.ID, Status: verdict, Plan: planID,
+			Text: "Luiz " + map[bool]string{true: "approved", false: "declined"}[allow] + " " + r.Label + how + "."})
+		s.saveLocked()
+		return *r, err
 	}
 	if !allow {
 		s.emit(Event{Type: "request.answered", Request: r.ID, Status: "deny",

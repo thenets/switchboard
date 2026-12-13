@@ -1502,7 +1502,7 @@ func (s *Server) observeLocked(sess *Session, screen string) *dispatch {
 			now := time.Now()
 			t.Status, t.Started, t.lastSubmit = TaskRunning, &now, now
 			sess.ActiveAt = now
-			text := s.channelInstructionsLocked(t) + pasteText(t)
+			text := s.channelInstructionsLocked(t) + s.planContextLocked(t) + pasteText(t)
 			primed := false
 			if strings.HasPrefix(t.Note, "waiting for ") {
 				t.Note = ""

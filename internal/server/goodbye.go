@@ -335,6 +335,9 @@ func (s *Server) goodbyeStateLocked(mainID string, now time.Time) GoodbyeState {
 	}
 	// The main session's other requests (actions.go) wait for him too.
 	for _, r := range s.reg.Requests {
+		if r.Kind == ActApproveStep {
+			continue // a channel's task: not the main session's to mention
+		}
 		g.Closes = append(g.Closes, strings.TrimPrefix(r.Label, "#"))
 	}
 	for _, p := range s.reg.Plans {
