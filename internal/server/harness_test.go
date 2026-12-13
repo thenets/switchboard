@@ -594,3 +594,47 @@ func TestCodexCustomHomeRefresh(t *testing.T) {
 		}
 	}
 }
+
+func TestHarnessPreview(t *testing.T) {
+	s, hub, _ := newHarnessServer(t)
+	a := newAPICaller(t, s)
+	hub.def = "codex"
+	s.cfg.Agents["codex"].Command = []string{"codex", "--model", "gpt-test"}
+	s.reg.Channels = []*Channel{{ID: "c1", Agent: "claude", Machine: "lab"}, {ID: "c2", Agent: "opencode"}}
+	for _, tok := range []string{a.main, a.agent} {
+		if code, _ := a.do(tok, "GET", "/harness-preview", nil); code != 403 {
+			t.Errorf("non-owner got %d", code)
+		}
+	}
+	check := func(path, name, display, model, worker string) {
+		t.Helper()
+		code, body := a.do(a.owner, "GET", "/harness-preview"+path, nil)
+		var p struct{ Default, Worker map[string]string }
+		if code != 200 || json.Unmarshal([]byte(body), &p) != nil {
+			t.Fatalf("preview status %d", code)
+		}
+		_, hasModel := p.Default["model"]
+		if p.Default["name"] != name || p.Default["display"] != display || p.Default["model"] != model || hasModel != (model != "") || p.Worker["name"] != worker {
+			t.Errorf("preview %+v", p)
+		}
+		if path == "" && (p.Worker["display"] != "Claude Agent SDK" || p.Worker["model"] != "claude-sonnet-5-5") {
+			t.Errorf("main %+v", p.Worker)
+		}
+	}
+	for _, path := range []string{"/harnesses", "/harnesses?machine=lab"} {
+		for _, tok := range []string{a.owner, a.main} {
+			code, body := a.do(tok, "GET", path, nil)
+			if code != 200 || strings.Contains(body, `"model":"gpt-test"`) != (tok == a.owner) {
+				t.Errorf("wrong model visibility on %s, status %d", path, code)
+			}
+		}
+	}
+	check("", "opencode", "opencode", "", "main")
+	check("?channel=c1", "codex", "Codex CLI", "gpt-test", "claude")
+	if _, err := s.SetDefaultHarness("", "codex"); err != nil {
+		t.Fatal(err)
+	}
+	check("?channel=c2", "codex", "Codex CLI", "", "opencode")
+	hub.def = "claude"
+	check("?channel=c1", "claude", "Claude Code", "", "claude")
+}

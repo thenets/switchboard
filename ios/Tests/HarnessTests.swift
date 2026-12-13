@@ -5,6 +5,16 @@ import XCTest
 /// leniently, the machine's default preselected, and a harness that isn't
 /// installed or signed in says why and can't be started.
 final class HarnessTests: XCTestCase {
+    func testPreview() throws {
+        let data = Data(#"{"worker":{"name":"main","display":"Claude Agent SDK"},"default":{"name":"codex","display":"Codex CLI","model":"gpt-test"}}"#.utf8)
+        let preview = try JSONDecoder().decode(HarnessPreview.self, from: data)
+        XCTAssertEqual(preview.caption, "Claude Agent SDK · Default: Codex CLI · gpt-test")
+        let same = HarnessPreview(worker: preview.worker, defaultHarness: preview.worker)
+        XCTAssertEqual(same.caption, "Claude Agent SDK")
+        let m = try JSONDecoder().decode(MachineHarnesses.self, from: Data(#"{"harnesses":[{"name":"codex","display":"Codex CLI","model":"gpt-test"}]}"#.utf8))
+        XCTAssertEqual(HarnessRules.display("codex", in: m), "Codex CLI · gpt-test")
+    }
+
     private let reply = Data(#"""
     [{"machine":"","name":"this","state":"online","default":"opencode","harnesses":[
        {"name":"claude","display":"Claude Code","installed":true,"version":"switchboard-claude:2.1.346-relay1",

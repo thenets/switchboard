@@ -7,6 +7,18 @@ import XCTest
 /// folder to also write screenshots to.
 @MainActor
 final class SessionsUITests: XCTestCase {
+    func testNewSessionHarness() {
+        let app = XCUIApplication()
+        app.launchEnvironment = ["SB_OFFLINE": "1", "SB_SAMPLE_SESSIONS": "1", "SB_TAB": "sessions"]
+        app.launch()
+        XCTAssertTrue(app.buttons["newSession"].waitForExistence(timeout: 15))
+        app.buttons["newSession"].tap()
+        let row = app.descendants(matching: .any)["newSessionAgent"].firstMatch
+        XCTAssertTrue(row.waitForExistence(timeout: 5))
+        expectation(for: NSPredicate(format: "label CONTAINS 'opencode · demo-model'"), evaluatedWith: row)
+        waitForExpectations(timeout: 5)
+    }
+
     func testSessionsIsATabPageWithThreeGroups() throws {
         continueAfterFailure = false
         let app = XCUIApplication()

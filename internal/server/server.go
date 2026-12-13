@@ -656,6 +656,9 @@ func (s *Server) launch(sess *Session, def *agent.Def) error {
 		spec := host.RunSpec{Name: sess.Container, Image: def.Container.Image, ProjectDir: sess.Dir,
 			OutboxDir: sess.Outbox, Env: map[string]string{"SWITCHBOARD_SESSION": id}, Cmd: argv}
 		if def.IsMain() {
+			if model := def.Container.MainModel; model != "" {
+				spec.Env["SWITCHBOARD_MAIN_MODEL"] = model
+			}
 			if err := s.mainSpec(sess, &spec); err != nil {
 				return err
 			}

@@ -184,6 +184,7 @@ struct ChannelView: View {
 
     var body: some View {
         VStack(spacing: 0) {
+            HarnessCaption(api: api, channel: channelID)
             ScrollViewReader { proxy in
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 12) {

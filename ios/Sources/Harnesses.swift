@@ -11,6 +11,11 @@ struct HarnessState: Decodable, Hashable, Sendable, Identifiable {
     let name: String
     /// What Luiz sees and says: Claude Code, Codex CLI, opencode.
     var display: String
+    var model: String?
+    var title: String {
+        guard let model, !model.isEmpty else { return display }
+        return "\(display) · \(model)"
+    }
     var installed: Bool
     var version: String?
     /// yes, no, can't tell, not needed.
@@ -22,14 +27,15 @@ struct HarnessState: Decodable, Hashable, Sendable, Identifiable {
     var id: String { name }
 
     private enum Keys: String, CodingKey {
-        case name, display, installed, version, signed_in, ready, message
+        case name, display, model, installed, version, signed_in, ready, message
         case isDefault = "default"
     }
 
-    init(name: String, display: String? = nil, installed: Bool = true, version: String? = nil,
+    init(name: String, display: String? = nil, model: String? = nil, installed: Bool = true, version: String? = nil,
          signedIn: String = "yes", ready: Bool = true, isDefault: Bool = false, message: String? = nil) {
         self.name = name
         self.display = display ?? name
+        self.model = model
         self.installed = installed
         self.version = version
         self.signedIn = signedIn
@@ -42,6 +48,7 @@ struct HarnessState: Decodable, Hashable, Sendable, Identifiable {
         let c = try decoder.container(keyedBy: Keys.self)
         name = try c.decode(String.self, forKey: .name)
         display = (try? c.decodeIfPresent(String.self, forKey: .display)) ?? name
+        model = try? c.decodeIfPresent(String.self, forKey: .model)
         installed = (try? c.decodeIfPresent(Bool.self, forKey: .installed)) ?? true
         version = try? c.decodeIfPresent(String.self, forKey: .version)
         signedIn = (try? c.decodeIfPresent(String.self, forKey: .signed_in)) ?? "can't tell"
@@ -54,7 +61,7 @@ struct HarnessState: Decodable, Hashable, Sendable, Identifiable {
     /// it is the default.
     var menuTitle: String {
         if !ready { return "\(display) · \(installed ? "not signed in" : "not installed")" }
-        return isDefault ? "\(display) · default" : display
+        return isDefault ? "\(title) · default" : title
     }
 }
 
@@ -94,7 +101,29 @@ struct MachineHarnesses: Decodable, Hashable, Sendable {
 private struct DefaultHarnessBody: Encodable, Sendable { let harness: String }
 private struct DefaultHarnessReply: Decodable, Sendable { let `default`: String? }
 
+struct HarnessPreview: Decodable, Sendable {
+    let worker: HarnessState
+    let defaultHarness: HarnessState
+
+    enum CodingKeys: String, CodingKey {
+        case worker, defaultHarness = "default"
+    }
+
+    var caption: String {
+        if worker.name == defaultHarness.name { return worker.title }
+        return "\(worker.title) · Default: \(defaultHarness.title)"
+    }
+}
+
 extension API {
+    func harnessPreview(channel: String?) async -> HarnessPreview? {
+        var path = URLComponents()
+        path.path = "/harness-preview"
+        if let channel { path.queryItems = [URLQueryItem(name: "channel", value: channel)] }
+        guard let url = path.string else { return nil }
+        return try? await call("GET", url)
+    }
+
     /// Every machine's harnesses; nil when the server can't say (an older
     /// server, an error): the sheet then falls back to GET /agents.
     func harnesses() async -> [MachineHarnesses]? {
@@ -114,6 +143,10 @@ extension API {
 }
 
 enum HarnessRules {
+    static func refreshes(on event: ServerEvent) -> Bool {
+        event.type == "settings" || event.type.hasPrefix("machine.")
+    }
+
     /// The name the server gives itself in /machines/{name}/default-harness.
     static let thisServer = "this"
 
@@ -137,7 +170,7 @@ enum HarnessRules {
 
     /// The name to show for an agent: its display name when the server gave one.
     static func display(_ name: String, in m: MachineHarnesses?) -> String {
-        m?.harnesses.first(where: { $0.name == name })?.display ?? name
+        m?.harnesses.first(where: { $0.name == name })?.title ?? name
     }
 
     /// Sample harnesses for SB_SAMPLE_SESSIONS / SB_SAMPLE_MACHINES.
@@ -146,7 +179,7 @@ enum HarnessRules {
             HarnessState(name: "claude", display: "Claude Code", version: "2.1.346", signedIn: "no", ready: false,
                          message: "Claude Code isn't signed in on this server: its sessions run in containers, and Switchboard never carries a login into them."),
             HarnessState(name: "codex", display: "Codex CLI", version: "0.177.4"),
-            HarnessState(name: "opencode", version: "2.5.1", signedIn: "not needed", isDefault: true),
+            HarnessState(name: "opencode", model: "demo-model", version: "2.5.1", signedIn: "not needed", isDefault: true),
          ]),
          MachineHarnesses(machine: "lab", defaultHarness: "claude", harnesses: [
             HarnessState(name: "claude", display: "Claude Code", version: "2.1.346", isDefault: true),

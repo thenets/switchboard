@@ -936,6 +936,7 @@ struct NewTaskSheet: View {
                 if let channel {
                     VStack(alignment: .leading, spacing: 12) {
                         ChannelBadge(look: .of(channel: channel.id, in: channels))
+                        HarnessCaption(api: api, channel: channel.id, sample: TaskSources.demo)
                         Text("What should it do? The channel plans it with you: the steps, what needs your yes, and when it runs.")
                             .typeStyle(Typography.callout)
                             .foregroundStyle(Theme.textSecondary)

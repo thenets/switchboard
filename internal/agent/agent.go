@@ -32,7 +32,9 @@ type Prompt struct {
 
 // Container says which image a sandboxed agent runs in.
 type Container struct {
-	Image string `toml:"image"`
+	// MainModel selects the model for the main session's Claude Agent SDK.
+	MainModel string `toml:"main_model"`
+	Image     string `toml:"image"`
 	// Role "main" marks the main session: its container may reach the
 	// Switchboard server (and only that, on the LAN side) with a token of
 	// the main role. Workers ("" ) reach nothing but the internet.

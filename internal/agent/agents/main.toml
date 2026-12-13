@@ -16,6 +16,7 @@ command = ["node", "/app/main.mjs"]
 [container]
 image = "switchboard-main:2"
 role = "main"
+main_model = "claude-sonnet-5-5"
 
 [keys]
 submit = ["Enter"]

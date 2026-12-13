@@ -97,15 +97,40 @@ func (s *Server) Handler() http.Handler {
 		sess, err := s.StartSessionOn(in.Agent, in.Dir, in.Name, in.Machine, callerOf(r))
 		reply(w, sess, err)
 	})
+	handle("GET /harness-preview", owner, func(w http.ResponseWriter, r *http.Request) {
+		worker, machine := "main", ""
+		if ref := r.URL.Query().Get("channel"); ref != "" {
+			ch, err := s.ChannelInfo(ref, callerOf(r))
+			if err != nil {
+				reply(w, nil, err)
+				return
+			}
+			worker, machine = ch.Agent, ch.Machine
+		}
+		reply(w, map[string]harnessInfo{
+			"worker":  s.harnessInfo(worker, machine),
+			"default": s.harnessInfo(s.DefaultHarnessFor(machine), machine),
+		}, nil)
+	})
+
 	// Harnesses (harness.go): per machine, installed, signed in, ready and
 	// the default. The main session reads it to pick where work goes.
 	handle("GET /harnesses", read, func(w http.ResponseWriter, r *http.Request) {
 		if m := r.URL.Query().Get("machine"); m != "" {
 			h, err := s.HarnessesOn(m)
+			if err == nil && callerOf(r).Role == auth.Owner {
+				s.addHarnessModels(h)
+			}
 			reply(w, h, err)
 			return
 		}
-		reply(w, s.Harnesses(), nil)
+		list := s.Harnesses()
+		if callerOf(r).Role == auth.Owner {
+			for _, h := range list {
+				s.addHarnessModels(h)
+			}
+		}
+		reply(w, list, nil)
 	})
 	// A machine's default harness ("this": this server): Luiz's only.
 	handle("POST /machines/{name}/default-harness", owner, func(w http.ResponseWriter, r *http.Request) {

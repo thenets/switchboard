@@ -157,6 +157,7 @@ struct NewSessionSheet: View {
     @State private var folder: ProjectFolder?
     @State private var agents: [AgentDef] = []
     @State private var agent = "opencode"
+    @State private var pickedHarness = false
     @State private var agentsFailed = false
     /// GET /harnesses; nil: the server can't say (GET /agents instead).
     @State private var harnesses: [MachineHarnesses]?
@@ -224,7 +225,11 @@ struct NewSessionSheet: View {
         .onChange(of: path) { _, p in
             if !p.isEmpty { withAnimation(Motion.morph.animation) { detent = .large } }
         }
-        .task { await load() }
+        .task {
+            await followEvents(api, live: !sample && !MachineSamples.enabled, when: HarnessRules.refreshes) {
+                await load()
+            }
+        }
         .accessibilityIdentifier("newSessionSheet")
     }
 
@@ -365,7 +370,8 @@ struct NewSessionSheet: View {
                 menu()
             } label: {
                 HStack(spacing: 6) {
-                    Text(value).typeStyle(Typography.bodyLarge).foregroundStyle(Theme.textSecondary).lineLimit(1)
+                    Text(value).typeStyle(Typography.bodyLarge).foregroundStyle(Theme.textSecondary)
+                        .lineLimit(2).minimumScaleFactor(0.85)
                     Image(systemName: "chevron.up.chevron.down")
                         .font(.system(size: 12, weight: .semibold))
                         .foregroundStyle(Theme.iconTertiary)
@@ -385,6 +391,7 @@ struct NewSessionSheet: View {
             let m = new.isEmpty ? nil : new
             guard m != machine else { return }
             machine = m
+            pickedHarness = false
             folder = nil  // its roots differ
             if serverError?.field != .name { serverError = nil }
             fitAgent(reset: true)
@@ -393,6 +400,7 @@ struct NewSessionSheet: View {
 
     private var agentSelection: Binding<String> {
         Binding(get: { agent }, set: { new in
+            pickedHarness = true
             agent = new
             if serverError?.field == .other { serverError = nil }
         })
@@ -468,8 +476,8 @@ struct NewSessionSheet: View {
             agentsFailed = true
         }
         machines = await m
-        harnesses = await h
-        fitAgent(reset: true)
+        if let list = await h { harnesses = list }
+        fitAgent(reset: !pickedHarness)
     }
 
     private func start() async {

@@ -38,9 +38,32 @@ one Luiz named can't start, it says the server's one-line reason and stops.
   /machines/{name}/default-harness {"harness": "claude"}`, or Default on the
   machine's page in the app). Changing only the default doesn't reconnect the
   machine.
-- **Neither set:** the server's default; and when that is unset, opencode
-  (`agent.DefaultHarness`).
+- **No default on that machine:** opencode (`agent.DefaultHarness`) when
+  available, otherwise the first configured worker. A channel with no
+  attached machine uses this server's setting.
 - `switchboard machines default NAME -` clears a machine's default.
+
+### Before sending on iPhone
+
+Chat shows the main session's harness and the default for new work on
+this server. A channel and its New task sheet show the channel's worker.
+If the current machine default differs, it appears alongside the worker,
+for example **Claude Code · Default: Codex CLI**. Changing a default keeps
+existing channels on their original worker. New session starts on the
+selected machine's default and shows the selected harness as you change it.
+
+The owner-only `GET /harness-preview` returns `worker` and `default` for
+Chat. Add `?channel=ID` for a channel. Each has `name`, `display` and,
+when known, `model`. The owner's `GET /harnesses` also includes known
+models for the New session picker.
+
+The bundled main agent sets `[container].main_model` to the Claude Agent
+SDK program's existing default, `claude-sonnet-5-5`. Switchboard passes it
+as `SWITCHBOARD_MAIN_MODEL` at launch. A custom main key file without that
+setting leaves model selection to the image and the preview omits it.
+For workers the preview uses an explicit `--model` or `-m` in a direct
+harness command. It omits the model when a local structured relay may
+replace that command or the harness chooses its own model.
 
 ## 3. Installed and signed in
 

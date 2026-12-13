@@ -364,6 +364,45 @@ extension EnvironmentValues {
     @Entry var chatSessions = ChatSessions()
 }
 
+/// Kept outside the message scroll so the destination stays visible while typing.
+struct HarnessCaption: View {
+    let api: API
+    let channel: String?
+    var sample = false
+    @State private var preview: HarnessPreview?
+
+    var body: some View {
+        VStack(spacing: 0) {
+            if let preview {
+                Text(preview.caption)
+                    .font(.caption)
+                    .foregroundStyle(Theme.textSecondary)
+                    .multilineTextAlignment(.center)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(.bottom, 4)
+            }
+        }
+        .task(id: channel) {
+            preview = nil
+            #if DEBUG
+            if sample {
+                let worker = channel == nil ? HarnessState(name: "main", display: "Claude Agent SDK")
+                    : HarnessState(name: "opencode")
+                let pick = channel == "demo" ? HarnessState(name: "claude", display: "Claude Code")
+                    : HarnessState(name: "codex", display: "Codex CLI", model: "gpt-test")
+                preview = HarnessPreview(worker: worker, defaultHarness: pick)
+                return
+            }
+            #endif
+            await followEvents(api, live: true, when: HarnessRules.refreshes) {
+                if let next = await api.harnessPreview(channel: channel), !Task.isCancelled {
+                    preview = next
+                }
+            }
+        }
+    }
+}
+
 struct ChatScreen: View {
     let api: API
     /// nil: Everything (the main session's conversation).
@@ -414,6 +453,12 @@ struct ChatScreen: View {
 
     var body: some View {
         VStack(spacing: 0) {
+            HarnessCaption(api: api, channel: current?.id,
+                           sample: current == nil ? ChatDemo.answersStage != nil : current?.id == ChatDemo.channel.id)
+                .padding(.horizontal, Theme.marginScreen)
+                .frame(maxWidth: .infinity)
+                .background(Theme.bg)
+                .zIndex(1)
             ScrollViewReader { proxy in
                 ScrollView {
                     VStack(alignment: .leading, spacing: 0) {

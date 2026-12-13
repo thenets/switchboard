@@ -40,6 +40,7 @@ const ThisServer = "this"
 
 // HarnessState is one harness on one machine, as GET /harnesses shows it.
 type HarnessState struct {
+	Model     string `json:"model,omitempty"`
 	Name      string `json:"name"`    // the agent: claude, opencode
 	Display   string `json:"display"` // Claude Code, opencode
 	Installed bool   `json:"installed"`
@@ -432,4 +433,59 @@ func (s *Server) SetDefaultHarness(machine, said string) (string, error) {
 	s.saveLocked()
 	s.mu.Unlock()
 	return name, nil
+}
+
+// The channel keeps its worker even when the machine default changes.
+// Previews need neither readiness probes nor access to harness files.
+type harnessInfo struct {
+	Name    string `json:"name"`
+	Display string `json:"display"`
+	Model   string `json:"model,omitempty"`
+}
+
+func (s *Server) harnessInfo(name, machine string) harnessInfo {
+	info := harnessInfo{Name: name, Display: agent.DisplayName(name)}
+	def := s.cfg.Agents[name]
+	if def == nil {
+		return info
+	}
+	if def.IsMain() {
+		info.Model = def.Container.MainModel
+		if info.Model != "" || (len(def.Command) == 2 && def.Command[1] == "/app/main.mjs") {
+			info.Display = "Claude Agent SDK"
+		}
+		return info
+	}
+	// A local relay can replace the terminal command. Never advertise
+	// its terminal flags when that command might not run.
+	if isThisServer(machine) && def.StructuredOn() && *s.Settings().StructuredSessions {
+		return info
+	}
+	// A wrapper or custom command may use -m for something unrelated.
+	if !known(name) || len(def.Command) == 0 || filepath.Base(def.Command[0]) != name {
+		return info
+	}
+	for i := 1; i < len(def.Command); i++ {
+		arg := def.Command[i]
+		if arg == "--" {
+			break
+		}
+		if arg == "--model" || arg == "-m" {
+			if i+1 < len(def.Command) && !strings.HasPrefix(def.Command[i+1], "-") {
+				info.Model = def.Command[i+1]
+			}
+			break
+		}
+		if v, ok := strings.CutPrefix(arg, "--model="); ok {
+			info.Model = v
+			break
+		}
+	}
+	return info
+}
+
+func (s *Server) addHarnessModels(m MachineHarnesses) {
+	for i, h := range m.Harnesses {
+		m.Harnesses[i].Model = s.harnessInfo(h.Name, m.Machine).Model
+	}
 }

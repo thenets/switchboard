@@ -64,7 +64,7 @@ func TestMainSessionGetsItsOwnTokenAndNetwork(t *testing.T) {
 	store, _ := auth.Open(filepath.Join(dir, "auth.json"))
 	s.cfg.Auth, s.cfg.Pin = store, "PIN"
 	def, err := agent.Parse([]byte(strings.Replace(testAgent, `name = "fake"`, "name = \"main\"\nstanding_instruction = false", 1) +
-		"\n[container]\nimage = \"main-img\"\nrole = \"main\"\n"))
+		"\n[container]\nmain_model = \"test-model\"\nimage = \"main-img\"\nrole = \"main\"\n"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -86,6 +86,9 @@ func TestMainSessionGetsItsOwnTokenAndNetwork(t *testing.T) {
 		t.Fatal("two main sessions")
 	}
 	spec := s.cfg.Sandbox.(*fakeSandbox).last
+	if spec.Env["SWITCHBOARD_MAIN_MODEL"] != "test-model" {
+		t.Error("missing configured main model")
+	}
 	if !spec.Control || spec.ProjectDir != "" || len(spec.Mounts) != 2 || !spec.Mounts[0].ReadOnly || !spec.Mounts[1].ReadOnly {
 		t.Fatalf("main spec %+v", spec)
 	}

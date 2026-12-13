@@ -5,6 +5,13 @@ import XCTest
 /// tap opens a folded one. TEST_RUNNER_SB_SHOTS=<dir> saves screenshots.
 @MainActor
 final class ChatAnswersUITests: XCTestCase {
+    func testChannelHarness() {
+        let app = XCUIApplication()
+        app.launchEnvironment = ["SB_OFFLINE": "1", "SB_CHANNEL": "demo"]
+        app.launch()
+        XCTAssertTrue(app.staticTexts["opencode · Default: Claude Code"].waitForExistence(timeout: 15))
+    }
+
     func testFoldedAnswerOpensOnTap() throws {
         let app = XCUIApplication()
         app.launchEnvironment = ["SB_OFFLINE": "1", "SB_MAIN_DEMO": "newer"]
@@ -13,6 +20,7 @@ final class ChatAnswersUITests: XCTestCase {
         let vita = app.descendants(matching: .any)["answer-a-v"].firstMatch
         let atreo = app.descendants(matching: .any)["answer-a-a"].firstMatch
         XCTAssertTrue(vita.waitForExistence(timeout: 15), "no #vita answer")
+        XCTAssertTrue(app.staticTexts["Claude Agent SDK · Default: Codex CLI · gpt-test"].exists)
         XCTAssertEqual(vita.value as? String, "folded")
         XCTAssertEqual(atreo.value as? String, "folded")
         shot(app, "tap-1-folded")
