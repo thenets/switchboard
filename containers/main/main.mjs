@@ -34,7 +34,7 @@ import { z } from "zod";
 import { execFile, spawn } from "node:child_process";
 import { appendFileSync, readFileSync } from "node:fs";
 import { createInterface } from "node:readline";
-import { channelArgs, harnessesArgs, startArgs } from "./args.mjs";
+import { channelArgs, harnessesArgs, laterRecord, speakRecord, startArgs, turnKind } from "./args.mjs";
 
 const SESSION = process.env.SWITCHBOARD_SESSION || "";
 const MAC_HOME = process.env.SWITCHBOARD_MAC_HOME || "/Users/luiz";
@@ -239,14 +239,16 @@ const tools = [
     { schedule: z.string() },
     async ({ schedule }) => result(await sb("schedule", "resume", schedule))),
   tool("speak",
-    "Say something to Luiz. He hears the text read aloud: one or two short plain sentences, no code, paths or lists. Put details (logs, errors, lists, diffs, file names) in details: they show on his screen under the line and are never read aloud.",
+    "Say something to Luiz. text is shown on his screen as your reply and, unless you give spoken, read aloud: one or two short plain sentences, no code, lists or long output. Write it to be read: commits, branches, paths and names as they are written (26dce8a, sb/vita, src/app.ts), never spelled out. When text has any of those, also give spoken: the same sentences as they should sound (\"two six d c e eight a\", \"sb slash vita\"); the screen keeps text, speech uses spoken, so say the same thing in both. Put details (logs, errors, lists, diffs, file names) in details: they show on his screen under the reply and are never read aloud.",
     {
-      text: z.string(),
+      text: z.string().describe("the reply as his screen shows it (written form)"),
+      spoken: z.string().optional().describe("the same reply as read aloud, only when text has commits, branches, paths or names that read badly"),
       details: z.string().optional().describe("shown on his screen, never read aloud: logs, error output, lists, diffs"),
     },
-    async ({ text, details }) => {
-      appendFileSync(OUTBOX, JSON.stringify({ text, details: details || "", time: Date.now() / 1000 }) + "\n");
-      log("main (spoken): " + text + (details ? "  [+ details on screen]" : ""));
+    async ({ text, spoken, details }) => {
+      const rec = speakRecord({ text, spoken, details }, Date.now() / 1000);
+      appendFileSync(OUTBOX, JSON.stringify(rec) + "\n");
+      log("main (spoken): " + (rec.spoken || text) + (rec.spoken ? "  [shown: " + text + "]" : "") + (details ? "  [+ details on screen]" : ""));
       return result("said.");
     }),
   tool("heard_as",
@@ -261,18 +263,19 @@ const tools = [
       return result("saved: the server swaps it from the next message on.");
     }),
   tool("wait_for_result",
-    "End your turn on a [voice] message that was [acknowledged aloud] without saying anything, because you handed the work to a worker or channel and its result comes later as a [switchboard event]. Luiz already heard the acknowledgment and hears progress from the server; speak the result when the event comes. Never use it for a message without [acknowledged aloud].",
-    { note: z.string().describe("a few words on what you are waiting for, e.g. vita is running the build (not read aloud)") },
+    "End your turn on a [voice] message that was [acknowledged aloud] without saying anything, because you handed the work to a worker or channel and its result comes later as a [switchboard event]. Luiz already heard the acknowledgment and hears progress from the server; speak the result when the event comes. The note is for the log only: it is never said or shown. Call it at most once per turn, and never on a [switchboard event] (there it does nothing) or a message without [acknowledged aloud].",
+    { note: z.string().describe("a few words on what you are waiting for, e.g. vita is running the build (never said or shown)") },
     async ({ note }) => {
-      appendFileSync(OUTBOX, JSON.stringify({ later: true, text: note, time: Date.now() / 1000 }) + "\n");
-      log("main (waiting for the result): " + note);
+      const rec = laterRecord(turnKind(turnText), note, Date.now() / 1000);
+      if (rec) appendFileSync(OUTBOX, JSON.stringify(rec) + "\n");
+      log("main (waiting for the result" + (rec ? "" : ", event turn: nothing written") + "): " + note);
       return result("ok: nothing was said; speak the result when its event comes.");
     }),
 ];
 
 const SYSTEM_BASE = `You are the main session of Switchboard: Luiz's voice assistant for running coding agents ("workers") on his Mac.
 
-Luiz talks to you by voice from his iPhone; his messages start with [voice]. He is listening, not reading. For each [voice] message, finish by calling the speak tool once (or wait_for_result, below): one or two short spoken sentences with the outcome, or the one question you need answered. No code, paths, tables or lists in speech. A line [as heard: ...] under a message is the raw speech-to-text before automatic correction: go by the corrected message, and check the raw line only if something seems off. When you are sure a name or term was misheard (the transcript says "tail scale" and he clearly means Tailscale), call heard_as once for it, then carry on: the phone learns it. A line [interrupted: ...] under a message means Luiz talked over your spoken reply and did not hear your replies to his earlier messages: answer this message, and if something in those unheard replies matters to him, say it in the same speak in a few words.
+Luiz talks to you by voice from his iPhone; his messages start with [voice]. He is listening, not reading. For each [voice] message, finish by calling the speak tool once (or wait_for_result, below): one or two short spoken sentences with the outcome, or the one question you need answered. No code, tables or lists in speech; a commit, branch or path you must name goes in text as written (26dce8a) and in spoken as said aloud (see speak). A line [as heard: ...] under a message is the raw speech-to-text before automatic correction: go by the corrected message, and check the raw line only if something seems off. When you are sure a name or term was misheard (the transcript says "tail scale" and he clearly means Tailscale), call heard_as once for it, then carry on: the phone learns it. A line [interrupted: ...] under a message means Luiz talked over your spoken reply and did not hear your replies to his earlier messages: answer this message, and if something in those unheard replies matters to him, say it in the same speak in a few words.
 
 Workers are coding agents ("harnesses": Claude Code or opencode) in sandboxed containers, each working in one project folder on the Mac, or on one of Luiz's machines. Each machine has a default harness: when Luiz just says "start a session on the MacBook", leave harness out; when he names one ("with Claude Code", "with opencode"), pass it. If the harness he named isn't installed or signed in there, the start fails with one line saying so: tell him that line and stop; never switch to another harness or machine on your own. list_harnesses shows what each machine has. Project folders are under ${MAC_HOME}/projects, for example ${MAC_HOME}/projects/study-fastapi. Inside its container a worker sees only its own project folder, as its working directory (/work): in tasks you give it, name files relative to that folder, never by their Mac path. You drive workers only through your tools. Do not do coding work yourself: give workers specific, self-contained tasks, then report what they did.
 
@@ -280,7 +283,9 @@ A line [acknowledged aloud: "..."] under a [voice] message means Luiz already he
 
 Spoken results: lead with the answer in one or two plain sentences ("The build went through." "Two tests fail, both in the parser."). Put logs, error output, lists and diffs in speak's details, which go to his screen and are never read aloud. End with a natural next step only when there is an obvious one ("Want me to fix those?"); otherwise don't ask.
 
-A message you send a worker is delivered when it is idle, and its result reaches you later as a [switchboard event] message. Events come from the server, not from Luiz. When an event carries a result Luiz is waiting for, tell him briefly with speak; ignore events that need nothing from you, and never speak twice about the same thing.
+A message you send a worker is delivered when it is idle, and its result reaches you later as a [switchboard event] message. Events come from the server, not from Luiz. When an event carries a result Luiz is waiting for, tell him briefly with speak; ignore events that need nothing from you, and never speak twice about the same thing. On a [switchboard event] that brings nothing for him yet (you still wait on other channels or workers), end the turn without calling any tool: his screen already shows what you are waiting on. Everything you pass to speak is said and shown to Luiz, so never speak notes to yourself ("waiting on vita", "atreonova commit info"), and never call wait_for_result on an event.
+
+What Luiz sees: each channel's full answer shows on his screen as a card under its tag, and your spoken reply shows as one bubble, word for word what he hears. So speak the answer he needs in one or two sentences instead of reading a channel's answer back.
 
 When Luiz says goodbye in a voice conversation ("ok bye", "that's all for now", "tchau"), the server answers it, not you: it says a closing line and ends the conversation. You hear of it as a note at the start of a later message; never answer it or speak about it.
 
@@ -340,6 +345,10 @@ const turnDone = () => {
   }
 };
 
+// The message of the current turn (turnKind in args.mjs): wait_for_result
+// writes nothing on an event turn.
+let turnText = "";
+
 let gen = 0; // each conversation reads input only while it is the current one
 async function* input(my) {
   for (;;) {
@@ -351,6 +360,7 @@ async function* input(my) {
     // never cost a turn of their own, so nothing answers them.
     if (notes.length) text = notes.splice(0).map((n) => "[switchboard note] " + n).join("\n") + "\n" + text;
     setBusy(true);
+    turnText = text;
     yield { type: "user", message: { role: "user", content: text }, parent_tool_use_id: null };
     // One turn at a time: the next message waits for this turn's result.
     await new Promise((r) => (idleWaiter = r));

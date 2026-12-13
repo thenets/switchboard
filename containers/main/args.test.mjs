@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { channelArgs, harnessesArgs, startArgs } from "./args.mjs";
+import { channelArgs, harnessesArgs, laterRecord, speakRecord, startArgs, turnKind } from "./args.mjs";
 
 test("start_worker without a harness leaves it to the machine's default", () => {
   assert.deepEqual(startArgs({ folder: "/p/api", name: "api" }),
@@ -26,4 +26,30 @@ test("create_channel passes the harness only when named", () => {
 test("list_harnesses", () => {
   assert.deepEqual(harnessesArgs(), ["harnesses"]);
   assert.deepEqual(harnessesArgs("this"), ["harnesses", "--machine", "this"]);
+});
+
+// TN-492: what each turn is, and what speak and wait_for_result write.
+
+test("turnKind tells voice, acknowledged voice, events and typed text apart", () => {
+  assert.equal(turnKind("[voice] what's the latest commit on vita"), "voice");
+  assert.equal(turnKind('[voice] latest commit on vita and atreonova\n[acknowledged aloud: "Sure, checking both."]'), "voice-acked");
+  assert.equal(turnKind("[switchboard event] channel vita: done — On sb/vita, 26dce8a."), "event");
+  assert.equal(turnKind("[switchboard note] Luiz updated his profile.\n[switchboard event] channel vita: done — ok"), "event");
+  assert.equal(turnKind("[switchboard note] Luiz said goodbye.\n[voice] hello again"), "voice");
+  assert.equal(turnKind("list my channels"), "text");
+});
+
+test("wait_for_result on an event turn writes nothing: its note is never said", () => {
+  assert.equal(laterRecord("event", "atreonova commit info", 1), null);
+  assert.deepEqual(laterRecord("voice-acked", "vita is running the build", 1),
+    { later: true, text: "vita is running the build", time: 1 });
+  // Elsewhere the server decides (a fixed line, never the note).
+  assert.deepEqual(laterRecord("voice", "n", 1), { later: true, text: "n", time: 1 });
+});
+
+test("speak writes the written form, and the spoken one only when it differs", () => {
+  assert.deepEqual(speakRecord({ text: "Vita's latest commit is 26dce8a.", spoken: "Vita's latest commit is two six d c e eight a." }, 1),
+    { text: "Vita's latest commit is 26dce8a.", spoken: "Vita's latest commit is two six d c e eight a.", details: "", time: 1 });
+  assert.deepEqual(speakRecord({ text: "Done.", spoken: "Done." }, 1), { text: "Done.", details: "", time: 1 });
+  assert.deepEqual(speakRecord({ text: "Done.", details: "make ok" }, 1), { text: "Done.", details: "make ok", time: 1 });
 });

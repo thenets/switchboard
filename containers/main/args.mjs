@@ -1,5 +1,6 @@
-// The switchboard CLI arguments the main session's tools run, kept pure so
-// node --test can check them (args.test.mjs).
+// The main session's pure parts, kept apart so node --test can check them
+// (args.test.mjs): the switchboard CLI arguments its tools run, and what
+// its turns are and write to the outbox.
 
 // startArgs: start_worker. No harness: the machine's default (the server
 // picks it); "agent" is the tool's old name for it.
@@ -23,4 +24,40 @@ export function channelArgs({ name, folder, topic, harness, machine, agent }) {
 
 export function harnessesArgs(machine) {
   return machine && machine.trim() ? ["harnesses", "--machine", machine.trim()] : ["harnesses"];
+}
+
+// ---- turns and the outbox (TN-492) ----
+
+// turnKind: what the current message is. Notes ride in front of a
+// message ([switchboard note] lines) and don't change what it is.
+//   voice-acked  a [voice] message Luiz already heard acknowledged
+//   voice        a [voice] message without an acknowledgment
+//   event        [switchboard event]: the server, not Luiz
+//   text         typed
+export function turnKind(text) {
+  const lines = String(text || "").split("\n");
+  const first = lines.find((l) => !l.startsWith("[switchboard note]")) || "";
+  if (first.startsWith("[switchboard event]")) return "event";
+  if (first.startsWith("[voice]")) return lines.some((l) => l.startsWith("[acknowledged aloud")) ? "voice-acked" : "voice";
+  return "text";
+}
+
+// laterRecord: the outbox line wait_for_result writes, or null for none.
+// On an event turn nothing is waiting for an answer, so its note goes
+// nowhere: notes to itself are never said or shown.
+export function laterRecord(kind, note, time) {
+  if (kind === "event") return null;
+  return { later: true, text: note, time };
+}
+
+// speakRecord: the outbox line of a reply. text is what the screen shows
+// (written: 26dce8a, sb/vita); spoken, when it differs, is read aloud
+// instead.
+export function speakRecord({ text, spoken, details }, time) {
+  const rec = { text };
+  const s = (spoken || "").trim();
+  if (s && s !== text.trim()) rec.spoken = s;
+  rec.details = details || "";
+  rec.time = time;
+  return rec;
 }
