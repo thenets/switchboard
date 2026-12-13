@@ -160,9 +160,11 @@ without both, loopback included.
   DEVICE` cuts one off at once.
 - **Pairing.** `switchboard pair` makes a one-time code (10 minutes, single
   use; ten wrong codes void every open code and pause claims for a minute)
-  and shows a `switchboard://pair?url=…&pin=…&code=…` link as a QR code. The
-  link carries the pin, so the very first connection is already to the
-  right server. On the iPhone, scan it in the app or with the Camera app
+  and shows a `switchboard://pair?url=…&url=…&pin=…&code=…` link as a QR
+  code. The link names every address the server listens on for devices
+  (LAN, tailnet, VPN; the client tries them all at once and keeps the first
+  that answers) and carries the pin, so the very first connection is
+  already to the right server (docs/security.md, "Pairing and connecting"). On the iPhone, scan it in the app or with the Camera app
   (the app asks before pairing, and shows the key to compare with the Mac's),
   or paste it. Another CLI: `switchboard join LINK`. The token lives in the
   iPhone's keychain (this device only) or in `~/.config/switchboard/client.json`

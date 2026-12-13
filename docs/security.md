@@ -1,4 +1,4 @@
-# Security: encrypted connections and pairing (TN-494)
+# Security: encrypted connections and pairing (TN-494, TN-472)
 
 Every connection between a client and the server is TLS, at home and away,
 and only paired devices get past it. This page says how, what is tested,
@@ -16,11 +16,11 @@ and what to check by hand.
   domain name: clients **pin the key**, the SHA-256 of its public point
   (base64url), not the certificate or the name.
 - **Pairing carries the pin.** `switchboard pair` shows a
-  `switchboard://pair?url=…&pin=…&code=…` link as a QR code: the key the
-  phone must see and a one-time code (8 characters, 10 minutes, one use,
-  10 misses lock it for a minute). The first connection, claiming the
-  code, is already pinned. (The fingerprint is in the QR code today;
-  TN-472 reworks pairing.)
+  `switchboard://pair?url=…&url=…&pin=…&code=…` link as a QR code: every
+  address of the server, the key the phone must see and a one-time code
+  (8 characters, 10 minutes, one use, 10 misses lock it for a minute). The
+  first connection, claiming the code, is already pinned. See "Pairing
+  and connecting" below.
 - **Who may connect.** The iPhone (`PinCheck`, `ios/Sources/API.swift`)
   and the CLI (`tlsx.ClientConfig`) refuse a server with another key
   before sending anything. The server refuses a request without a paired
@@ -33,6 +33,77 @@ and what to check by hand.
   host agents' `switchboard speak` all use `https://` with the pin and a
   token. There is no internal plain-HTTP exception. Container workers do
   not reach the server at all (files on their mount).
+
+## Pairing and connecting (TN-472)
+
+**Pairing, once.** `switchboard pair` on the Mac shows the QR code; the
+phone scans it (in the app, or the Camera app, which opens the link in it),
+shows the key to compare with the Mac's, and trades the code for its own
+token over a connection already pinned to that key. The code works once,
+for 10 minutes; a new device needs a new `switchboard pair`. Every later
+connection is checked against the pinned key (the phone refuses any other)
+and the device token (the server refuses any other): no session takes a
+command from an unpaired device.
+
+**Which addresses go in the code.**
+
+| How the server runs | It listens on | The code names |
+|---|---|---|
+| `serve --lan` / `install --lan` | loopback, and every LAN, tailnet and VPN IPv4 address, followed as they come and go | all of those but loopback |
+| `serve --addr 127.0.0.1:7317 --addr IP:7317` / `install --addr …` (no `--lan`) | loopback and that one address only | that one address |
+| `serve` with no flag | loopback only | this Mac's loopback (only this Mac can use it; `pair` says to add `--lan`) |
+| `serve --any-address` (risky, above) | every address | the machine's LAN, tailnet and public IPv4 addresses |
+| any of them, `pair --url URL` | — | that one URL |
+
+Loopback stays in every mode: this Mac's CLI and the main session reach
+the server there. The link repeats `url=`, the first address first; an
+app or a CLI from before TN-472 reads only the first and still pairs.
+
+**Which addresses are skipped** (`internal/server/netclass.go`), only where
+that is easy and reliable:
+
+- loopback and link-local (169.254/16, fe80::/10): by range;
+- container and VM bridges: by interface name: `docker*`, `br-*`, `veth*`,
+  `virbr*`, `cni*`, `podman*`, `lxcbr*`, `lxdbr*`, and on macOS the vmnet
+  bridges `bridge100` and up (Colima's Docker VM, 192.168.64.x) and
+  `vmenet*`; requests from their subnets get 403 too;
+- public addresses and a carrier's CGNAT on a Wi-Fi interface (a phone
+  hotspot);
+- IPv6 (the clients use IPv4).
+
+VPN tunnels are always kept: Tailscale (`utun*` on macOS, `tailscale0`),
+WireGuard (`wg*`) and other `tun*` devices, with a private address or a
+CGNAT one (100.64.0.0/10). Anything that slips through costs the phone a
+moment: it tries every address at once.
+
+**Connecting.** The phone saves every address with the pairing (a
+pairing saved before TN-472 has its one). At launch it tries them all at
+once (`GET /health`, pinned) and uses the first that answers with the
+pinned key; that one is saved and tried first next time. When it stops
+answering (another network, the VPN came up or went down), the next
+failed request races them all again and moves to the winner; a `GET`, or a
+request that never left, is sent once more there. An address that answers
+with another key (another device at that address on this network) is
+passed over; only when no address answers with the pinned key does the
+phone say "Server certificate changed". `switchboard join` does the same
+race once, and claims the code at the winner.
+
+**Away from home**: through a private network (Tailscale, WireGuard), never
+by opening the server to the internet. The tunnel's address is in the
+code like the LAN's, so the same pairing works at home and away.
+
+**One long-lived connection per client**: `GET /events`, server-sent
+events, carries session updates, task replies and approval requests;
+commands and voice turns go as requests beside it. Each event has a `seq`;
+a client reconnects with `?after=<last seq seen>` and gets what it missed
+first, then live events, none twice (the voice call's line does). A `seq`
+the server never reached (another server, an older backup) gets `: reset`
+and live events from then on, rather than silence.
+
+**Offline**: sessions run on the server whether or not a client is
+connected; prompts and the main session's stop requests wait there (saved
+with the registry) until a device answers. **Switching devices**: all state
+is on the server, so any paired device picks up where another left off.
 
 ## Rotating the certificate
 
@@ -103,6 +174,17 @@ reports the API key file's size and mode, never its contents. `GET
   rotation end to end, and a key mismatch reads "pair again".
 - `internal/redact`, `internal/logx`, `internal/diag`: no secret in the
   log or the diag files.
+- Pairing and connecting (TN-472): `cmd/switchboard/pair_test.go` (the
+  link names every address; a one-address link still parses; `--url`),
+  `internal/client/client_test.go` (`Pick`: the first address to answer
+  with the pin wins, another key is passed over, none is "pair again" or
+  "not reachable"), `internal/server/netclass_test.go` and
+  `listeners_test.go` (what is skipped and kept; `--addr IP` alone;
+  every private address in the code), `retention_test.go` (`?after=`
+  replay, and a seq ahead of the server), `stop_test.go` (stop requests
+  wait and survive a restart), `ios/Tests/AddressesTests.swift` (the
+  link, an old saved pairing, remembering, the race, which errors move to
+  another address, `?after=`).
 - `ios/Tests/ServerTrustTests.swift`: the phone's pin of a Go-made
   certificate equals Go's; a wrong key is "certificate changed", other
   cancellations stay cancellations; no plain-HTTP link or address. With
