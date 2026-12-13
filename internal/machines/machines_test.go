@@ -463,3 +463,39 @@ func TestKeysAndValidation(t *testing.T) {
 		t.Fatalf("remove config only: %v", err)
 	}
 }
+
+// A machine's default harness is stored, checked against the harnesses
+// Switchboard knows, cleared with "", and changing only it keeps the
+// machine as it is (no reconnect, nothing else touched).
+func TestEditDefaultHarness(t *testing.T) {
+	m, err := New(Config{StateDir: t.TempDir(), Home: t.TempDir()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	addTrusted(m, "lab", "~/work")
+	m.mu.Lock()
+	m.all["lab"].OS = "linux"
+	m.mu.Unlock()
+	s := func(v string) *string { return &v }
+
+	v, err := m.Edit("lab", EditRequest{DefaultHarness: s("claude")})
+	if err != nil || v.DefaultHarness != "claude" {
+		t.Fatalf("set: %+v %v", v, err)
+	}
+	if c, _ := m.machineCopy("lab"); c.OS != "linux" || c.Host != "lab.lan" {
+		t.Fatalf("a default-only edit changed the machine: %+v", c)
+	}
+	if _, err := m.Edit("lab", EditRequest{DefaultHarness: s("vim")}); err == nil || !strings.Contains(err.Error(), `no harness "vim"`) {
+		t.Fatalf("unknown harness: %v", err)
+	}
+	b, _ := os.ReadFile(filepath.Join(m.cfg.StateDir, "machines.json"))
+	if !strings.Contains(string(b), `"default_harness": "claude"`) && !strings.Contains(string(b), `"default_harness":"claude"`) {
+		t.Fatalf("not stored: %s", b)
+	}
+	if l := m.ListMain(); len(l) != 1 || l[0].DefaultHarness != "claude" {
+		t.Fatalf("main view %+v", l)
+	}
+	if v, err = m.Edit("lab", EditRequest{DefaultHarness: s("")}); err != nil || v.DefaultHarness != "" {
+		t.Fatalf("clear: %+v %v", v, err)
+	}
+}

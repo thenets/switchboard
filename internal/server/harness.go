@@ -1,0 +1,370 @@
+package server
+
+// Harnesses (docs/harnesses.md, TN-488): which coding agent a new session
+// runs. Each machine (this server and every remote one) has a default
+// harness and reports, per harness, whether it is installed and signed in.
+// A session names its harness, or gets its machine's default; one that
+// can't run there is refused before anything starts, with the reason.
+//
+// Switchboard never stores, copies or passes a harness's login: readiness
+// comes from files that exist (an image), and from the harness's own status
+// command where it runs (`claude auth status`, `opencode auth list`), of
+// which only yes or no is kept.
+
+import (
+	"errors"
+	"fmt"
+	"os/exec"
+	"strings"
+	"sync"
+	"time"
+
+	"switchboard/internal/agent"
+	"switchboard/internal/machines"
+	"switchboard/internal/node"
+)
+
+// Sign-in answers (node's, plus one for a harness that needs none).
+const (
+	SignedYes       = node.Yes
+	SignedNo        = node.No
+	SignedCantTell  = node.CantTell
+	SignedNotNeeded = "not needed"
+)
+
+// ThisServer is how this server is named where machines are listed; the
+// machines package reserves the name.
+const ThisServer = "this"
+
+// HarnessState is one harness on one machine, as GET /harnesses shows it.
+type HarnessState struct {
+	Name      string `json:"name"`    // the agent: claude, opencode
+	Display   string `json:"display"` // Claude Code, opencode
+	Installed bool   `json:"installed"`
+	Version   string `json:"version,omitempty"`
+	// SignedIn: yes, no, can't tell, or not needed.
+	SignedIn string `json:"signed_in"`
+	// Ready: a session can start with it there now (installed, and signed
+	// in unless it needs no login). "can't tell" counts as ready.
+	Ready   bool `json:"ready"`
+	Default bool `json:"default,omitempty"`
+	// Message and Link: one line and the official docs page when it isn't
+	// ready; never an install command.
+	Message string `json:"message,omitempty"`
+	Link    string `json:"link,omitempty"`
+}
+
+// MachineHarnesses is one machine's harnesses and its default.
+type MachineHarnesses struct {
+	Machine   string         `json:"machine"` // "" for this server
+	Name      string         `json:"name"`    // "this" or the machine's name
+	State     string         `json:"state"`   // online, reconnecting, …
+	Default   string         `json:"default"`
+	Harnesses []HarnessState `json:"harnesses"`
+}
+
+// resolveHarness maps a name as written or said ("Claude Code") to an
+// agent this server can run as a worker.
+func (s *Server) resolveHarness(said string) (string, error) {
+	name, ok := agent.ResolveHarness(said, s.cfg.Agents)
+	if ok {
+		if d := s.cfg.Agents[name]; d != nil && !d.IsMain() {
+			return name, nil
+		}
+	}
+	var known []string
+	for _, n := range agent.Workers(s.cfg.Agents) {
+		known = append(known, agent.DisplayName(n))
+	}
+	return "", fmt.Errorf("Switchboard has no harness called %q; it has %s", strings.TrimSpace(said), strings.Join(known, " and "))
+}
+
+// fallbackHarness is the default of a machine nobody set one for.
+func (s *Server) fallbackHarness() string {
+	if d := s.cfg.Agents[agent.DefaultHarness]; d != nil && !d.IsMain() {
+		return agent.DefaultHarness
+	}
+	if w := agent.Workers(s.cfg.Agents); len(w) > 0 {
+		return w[0]
+	}
+	return agent.DefaultHarness
+}
+
+// isThisServer: "", "this" and "local" all mean this server.
+func isThisServer(machine string) bool {
+	return machine == "" || machine == ThisServer || machine == "local"
+}
+
+// DefaultHarnessFor is the harness a new session on machine runs when
+// none is named.
+func (s *Server) DefaultHarnessFor(machine string) string {
+	if isThisServer(machine) {
+		return s.Settings().DefaultHarness
+	}
+	if s.cfg.Machines != nil {
+		if v, err := s.cfg.Machines.Get(machine); err == nil && v.DefaultHarness != "" {
+			if d := s.cfg.Agents[v.DefaultHarness]; d != nil && !d.IsMain() {
+				return v.DefaultHarness
+			}
+		}
+	}
+	return s.fallbackHarness()
+}
+
+// pickHarness is the agent a new session runs: the one named (in any
+// spelling), else the machine's default.
+func (s *Server) pickHarness(said, machine string) (string, error) {
+	if strings.TrimSpace(said) == "" {
+		return s.DefaultHarnessFor(machine), nil
+	}
+	if d, ok := s.cfg.Agents[said]; ok && d.IsMain() {
+		return said, nil // the main session: its own rules apply
+	}
+	return s.resolveHarness(said)
+}
+
+// ---- readiness ----
+
+func known(name string) bool { _, ok := agent.Harness(name); return ok }
+
+// hostProbes caches what a host harness's status command said (it can
+// take seconds): name → answer, for hostProbeTTL.
+type hostProbe struct {
+	h  node.Harness
+	at time.Time
+}
+
+const hostProbeTTL = 30 * time.Second
+
+var (
+	hostProbeMu sync.Mutex
+	hostProbes  = map[string]hostProbe{}
+)
+
+// probeHost runs a host harness's own status check on this machine.
+var probeHost = func(name, command string) node.Harness {
+	hostProbeMu.Lock()
+	if p, ok := hostProbes[name]; ok && time.Since(p.at) < hostProbeTTL {
+		hostProbeMu.Unlock()
+		return p.h
+	}
+	hostProbeMu.Unlock()
+	h := node.ProbeHarness(name, command)
+	hostProbeMu.Lock()
+	hostProbes[name] = hostProbe{h, time.Now()}
+	hostProbeMu.Unlock()
+	return h
+}
+
+// noContainerSignIn is why a harness that needs a login can't run in this
+// server's containers: Switchboard carries no login into them.
+func noContainerSignIn(display string) string {
+	return display + " isn't signed in on this server: its sessions run in containers, and Switchboard never carries a login into them. " +
+		"Run it on a machine where " + display + " is signed in, or set up a sign-in for this server (docs/harnesses.md)."
+}
+
+// localHarness is one harness's readiness on this server.
+func (s *Server) localHarness(name string) HarnessState {
+	def := s.cfg.Agents[name]
+	st := HarnessState{Name: name, Display: agent.DisplayName(name), SignedIn: SignedCantTell}
+	if h, ok := agent.Harness(name); ok {
+		st.Link = h.Link
+	}
+	switch {
+	case def.Container != nil:
+		switch {
+		case s.cfg.Sandbox == nil:
+			st.Message = fmt.Sprintf("This server runs without its container sandbox, so %s can't start here.", st.Display)
+		case s.cfg.Sandbox.CheckImage(def.Container.Image) != nil:
+			st.Message = fmt.Sprintf("%s isn't installed on this server: its image %s isn't built (make agent-images).", st.Display, def.Container.Image)
+		default:
+			st.Installed = true
+			if i := strings.LastIndex(def.Container.Image, ":"); i >= 0 {
+				st.Version = def.Container.Image[i+1:]
+			}
+		}
+		switch {
+		case !def.NeedsSignIn():
+			st.SignedIn = SignedNotNeeded
+		case !known(name):
+			// A key file of Luiz's own: its image may well carry what it needs.
+		default:
+			st.SignedIn = SignedNo
+			if st.Installed {
+				st.Message = noContainerSignIn(st.Display)
+			}
+		}
+	case !s.cfg.AllowHost:
+		st.Message = fmt.Sprintf("%s runs directly on this Mac only when the server is started with --allow-host-agents.", st.Display)
+	case !known(name):
+		// A key file of Luiz's own: nothing to check it with; starting it
+		// says what is wrong, as before.
+		st.Installed = true
+		if !def.NeedsSignIn() {
+			st.SignedIn = SignedNotNeeded
+		}
+	default:
+		cmd := def.Command[0]
+		if _, err := exec.LookPath(cmd); err != nil || strings.Contains(cmd, ExePlaceholder) {
+			st.Message = fmt.Sprintf("%s isn't installed on this server.", st.Display)
+			break
+		}
+		h := probeHost(name, cmd)
+		st.Installed, st.Version = h.Found, h.Version
+		if !h.Found {
+			st.Message = fmt.Sprintf("%s isn't installed on this server.", st.Display)
+		}
+		if h.LoggedIn != "" {
+			st.SignedIn = h.LoggedIn
+		}
+		if !def.NeedsSignIn() {
+			st.SignedIn = SignedNotNeeded
+		} else if st.Installed && st.SignedIn == SignedNo {
+			st.Message = fmt.Sprintf("%s is installed on this server but not signed in: sign in to it there (run %s, then /login).", st.Display, cmd)
+		}
+	}
+	st.Ready = st.Installed && st.SignedIn != SignedNo
+	if st.Ready {
+		st.Message, st.Link = "", ""
+	}
+	return st
+}
+
+// remoteHarness is one harness's readiness on a machine, from its probe.
+func (s *Server) remoteHarness(v machines.View, name string) HarnessState {
+	def := s.cfg.Agents[name]
+	st := HarnessState{Name: name, Display: agent.DisplayName(name), SignedIn: SignedCantTell}
+	if h, ok := agent.Harness(name); ok {
+		st.Link = h.Link
+	}
+	var found *machines.HarnessView
+	for i := range v.Harnesses {
+		if v.Harnesses[i].Name == name {
+			found = &v.Harnesses[i]
+		}
+	}
+	switch {
+	case v.Probed == nil:
+		st.Message = fmt.Sprintf("%s hasn't been checked yet: what it has shows once it connects.", v.Name)
+	case found == nil:
+		st.Message = fmt.Sprintf("%s isn't known on %s: check the machine again.", st.Display, v.Name)
+	case !found.Found:
+		st.Message = fmt.Sprintf("%s isn't installed for %s on %s.", st.Display, v.User, v.Name)
+	default:
+		st.Installed, st.Version = true, found.Version
+		if found.LoggedIn != "" {
+			st.SignedIn = found.LoggedIn
+		}
+		if !def.NeedsSignIn() {
+			st.SignedIn = SignedNotNeeded
+		} else if st.SignedIn == SignedNo {
+			st.Message = fmt.Sprintf("%s is installed on %s but not signed in for %s: sign in to it there, then check the machine again.",
+				st.Display, v.Name, v.User)
+		}
+	}
+	st.Ready = st.Installed && st.SignedIn != SignedNo
+	if st.Ready {
+		st.Message, st.Link = "", ""
+	}
+	return st
+}
+
+// HarnessesOn is one machine's harnesses ("" or "this": this server).
+func (s *Server) HarnessesOn(machine string) (MachineHarnesses, error) {
+	if isThisServer(machine) {
+		out := MachineHarnesses{Name: ThisServer, State: "online", Default: s.DefaultHarnessFor("")}
+		for _, n := range agent.Workers(s.cfg.Agents) {
+			h := s.localHarness(n)
+			h.Default = n == out.Default
+			out.Harnesses = append(out.Harnesses, h)
+		}
+		return out, nil
+	}
+	if s.cfg.Machines == nil {
+		return MachineHarnesses{}, errNoMachines
+	}
+	v, err := s.cfg.Machines.Get(machine)
+	if err != nil {
+		return MachineHarnesses{}, err
+	}
+	out := MachineHarnesses{Machine: v.Name, Name: v.Name, State: v.State, Default: s.DefaultHarnessFor(v.Name)}
+	for _, n := range agent.Workers(s.cfg.Agents) {
+		h := s.remoteHarness(v, n)
+		h.Default = n == out.Default
+		out.Harnesses = append(out.Harnesses, h)
+	}
+	return out, nil
+}
+
+// Harnesses lists this server and every machine, with their harnesses.
+func (s *Server) Harnesses() []MachineHarnesses {
+	here, _ := s.HarnessesOn("")
+	out := []MachineHarnesses{here}
+	if s.cfg.Machines != nil {
+		for _, v := range s.cfg.Machines.List() {
+			if m, err := s.HarnessesOn(v.Name); err == nil {
+				out = append(out, m)
+			}
+		}
+	}
+	return out
+}
+
+// checkHarnessReady refuses a harness that can't run on machine now:
+// not installed, or not signed in, with the one line that says so.
+func (s *Server) checkHarnessReady(name, machine string) error {
+	if d := s.cfg.Agents[name]; d == nil || d.IsMain() {
+		return nil
+	}
+	var h HarnessState
+	if isThisServer(machine) {
+		h = s.localHarness(name)
+	} else {
+		if s.cfg.Machines == nil {
+			return errNoMachines
+		}
+		v, err := s.cfg.Machines.Get(machine)
+		if err != nil {
+			return err
+		}
+		h = s.remoteHarness(v, name)
+		if !h.Installed {
+			return nil // checkMachine's HasAgent says it isn't there, with the docs link
+		}
+	}
+	if h.Ready {
+		return nil
+	}
+	msg := h.Message
+	if msg == "" {
+		msg = h.Display + " can't start there now."
+	}
+	if h.Link != "" {
+		msg += " (" + h.Link + ")"
+	}
+	return errors.New(msg)
+}
+
+// SetDefaultHarness sets a machine's default harness ("" or "this": this
+// server's setting).
+func (s *Server) SetDefaultHarness(machine, said string) (string, error) {
+	name, err := s.resolveHarness(said)
+	if err != nil {
+		return "", err
+	}
+	if isThisServer(machine) {
+		st, err := s.SetSettings(Settings{DefaultHarness: name})
+		return st.DefaultHarness, err
+	}
+	if s.cfg.Machines == nil {
+		return "", errNoMachines
+	}
+	if _, err := s.cfg.Machines.Edit(machine, machines.EditRequest{DefaultHarness: &name}); err != nil {
+		return "", err
+	}
+	s.mu.Lock()
+	s.emit(Event{Type: "machine.default_harness", Status: machine, Text: name})
+	s.saveLocked()
+	s.mu.Unlock()
+	return name, nil
+}

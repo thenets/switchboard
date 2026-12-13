@@ -37,11 +37,14 @@ type Machine struct {
 	// Acked warnings, by id (W1...).
 	Acked []string `json:"acked,omitempty"`
 	// JournalCap is sb-node's journal cap on the machine, bytes (0: 500 MiB).
-	JournalCap int64       `json:"journal_cap,omitempty"`
-	Probe      *node.Probe `json:"probe,omitempty"`
-	OS         string      `json:"os,omitempty"`
-	Arch       string      `json:"arch,omitempty"`
-	Added      time.Time   `json:"added"`
+	JournalCap int64 `json:"journal_cap,omitempty"`
+	// DefaultHarness: the agent a new session here runs when none is
+	// named (docs/harnesses.md); empty: the server's fallback (opencode).
+	DefaultHarness string      `json:"default_harness,omitempty"`
+	Probe          *node.Probe `json:"probe,omitempty"`
+	OS             string      `json:"os,omitempty"`
+	Arch           string      `json:"arch,omitempty"`
+	Added          time.Time   `json:"added"`
 }
 
 var nameRe = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,31}$`)

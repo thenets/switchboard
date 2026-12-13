@@ -265,6 +265,8 @@ type fakeSandbox struct {
 	noRoom   bool
 	// noRoomOnce refuses the next start only.
 	noRoomOnce bool
+	// noImage: images that aren't built.
+	noImage map[string]bool
 }
 
 func (f *fakeSandbox) Prepare() error {
@@ -274,7 +276,12 @@ func (f *fakeSandbox) Prepare() error {
 	f.prepared++
 	return nil
 }
-func (f *fakeSandbox) CheckImage(string) error      { return nil }
+func (f *fakeSandbox) CheckImage(image string) error {
+	if f.noImage[image] {
+		return errors.New("image " + image + " is not built: run `make agent-images`")
+	}
+	return nil
+}
 func (f *fakeSandbox) CheckProjectDir(string) error { return nil }
 func (f *fakeSandbox) CheckRoom() error {
 	if f.noRoom || f.noRoomOnce {

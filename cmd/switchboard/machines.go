@@ -14,7 +14,7 @@ import (
 	"switchboard/internal/machines"
 )
 
-const machinesUsage = `usage: switchboard machines suggest|add|trust|ls|check|ack|rm ...
+const machinesUsage = `usage: switchboard machines suggest|add|trust|ls|check|ack|default|rm ...
   suggest                                hosts from this server's SSH config
   add NAME --host HOST --user USER [--port 22] [--key FILE] [--root DIR]...
                                          add a machine (key: the server user's default)
@@ -22,6 +22,7 @@ const machinesUsage = `usage: switchboard machines suggest|add|trust|ls|check|ac
   ls                                     name, address, state, agents, warnings
   check NAME                             connect, update sb-node, probe again
   ack NAME WARNING                       acknowledge a warning (W1...)
+  default NAME|this [HARNESS|-]          show or set its default harness
   rm NAME [--stop-sessions --uninstall [--delete-logs | --keep-logs]] [--config-only]
                                          remove it; asks when flags are missing`
 
@@ -53,6 +54,8 @@ func cmdMachines(args []string) error {
 		return tw.Flush()
 	case "add":
 		return machinesAdd(args[1:])
+	case "default":
+		return machinesDefault(args[1:])
 	case "trust":
 		return machinesTrust(args[1:])
 	case "ls", "list":
@@ -61,14 +64,14 @@ func cmdMachines(args []string) error {
 			return err
 		}
 		tw := tabwriter.NewWriter(os.Stdout, 0, 0, 2, ' ', 0)
-		fmt.Fprintln(tw, "NAME\tADDRESS\tSTATE\tAGENTS\tWARNINGS")
+		fmt.Fprintln(tw, "NAME\tADDRESS\tSTATE\tAGENTS\tDEFAULT\tWARNINGS")
 		for _, m := range out {
 			warn := "-"
 			if m.Unacked > 0 {
 				warn = fmt.Sprintf("!%d", m.Unacked)
 			}
 			agents := strings.Join(m.Agents, ",")
-			fmt.Fprintf(tw, "%s\t%s@%s:%d\t%s\t%s\t%s\n", m.Name, m.User, m.Host, m.Port, m.State, dash(agents), warn)
+			fmt.Fprintf(tw, "%s\t%s@%s:%d\t%s\t%s\t%s\t%s\n", m.Name, m.User, m.Host, m.Port, m.State, dash(agents), dash(m.DefaultHarness), warn)
 		}
 		if err := tw.Flush(); err != nil {
 			return err

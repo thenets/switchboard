@@ -257,6 +257,7 @@ type View struct {
 	NodeCopies         int           `json:"node_copies"`
 	Agents             []string      `json:"agents"`
 	Harnesses          []HarnessView `json:"harnesses,omitempty"`
+	DefaultHarness     string        `json:"default_harness,omitempty"`
 	Git                bool          `json:"git"`
 	Warnings           []Warning     `json:"warnings"`
 	Unacked            int           `json:"unacked"`
@@ -267,16 +268,17 @@ type View struct {
 
 // MainView is what the main session's role may read (§2.4).
 type MainView struct {
-	Name   string   `json:"name"`
-	State  string   `json:"state"`
-	Agents []string `json:"agents"`
-	Roots  []string `json:"roots"`
+	Name           string   `json:"name"`
+	State          string   `json:"state"`
+	Agents         []string `json:"agents"`
+	Roots          []string `json:"roots"`
+	DefaultHarness string   `json:"default_harness,omitempty"`
 }
 
 func (m *Manager) view(mm *Machine) View {
 	v := View{Name: mm.Name, Host: mm.Host, Port: mm.Port, User: mm.User, Key: mm.Key, Roots: mm.Roots,
 		Fingerprint: mm.Fingerprint, PendingFingerprint: mm.PendingFingerprint, OS: mm.OS, Arch: mm.Arch,
-		Agents: []string{}, Harnesses: harnessViews(mm)}
+		Agents: []string{}, Harnesses: harnessViews(mm), DefaultHarness: mm.DefaultHarness}
 	if v.Roots == nil {
 		v.Roots = []string{}
 	}
@@ -341,7 +343,7 @@ func (m *Manager) List() []View {
 func (m *Manager) ListMain() []MainView {
 	out := []MainView{}
 	for _, v := range m.List() {
-		out = append(out, MainView{Name: v.Name, State: v.State, Agents: v.Agents, Roots: v.Roots})
+		out = append(out, MainView{Name: v.Name, State: v.State, Agents: v.Agents, Roots: v.Roots, DefaultHarness: v.DefaultHarness})
 	}
 	return out
 }
@@ -453,6 +455,9 @@ type EditRequest struct {
 	Key        *string   `json:"key"`
 	Roots      *[]string `json:"roots"`
 	JournalCap *int64    `json:"journal_cap"`
+	// DefaultHarness: the agent sessions here run when none is named; ""
+	// clears it. Changing only this doesn't reconnect the machine.
+	DefaultHarness *string `json:"default_harness"`
 }
 
 // Edit changes a machine and reconnects it.
@@ -477,6 +482,15 @@ func (m *Manager) Edit(name string, req EditRequest) (View, error) {
 	if req.JournalCap != nil {
 		next.JournalCap = *req.JournalCap
 	}
+	onlyDefault := req.DefaultHarness != nil && req.Host == nil && req.Port == nil && req.User == nil &&
+		req.Key == nil && req.Roots == nil && req.JournalCap == nil
+	if req.DefaultHarness != nil {
+		h := strings.TrimSpace(*req.DefaultHarness)
+		if h != "" && !m.knownHarness(h) {
+			return View{}, fmt.Errorf("no harness %q (have: %s)", h, strings.Join(m.harnessNames(), ", "))
+		}
+		next.DefaultHarness = h
+	}
 	if err := validate(&next); err != nil {
 		return View{}, err
 	}
@@ -488,14 +502,33 @@ func (m *Manager) Edit(name string, req EditRequest) (View, error) {
 		next.Key, next.KeyDefault = key, isDef
 	}
 	m.mu.Lock()
+	if onlyDefault {
+		// Keep what the connection learnt meanwhile (the probe); only
+		// the default changes.
+		if cur := m.all[name]; cur != nil {
+			cur.DefaultHarness = next.DefaultHarness
+			next = *cur
+		}
+	}
 	m.all[name] = &next
 	err := m.st.save(m.all)
 	m.mu.Unlock()
 	if err != nil {
 		return View{}, err
 	}
-	m.reconnect(name)
+	if !onlyDefault {
+		m.reconnect(name)
+	}
 	return m.Get(name)
+}
+
+func (m *Manager) knownHarness(name string) bool {
+	for _, n := range m.harnessNames() {
+		if n == name {
+			return true
+		}
+	}
+	return false
 }
 
 // reconnect drops the machine's connection (its ControlMaster too, so

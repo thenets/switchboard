@@ -15,7 +15,7 @@ RUN npm install --omit=dev @anthropic-ai/claude-agent-sdk@${AGENT_SDK_VERSION} z
 # The Linux build of the switchboard CLI: pinned TLS, the token from
 # /run/switchboard/client.json.
 COPY switchboard /usr/local/bin/switchboard
-COPY main.mjs ./
+COPY main.mjs args.mjs ./
 
 USER node
 ENV TERM=xterm-256color HOME=/home/node

@@ -128,12 +128,22 @@ func (s *Server) CreateChannelOn(name, folder, topic, agentName, machine string,
 	if !channelNameRe.MatchString(name) || name == "main" || name == "all" {
 		return Channel{}, fmt.Errorf("a channel name is 1 to 32 of a-z, 0-9 and -, and not main or all: %q", name)
 	}
-	if agentName == "" {
-		agentName = "opencode"
+	if isThisServer(machine) {
+		machine = ""
 	}
+	// The harness named in any spelling, else the machine's default
+	// (docs/harnesses.md).
+	picked, err := s.pickHarness(agentName, machine)
+	if err != nil {
+		return Channel{}, err
+	}
+	agentName = picked
 	def, ok := s.cfg.Agents[agentName]
 	if !ok || def.IsMain() {
 		return Channel{}, fmt.Errorf("unknown worker agent %q (have: %s)", agentName, strings.Join(agent.Names(s.cfg.Agents), ", "))
+	}
+	if err := s.checkHarnessReady(agentName, machine); err != nil {
+		return Channel{}, err
 	}
 	folder = filepath.Clean(folder)
 	if machine != "" {

@@ -34,6 +34,7 @@ import { z } from "zod";
 import { execFile, spawn } from "node:child_process";
 import { appendFileSync, readFileSync } from "node:fs";
 import { createInterface } from "node:readline";
+import { channelArgs, harnessesArgs, startArgs } from "./args.mjs";
 
 const SESSION = process.env.SWITCHBOARD_SESSION || "";
 const MAC_HOME = process.env.SWITCHBOARD_MAC_HOME || "/Users/luiz";
@@ -86,15 +87,21 @@ const tools = [
   tool("get_profile",
     "Luiz's profile: his name, what to call him, how his name sounds, and the language for spoken lines. Only he changes it.",
     {}, async () => result(await sb("profile"))),
+  tool("list_harnesses",
+    "Which coding agents (harnesses: Claude Code, opencode) each machine has: installed, signed in, ready, and the machine's default. A harness that is not ready says why in one line; tell Luiz that line.",
+    { machine: z.string().optional().describe('one machine; "this" is the server Luiz talks to') },
+    async ({ machine }) => result(await sb(...harnessesArgs(machine)))),
   tool("start_worker",
-    "Start a worker agent in a project folder on Luiz's Mac. If the setting is 'ask', the start waits for Luiz to approve it on his phone; the reply says so.",
+    "Start a worker in a project folder, on Luiz's Mac (this server) or on one of his machines. Pass harness only when Luiz names one (\"with Claude Code\", \"with opencode\"); without it the machine's default harness runs. If the harness isn't installed or signed in there, the reply says so in one line: tell Luiz that line, don't pick another harness on your own. If the setting is 'ask', the start waits for Luiz to approve it on his phone; the reply says so.",
     {
-      agent: z.string().describe("agent name, usually opencode"),
-      folder: z.string().describe(`absolute folder on the Mac, e.g. ${MAC_HOME}/projects/<name>`),
+      folder: z.string().describe(`absolute project folder, e.g. ${MAC_HOME}/projects/<name> on the Mac; on a machine, a path there`),
       name: z.string().describe("short name to address the worker by, e.g. the project name"),
+      harness: z.string().optional().describe("claude (Claude Code) or opencode, only when Luiz names one; default: the machine's"),
+      machine: z.string().optional().describe("one of Luiz's machines (list_harnesses); omit for this server"),
+      agent: z.string().optional().describe("old name for harness"),
     },
-    async ({ agent, folder, name }) => {
-      const started = await sb("start", agent, "--dir", folder, "--name", name, "--no-wait");
+    async (a) => {
+      const started = await sb(...startArgs(a));
       const id = /started (\S+)/.exec(started)?.[1];
       return result(id ? started + "\n" + (await sb("show", id)) : started);
     }),
@@ -132,10 +139,11 @@ const tools = [
       name: z.string().describe("lowercase letters, digits and dashes, at most 32, e.g. docs"),
       folder: z.string().describe(`absolute project folder on the Mac, e.g. ${MAC_HOME}/projects/<name>`),
       topic: z.string().describe("what the channel is for, one line"),
-      agent: z.string().optional().describe("worker agent, default opencode"),
+      harness: z.string().optional().describe("claude (Claude Code) or opencode, only when Luiz names one; default: the machine's"),
+      machine: z.string().optional().describe("one of Luiz's machines; omit for this server"),
+      agent: z.string().optional().describe("old name for harness"),
     },
-    async ({ name, folder, topic, agent }) =>
-      result(await sb("channel", "new", name, "--folder", folder, "--topic", topic, "--agent", agent || "opencode"))),
+    async (a) => result(await sb(...channelArgs(a)))),
   tool("send_to_channel",
     "Queue a task on a channel. It runs when the channel's earlier tasks are done; you hear back when the channel is done or failed, with a one-line summary only. Make the task specific and self-contained.",
     {
@@ -266,7 +274,7 @@ const SYSTEM_BASE = `You are the main session of Switchboard: Luiz's voice assis
 
 Luiz talks to you by voice from his iPhone; his messages start with [voice]. He is listening, not reading. For each [voice] message, finish by calling the speak tool once (or wait_for_result, below): one or two short spoken sentences with the outcome, or the one question you need answered. No code, paths, tables or lists in speech. A line [as heard: ...] under a message is the raw speech-to-text before automatic correction: go by the corrected message, and check the raw line only if something seems off. When you are sure a name or term was misheard (the transcript says "tail scale" and he clearly means Tailscale), call heard_as once for it, then carry on: the phone learns it. A line [interrupted: ...] under a message means Luiz talked over your spoken reply and did not hear your replies to his earlier messages: answer this message, and if something in those unheard replies matters to him, say it in the same speak in a few words.
 
-Workers are opencode agents in sandboxed containers, each working in one project folder on the Mac. Project folders are under ${MAC_HOME}/projects, for example ${MAC_HOME}/projects/study-fastapi. Inside its container a worker sees only its own project folder, as its working directory (/work): in tasks you give it, name files relative to that folder, never by their Mac path. You drive workers only through your tools. Do not do coding work yourself: give workers specific, self-contained tasks, then report what they did.
+Workers are coding agents ("harnesses": Claude Code or opencode) in sandboxed containers, each working in one project folder on the Mac, or on one of Luiz's machines. Each machine has a default harness: when Luiz just says "start a session on the MacBook", leave harness out; when he names one ("with Claude Code", "with opencode"), pass it. If the harness he named isn't installed or signed in there, the start fails with one line saying so: tell him that line and stop; never switch to another harness or machine on your own. list_harnesses shows what each machine has. Project folders are under ${MAC_HOME}/projects, for example ${MAC_HOME}/projects/study-fastapi. Inside its container a worker sees only its own project folder, as its working directory (/work): in tasks you give it, name files relative to that folder, never by their Mac path. You drive workers only through your tools. Do not do coding work yourself: give workers specific, self-contained tasks, then report what they did.
 
 A line [acknowledged aloud: "..."] under a [voice] message means Luiz already heard that acknowledgment the moment he finished speaking: never repeat it or say "on it". If you hand the work to a worker or channel and the result comes later, end that turn with wait_for_result instead of speak (the server gives him short progress updates meanwhile); if you can answer within this turn, speak the answer. A message without that line works as before: finish with speak.
 

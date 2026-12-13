@@ -60,7 +60,7 @@ func cmdChannel(args []string) error {
 		fs := flag.NewFlagSet("channel new", flag.ExitOnError)
 		folder := fs.String("folder", ".", "the project folder")
 		topic := fs.String("topic", "", "what the channel is for")
-		agentName := fs.String("agent", "opencode", "the worker agent")
+		agentName := fs.String("agent", "", "the harness (claude, opencode); default: the machine's")
 		machine := fs.String("machine", "", "a remote machine (the folder is on it)")
 		pos := parse(fs, args)
 		if err := need(pos, 1, "channel new NAME --folder DIR [--topic T] [--agent A] [--machine M]"); err != nil {

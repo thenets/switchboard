@@ -175,6 +175,15 @@ func sortStrings(s []string) {
 	}
 }
 
+// ProbeHarness checks one harness on this machine, as the probe does: found
+// on the login shell's PATH, its version, and whether its own status
+// command says it is signed in (yes, no or can't tell; nothing else it
+// prints is kept). The server uses it for harnesses on its own host.
+func ProbeHarness(name, command string) Harness {
+	home, _ := os.UserHomeDir()
+	return probeHarness(name, command, home, runtime.GOOS == "windows")
+}
+
 func probeHarness(name, command, home string, win bool) Harness {
 	h := Harness{Name: name, Command: command}
 	if win {

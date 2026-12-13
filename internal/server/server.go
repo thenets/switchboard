@@ -177,7 +177,7 @@ type Server struct {
 	launches   sync.WaitGroup    // the dispatcher's launches in flight
 	// Structured sessions' journals and adapters (structured.go), under mu.
 	journals map[string]*native.Journal
-	folders  map[string]*native.OpenCode
+	folders  map[string]native.Adapter
 	// diag keeps voice diagnostics, the app's (POST /diag) and the
 	// server's own (diag.go, docs/diagnostics.md).
 	diag *diag.Store
@@ -233,7 +233,7 @@ func New(cfg Config) (*Server, error) {
 	s := &Server{cfg: cfg, reg: reg, subs: map[chan Event]struct{}{},
 		sizes: map[string]*termSize{}, resizedAt: map[string]time.Time{}, chanStatus: map[string]string{}, titling: map[string]bool{}, lastScreen: map[string]string{},
 		acks: map[string]string{}, activity: map[string]string{},
-		journals: map[string]*native.Journal{}, folders: map[string]*native.OpenCode{},
+		journals: map[string]*native.Journal{}, folders: map[string]native.Adapter{},
 		diag: diag.NewStore(filepath.Join(cfg.StateDir, "diag"))}
 	if err := s.initVocab(); err != nil {
 		return nil, err
@@ -317,6 +317,10 @@ type Settings struct {
 	// StructuredSessions: new sessions of agents with a [structured] key
 	// file table run structured (structured.go). On unless set false.
 	StructuredSessions *bool `json:"structured_sessions,omitempty"`
+	// DefaultHarness: the agent a new session on this server runs when
+	// nobody names one (docs/harnesses.md); agent.DefaultHarness unless
+	// set. Always set in what Settings returns.
+	DefaultHarness string `json:"default_harness,omitempty"`
 	// Retention (retention.go, docs/production.md step 3): ended sessions
 	// are removed RetentionDays after they ended (0 keeps them); the caps
 	// are in MB. Always set in what Settings returns.
@@ -347,6 +351,9 @@ func (s *Server) settingsLocked() Settings {
 	st.VoicePacing = &pacing
 	structured := st.StructuredSessions == nil || *st.StructuredSessions
 	st.StructuredSessions = &structured
+	if st.DefaultHarness == "" {
+		st.DefaultHarness = s.fallbackHarness()
+	}
 	st.fillRetention()
 	return st
 }
@@ -377,6 +384,13 @@ func (s *Server) SetSettings(in Settings) (Settings, error) {
 		on := *in.StructuredSessions
 		st.StructuredSessions = &on
 	}
+	if in.DefaultHarness != "" {
+		name, err := s.resolveHarness(in.DefaultHarness)
+		if err != nil {
+			return Settings{}, err
+		}
+		st.DefaultHarness = name
+	}
 	if in.VoicePacing != nil {
 		on := *in.VoicePacing
 		st.VoicePacing = &on
@@ -393,7 +407,7 @@ func (s *Server) SetSettings(in Settings) (Settings, error) {
 	if !*st.VoicePacing {
 		pacing = "off"
 	}
-	s.emit(Event{Type: "settings", Text: "main_starts_workers=" + st.MainStartsWorkers + " session_policy=" + st.SessionPolicy + " voice_cleanup=" + cleanup + " voice_pacing=" + pacing + st.retentionText()})
+	s.emit(Event{Type: "settings", Text: "main_starts_workers=" + st.MainStartsWorkers + " session_policy=" + st.SessionPolicy + " voice_cleanup=" + cleanup + " voice_pacing=" + pacing + " default_harness=" + st.DefaultHarness + st.retentionText()})
 	s.saveLocked()
 	return st, nil
 }
@@ -406,7 +420,18 @@ func (s *Server) StartSession(agentName, dir, name string, caller auth.Caller) (
 }
 
 // StartSessionOn is StartSession on a remote machine ("" = this server).
+// agentName is the harness as named, in any spelling ("Claude Code"), or
+// "" for the machine's default (docs/harnesses.md); a harness that isn't
+// installed or signed in there is refused with the reason.
 func (s *Server) StartSessionOn(agentName, dir, name, machine string, caller auth.Caller) (Session, error) {
+	if isThisServer(machine) {
+		machine = ""
+	}
+	picked, err := s.pickHarness(agentName, machine)
+	if err != nil {
+		return Session{}, err
+	}
+	agentName = picked
 	def, ok := s.cfg.Agents[agentName]
 	if !ok {
 		return Session{}, fmt.Errorf("unknown agent %q (have: %s)", agentName, strings.Join(agent.Names(s.cfg.Agents), ", "))
@@ -425,8 +450,15 @@ func (s *Server) StartSessionOn(agentName, dir, name, machine string, caller aut
 			return Session{}, errors.New("only Luiz starts the main session")
 		}
 		dir = "" // it gets no project folder
+	} else if err := s.checkHarnessReady(agentName, ""); err != nil {
+		return Session{}, err
 	} else if err := s.checkWorker(def, "", dir); err != nil {
 		return Session{}, err
+	}
+	if machine != "" {
+		if err := s.checkHarnessReady(agentName, machine); err != nil {
+			return Session{}, err
+		}
 	}
 
 	s.mu.Lock()
@@ -463,9 +495,9 @@ func (s *Server) StartSessionOn(agentName, dir, name, machine string, caller aut
 			// Recorded, not started: Luiz approves or denies it like any prompt.
 			sess.PendingStart = true
 			sess.Status, sess.Prompt = SessWaiting, "start"
-			sess.PromptTxt = fmt.Sprintf("The main session wants to start %s in %s.", agentName, dir)
+			sess.PromptTxt = fmt.Sprintf("The main session wants to start %s in %s.", agent.DisplayName(agentName), dir)
 			if machine != "" {
-				sess.PromptTxt = fmt.Sprintf("The main session wants to start %s on %s in %s.", agentName, machine, dir)
+				sess.PromptTxt = fmt.Sprintf("The main session wants to start %s on %s in %s.", agent.DisplayName(agentName), machine, dir)
 			}
 			s.reg.Sessions = append(s.reg.Sessions, sess)
 			s.emit(Event{Type: "session.prompt", Session: id, Status: "start", Text: sess.PromptTxt})
@@ -582,9 +614,13 @@ func (s *Server) launch(sess *Session, def *agent.Def) error {
 		}
 	}
 	s.chooseMode(sess, def)
+	exe := s.cfg.Exe
+	if def.Container != nil {
+		exe = "switchboard" // the image's own, which writes to the outbox
+	}
 	argv := make([]string, len(def.Command))
 	for i, a := range def.Command {
-		argv[i] = strings.ReplaceAll(a, ExePlaceholder, s.cfg.Exe)
+		argv[i] = strings.ReplaceAll(a, ExePlaceholder, exe)
 	}
 	if sess.structured() {
 		argv = relayCommand(def)
@@ -1539,7 +1575,7 @@ func (s *Server) agentList() []map[string]any {
 	var out []map[string]any
 	for _, n := range agent.Names(s.cfg.Agents) {
 		d := s.cfg.Agents[n]
-		a := map[string]any{"name": n, "command": d.Command}
+		a := map[string]any{"name": n, "command": d.Command, "display": agent.DisplayName(n)}
 		if d.Container != nil {
 			a["image"] = d.Container.Image
 			if d.Container.Role != "" {

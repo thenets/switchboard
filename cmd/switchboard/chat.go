@@ -31,6 +31,8 @@ func cmdSettings(args []string) error {
 			in.MainStartsWorkers = args[1]
 		case len(args) == 2 && args[0] == "session-policy":
 			in.SessionPolicy = args[1]
+		case len(args) == 2 && args[0] == "default-harness":
+			in.DefaultHarness = args[1]
 		case len(args) == 2 && args[0] == "voice-cleanup" && (args[1] == "on" || args[1] == "off"):
 			on := args[1] == "on"
 			in.VoiceCleanup = &on
@@ -44,7 +46,7 @@ func cmdSettings(args []string) error {
 			}
 			*retentionSetting(&in, args[0]) = &n
 		default:
-			return errors.New("usage: switchboard settings [main-starts-workers ask|free | session-policy auto|continue|new | voice-cleanup on|off | voice-pacing on|off |\n" +
+			return errors.New("usage: switchboard settings [main-starts-workers ask|free | session-policy auto|continue|new | default-harness claude|opencode | voice-cleanup on|off | voice-pacing on|off |\n" +
 				"  retention-days N (0 keeps everything) | terminal-log-mb N | events-mb N | tasks-archive-mb N]")
 		}
 		if err := c.Do("PUT", "/settings", in, &st); err != nil {
@@ -57,6 +59,9 @@ func cmdSettings(args []string) error {
 	}
 	fmt.Printf("main-starts-workers %s: the main session %s\n", st.MainStartsWorkers, what)
 	fmt.Printf("session-policy %s: which session a channel task gets (auto: main decides, your messages continue)\n", st.SessionPolicy)
+	if st.DefaultHarness != "" {
+		fmt.Printf("default-harness %s: what a session on this server runs when none is named\n", st.DefaultHarness)
+	}
 	if st.VoiceCleanup != nil {
 		cleanup := "on: Haiku fixes misheard words in what you say"
 		if !*st.VoiceCleanup {

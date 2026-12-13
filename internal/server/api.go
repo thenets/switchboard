@@ -77,12 +77,38 @@ func (s *Server) Handler() http.Handler {
 		reply(w, out, nil)
 	})
 	handle("POST /sessions", drive, func(w http.ResponseWriter, r *http.Request) {
-		var in struct{ Agent, Dir, Name, Machine string }
+		// agent or harness: the harness in any spelling ("Claude Code");
+		// neither: the machine's default (docs/harnesses.md).
+		var in struct{ Agent, Harness, Dir, Name, Machine string }
 		if !decode(w, r, &in) {
 			return
 		}
+		if in.Agent == "" {
+			in.Agent = in.Harness
+		}
 		sess, err := s.StartSessionOn(in.Agent, in.Dir, in.Name, in.Machine, callerOf(r))
 		reply(w, sess, err)
+	})
+	// Harnesses (harness.go): per machine, installed, signed in, ready and
+	// the default. The main session reads it to pick where work goes.
+	handle("GET /harnesses", read, func(w http.ResponseWriter, r *http.Request) {
+		if m := r.URL.Query().Get("machine"); m != "" {
+			h, err := s.HarnessesOn(m)
+			reply(w, h, err)
+			return
+		}
+		reply(w, s.Harnesses(), nil)
+	})
+	// A machine's default harness ("this": this server): Luiz's only.
+	handle("POST /machines/{name}/default-harness", owner, func(w http.ResponseWriter, r *http.Request) {
+		var in struct {
+			Harness string `json:"harness"`
+		}
+		if !decode(w, r, &in) {
+			return
+		}
+		name, err := s.SetDefaultHarness(r.PathValue("name"), in.Harness)
+		reply(w, map[string]string{"machine": r.PathValue("name"), "default": name}, err)
 	})
 	handle("GET /sessions/{id}", read, func(w http.ResponseWriter, r *http.Request) {
 		if !s.visible(w, r) {
@@ -589,6 +615,14 @@ func (s *Server) Handler() http.Handler {
 	handle("POST /machines/{name}", owner, func(w http.ResponseWriter, r *http.Request) {
 		var in machines.EditRequest
 		if h := hub(w); h != nil && decode(w, r, &in) {
+			if in.DefaultHarness != nil && *in.DefaultHarness != "" {
+				name, err := s.resolveHarness(*in.DefaultHarness)
+				if err != nil {
+					reply(w, nil, err)
+					return
+				}
+				in.DefaultHarness = &name
+			}
 			v, err := h.Edit(r.PathValue("name"), in)
 			reply(w, v, err)
 		}

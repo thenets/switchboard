@@ -90,9 +90,11 @@ Service (docs/production.md, step 2):
 
 Sessions:
   agents                                   list known agents (key files)
-  start AGENT [--dir DIR] [--name NAME] [--no-wait]
+  start [HARNESS] [--dir DIR] [--name NAME] [--no-wait]
                                            start a session; waits until it is ready
-                                           or a prompt needs an answer
+                                           or a prompt needs an answer. HARNESS:
+                                           claude, opencode, "Claude Code" or any
+                                           agent; none: the machine's default
   ls                                       list sessions
   show SESSION                             one session, with any pending prompt
   screen SESSION                           print what its terminal shows now
@@ -127,6 +129,8 @@ Main session:
                                            start workers on its own, or ask first
   settings session-policy auto|continue|new
                                            which session a channel task gets
+  settings default-harness claude|opencode the harness a session on this server
+                                           runs when none is named
   settings voice-cleanup on|off            fix misheard words in spoken messages
                                            with Haiku before they reach an agent
   vocab [--session S|--channel C|--project P]
@@ -181,7 +185,14 @@ Remote machines (docs/machines.md):
   machines trust NAME                      check and pin its host key, then connect
   machines ls | check NAME | ack NAME W1   state, agents and warnings; probe again
   machines rm NAME [--stop-sessions --uninstall [--delete-logs]]
-  start AGENT --machine NAME --dir DIR     a session there (DIR is on the machine)
+  machines default NAME|this [HARNESS|-]  show or set the harness a session there
+                                           runs when none is named ("this": this
+                                           server; "-" clears it)
+  start [HARNESS] --machine NAME --dir DIR a session there (DIR is on the machine)
+
+Harnesses (docs/harnesses.md):
+  harnesses [--machine NAME|this]          per machine: Claude Code and opencode,
+                                           installed, signed in, ready, the default
 
 Updates (docs/production.md "Step 7"):
   update [status] [--json]                 the running build, what the feed offers,
@@ -233,6 +244,8 @@ func main() {
 		err = cmdLogs(args)
 	case "agents":
 		err = cmdAgents()
+	case "harnesses":
+		err = cmdHarnesses(args)
 	case "start":
 		err = cmdStart(args)
 	case "ls", "list":
@@ -651,6 +664,7 @@ func need(pos []string, n int, what string) error {
 func cmdAgents() error {
 	var out []struct {
 		Name    string
+		Display string
 		Command []string
 		Image   string
 	}
@@ -662,7 +676,11 @@ func cmdAgents() error {
 		if a.Image != "" {
 			where = "in container " + a.Image
 		}
-		fmt.Printf("%-10s %s  [%s]\n", a.Name, strings.Join(a.Command, " "), where)
+		label := a.Name
+		if a.Display != "" && a.Display != a.Name {
+			label += " (" + a.Display + ")"
+		}
+		fmt.Printf("%-22s %s  [%s]\n", label, strings.Join(a.Command, " "), where)
 	}
 	return nil
 }
@@ -672,11 +690,9 @@ func cmdStart(args []string) error {
 	dir := fs.String("dir", ".", "working directory")
 	name := fs.String("name", "", "optional name to address the session by")
 	machine := fs.String("machine", "", "run it on this remote machine (DIR is a path there)")
+	harness := fs.String("harness", "", "the harness (claude, opencode, \"Claude Code\"); default: the machine's")
 	noWait := fs.Bool("no-wait", false, "return right away")
 	pos := parse(fs, args)
-	if err := need(pos, 1, "start AGENT [--dir DIR] [--name NAME] [--machine M]"); err != nil {
-		return err
-	}
 	abs := *dir
 	if *machine == "" {
 		var err error
@@ -684,9 +700,13 @@ func cmdStart(args []string) error {
 			return err
 		}
 	}
+	body, err := startBody(pos, *harness, abs, *name, *machine)
+	if err != nil {
+		return err
+	}
 	var s server.Session
 	c := api()
-	if err := c.Do("POST", "/sessions", map[string]string{"agent": pos[0], "dir": abs, "name": *name, "machine": *machine}, &s); err != nil {
+	if err := c.Do("POST", "/sessions", body, &s); err != nil {
 		return err
 	}
 	fmt.Printf("started %s (%s in %s)\n", s.ID, s.Agent, s.Dir)

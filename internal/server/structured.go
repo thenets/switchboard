@@ -121,7 +121,7 @@ func (s *Server) journalLocked(sess *Session) (*native.Journal, error) {
 	}
 	s.journals[sess.ID] = j
 	if s.folders[sess.ID] == nil {
-		s.folders[sess.ID] = &native.OpenCode{}
+		s.folders[sess.ID] = native.NewAdapter(sess.Harness)
 	}
 	return j, nil
 }
@@ -253,8 +253,8 @@ func (s *Server) signalLocked(sess *Session, sig native.Signal) {
 	switch sig.Kind {
 	case "ready":
 		sess.HarnessSession, sess.HarnessVersion = sig.Session, sig.Version
-		if sig.Version != "" && !strings.HasPrefix(sig.Version, "2.5.") {
-			sess.ModeNote = "opencode " + sig.Version + " is untested (the adapter knows 2.5.x)"
+		if want := native.AdapterVersions[sess.Harness]; sig.Version != "" && want != "" && !strings.HasPrefix(sig.Version, want) {
+			sess.ModeNote = fmt.Sprintf("%s %s is untested (the adapter knows %sx)", agent.DisplayName(sess.Harness), sig.Version, want)
 		}
 		s.dirty = true
 		if sess.Status == SessStarting {
@@ -377,8 +377,8 @@ func (s *Server) observeStructuredLocked(sess *Session) {
 		if t.Channel != "" && origin == OriginLuiz {
 			origin = "channel"
 		}
-		if oc := s.folders[sess.ID]; oc != nil {
-			oc.Pending = append(oc.Pending, native.Sent{Text: text, Show: t.Text, Task: t.ID, Origin: origin})
+		if ad := s.folders[sess.ID]; ad != nil {
+			ad.Sent(native.Sent{Text: text, Show: t.Text, Task: t.ID, Origin: origin})
 		}
 		// Busy until the stream says otherwise, so the next queued task
 		// isn't sent on top of this one.
