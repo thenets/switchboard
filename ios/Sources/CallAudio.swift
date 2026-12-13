@@ -605,6 +605,9 @@ final class MicEar: Ear {
     var pause: TimeInterval = 1.2
     var window: TimeInterval = 45
     private(set) var onDevice = false
+    /// The words to hint the recognizer with, read at each listen's start
+    /// (docs/vocab.md): never waited for; a new list counts from the next listen.
+    var hints: @MainActor () -> [String] = { [] }
 
     private var stopped = false
     private var listening = false
@@ -629,7 +632,10 @@ final class MicEar: Ear {
             return .failed("speech recognition isn't available right now.")
         }
         onDevice = req.requiresOnDeviceRecognition
-        Diag.shared.asrStart(["on_device": onDevice, "language": language, "pause": pause, "window": window])
+        let words = hints()
+        if !words.isEmpty { req.contextualStrings = words }
+        Diag.shared.asrStart(["on_device": onDevice, "language": language, "pause": pause, "window": window,
+                              "hints": words.count])
 
         let box = Heard.Box()
         let task = Self.recognize(rec, req, into: box)

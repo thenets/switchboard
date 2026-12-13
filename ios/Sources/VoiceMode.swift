@@ -130,7 +130,15 @@ final class VoiceMode {
         }
         let mouth = SpeechMouth(audio: audio)
         mouth.warmUp()
-        let ear: Ear = script.map { ScriptEar($0) } ?? MicEar(audio: audio, language: language)
+        let ear: Ear
+        if let script {
+            ear = ScriptEar(script)
+        } else {
+            let mic = MicEar(audio: audio, language: language)
+            // The main session's word list, from the cache, at each listen.
+            mic.hints = { VocabCache.shared.beginListen(.session(mainID), source: api) }
+            ear = mic
+        }
         return .success(Parts(ear: ear, mouth: mouth, line: ServerLine(api: api, mainID: mainID),
                               audio: audio, files: files.count))
     }

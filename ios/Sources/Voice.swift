@@ -75,7 +75,9 @@ final class Voice {
 
     // MARK: listening (hold to talk)
 
-    func startListening() async {
+    /// `hints`: the target's word list (VocabCache.beginListen), given to
+    /// the recognizer as contextual strings.
+    func startListening(hints: [String] = []) async {
         Diag.log("dict.tap", ["state": "\(state)"])
         guard state == .idle else { Diag.log("dict.ignored", ["reason": "not_idle", "state": "\(state)"]); return }
         problem = nil
@@ -104,6 +106,7 @@ final class Voice {
             req.shouldReportPartialResults = true
             req.requiresOnDeviceRecognition = onDevice // audio stays on the phone
             req.addsPunctuation = true
+            if !hints.isEmpty { req.contextualStrings = hints }
             request = req
 
             level.reset()
@@ -111,7 +114,8 @@ final class Voice {
             engine.prepare()
             try engine.start()
             state = .listening
-            Diag.log("dict.start", ["on_device": onDevice, "language": language, "session": Diag.session()])
+            Diag.log("dict.start", ["on_device": onDevice, "language": language, "session": Diag.session(),
+                                    "hints": hints.count])
             lastHeard = Date()
             watchForPause()
             task = Self.recognize(rec, req) { [weak self] text, done, failure in

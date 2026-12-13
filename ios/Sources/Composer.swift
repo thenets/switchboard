@@ -147,6 +147,9 @@ struct Composer: View {
     @State private var beforeDictation = ""
     /// Some of the draft came from dictation: it goes as voice.
     @State private var dictated = false
+    /// The draft as dictation left it, before any hand fix: sent as `heard`
+    /// when he edited it, so the server learns the fixes (docs/vocab.md).
+    @State private var heardDraft: String?
     @State private var hintShown = true
     /// The mic is live (≈300 ms after dictation starts): the hint and ↑ fade in.
     @State private var micLive = false
@@ -238,7 +241,7 @@ struct Composer: View {
         .onAppear { voice.onPause = { dictationPaused() } }
         .onDisappear { voice.stopSpeaking(); if shellVoice == nil { voiceMode.stop() } }
         .onChange(of: voice.transcript) { _, said in heardWhileDictating(said) }
-        .onChange(of: draft) { _, now in if now.isEmpty { dictated = false } }
+        .onChange(of: draft) { _, now in if now.isEmpty { dictated = false; heardDraft = nil } }
         // What it heard goes to the chat at once, and so does the answer.
         .onChange(of: voiceMode.call?.phase) { _, phase in
             if phase == .ended { endConversation() }
@@ -511,18 +514,21 @@ struct Composer: View {
         sending = true
         defer { sending = false }
         do {
+            let heard = dictated ? heardDraft?.trimmingCharacters(in: .whitespacesAndNewlines) : nil
+            let edited = heard.flatMap { $0.isEmpty || $0 == text ? nil : $0 }
             if let channelID {
-                _ = try await api.sendChannel(channelID, text: text, voice: dictated)
+                _ = try await api.sendChannel(channelID, text: text, voice: dictated, heard: edited)
             } else {
                 if mainID == nil && sessionID == nil { await resolve() }
                 guard let target = sessionID ?? mainID else {
                     error = "No main session to send to."
                     return
                 }
-                try await api.send(session: target, text: text, voice: dictated)
+                try await api.send(session: target, text: text, voice: dictated, heard: edited)
             }
             draft = ""
             dictated = false
+            heardDraft = nil
             error = nil
             await onSent()
         } catch {
@@ -538,7 +544,14 @@ struct Composer: View {
         beforeDictation = draft
         wave.reset()
         wave.level = voice.level
-        await voice.startListening()
+        await voice.startListening(hints: VocabCache.shared.beginListen(vocabTarget, source: api))
+    }
+
+    /// The word list this composer's dictation uses: its channel's, its
+    /// session's, or the main session's.
+    private var vocabTarget: VocabTarget {
+        if let channelID { return .channel(channelID) }
+        return .session(sessionID ?? mainID ?? "main")
     }
 
     private func heardWhileDictating(_ said: String) {
@@ -548,11 +561,13 @@ struct Composer: View {
         if let body = Self.withoutSendPhrase(said) {
             draft = join(beforeDictation, body)
             dictated = true
+            heardDraft = draft
             Task { await sendDictation(drop: true) }
             return
         }
         draft = join(beforeDictation, said)
         dictated = true
+        heardDraft = draft
     }
 
     /// A pause just keeps listening ("okay send" or ↑ sends); nothing
@@ -566,6 +581,7 @@ struct Composer: View {
         if !said.isEmpty {
             draft = join(beforeDictation, Self.withoutSendPhrase(said) ?? said)
             dictated = true
+            heardDraft = draft
         }
     }
 
@@ -574,6 +590,7 @@ struct Composer: View {
         if !drop, !said.isEmpty {
             draft = join(beforeDictation, Self.withoutSendPhrase(said) ?? said)
             dictated = true
+            heardDraft = draft
         }
         await send()
     }

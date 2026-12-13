@@ -97,6 +97,11 @@ final class ServerLine: Line {
     }
 
     private func map(_ e: ServerEvent) async -> [LineEvent] {
+        if e.type == "vocab" {
+            // A word list changed (docs/vocab.md): download it for the next listen.
+            VocabCache.shared.changed(project: e.text ?? "")
+            return []
+        }
         if e.session == mainID {
             Diag.log("line.event", ["type": e.type, "task": e.task, "status": e.status, "seq": Int(e.seq),
                                     "since_send_ms": Diag.shared.sinceSent(e.task), "len": e.text?.count])

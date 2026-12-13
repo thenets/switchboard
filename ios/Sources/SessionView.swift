@@ -160,7 +160,7 @@ struct SessionView: View {
                             if voice.state == .listening {
                                 Task { await finishTalking() }
                             } else if voice.state == .idle {
-                                Task { await voice.startListening() }
+                                Task { await voice.startListening(hints: VocabCache.shared.beginListen(.session(sessionID), source: api)) }
                             }
                         } onRelease: { held in
                             if held && voice.state == .listening {

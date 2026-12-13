@@ -187,14 +187,16 @@ struct API: Sendable {
 
     /// `voice`: the text came from speech recognition; the server fixes
     /// misheard words before the agent gets it (docs/voice-cleanup.md).
-    func send(session: String, text: String, voice: Bool = false) async throws {
-        _ = try await sendTask(session: session, text: text, voice: voice)
+    /// `heard`: a dictated draft as recognised, before Luiz fixed it by hand.
+    func send(session: String, text: String, voice: Bool = false, heard: String? = nil) async throws {
+        _ = try await sendTask(session: session, text: text, voice: voice, heard: heard)
     }
 
     func sendTask(session: String, text: String, voice: Bool = false, conversation: Bool = false,
-                  interrupted: Bool = false) async throws -> AgentTask {
+                  interrupted: Bool = false, heard: String? = nil) async throws -> AgentTask {
         var body = MessageBody(text: text, voice: voice ? true : nil, conversation: conversation ? true : nil)
         body.interrupted = interrupted ? true : nil
+        body.heard = voice ? heard : nil
         return try await call("POST", "/sessions/\(session)/messages", body: body)
     }
 
@@ -448,6 +450,8 @@ struct MessageBody: Encodable, Sendable {
     let voice: Bool?
     var conversation: Bool? = nil
     var interrupted: Bool? = nil
+    /// A dictated draft before hand fixes (docs/vocab.md).
+    var heard: String? = nil
 
     init(text: String, mode: String? = nil, voice: Bool?, conversation: Bool? = nil) {
         self.text = text
