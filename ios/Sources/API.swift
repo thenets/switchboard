@@ -1,5 +1,7 @@
 import CryptoKit
 import Foundation
+import Observation
+import os
 import Security
 
 struct AgentSession: Decodable, Identifiable, Hashable, Sendable {
@@ -145,6 +147,8 @@ struct APIError: LocalizedError {
     var unauthorized = false
     /// The HTTP status the server answered (0: none).
     var status = 0
+    /// The server presented another key than the paired one (ServerTrust).
+    var keyChanged = false
     var errorDescription: String? { message }
 }
 
@@ -237,13 +241,25 @@ final class Connection: Sendable {
     let base: String
     let pin: String
     private let session: URLSession
+    private let check: PinCheck
 
     init(base: String, pin: String) {
         self.base = base
         self.pin = pin
         let cfg = URLSessionConfiguration.ephemeral
         cfg.timeoutIntervalForRequest = 8
-        session = URLSession(configuration: cfg, delegate: PinCheck(pin: pin), delegateQueue: nil)
+        check = PinCheck(pin: pin, onMismatch: { Task { @MainActor in ServerTrust.shared.report() } })
+        session = URLSession(configuration: cfg, delegate: check, delegateQueue: nil)
+    }
+
+    /// What a failed request means: when the pin check refused the server's
+    /// key (the request is then cancelled), "the certificate changed";
+    /// anything else as it is.
+    static func explain(_ error: Error, keyMismatch: Bool) -> Error {
+        if keyMismatch, error is URLError {
+            return APIError(message: ServerTrust.message, keyChanged: true)
+        }
+        return error
     }
 
     /// Server-sent events: each `data: {json}` line, decoded.
@@ -274,7 +290,7 @@ final class Connection: Sendable {
                     }
                     cont.finish()
                 } catch {
-                    cont.finish(throwing: error)
+                    cont.finish(throwing: Connection.explain(error, keyMismatch: check.mismatched))
                 }
             }
             cont.onTermination = { _ in task.cancel() }
@@ -291,7 +307,12 @@ final class Connection: Sendable {
         if let token { req.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization") }
         req.setValue("application/json", forHTTPHeaderField: "Content-Type")
         req.httpBody = body
-        let (_, resp) = try await session.data(for: req)
+        let resp: URLResponse
+        do {
+            (_, resp) = try await session.data(for: req)
+        } catch {
+            throw Connection.explain(error, keyMismatch: check.mismatched)
+        }
         if let http = resp as? HTTPURLResponse, http.statusCode >= 300 {
             throw APIError(message: "Server answered \(http.statusCode)", unauthorized: http.statusCode == 401, status: http.statusCode)
         }
@@ -314,8 +335,8 @@ final class Connection: Sendable {
         let data: Data, resp: URLResponse
         do {
             (data, resp) = try await session.data(for: req)
-        } catch let e as URLError where e.code == .cancelled || e.code == .serverCertificateUntrusted {
-            throw APIError(message: "The server's key doesn't match the one this iPhone paired with. Pair again if you reset the server.")
+        } catch {
+            throw Connection.explain(error, keyMismatch: check.mismatched)
         }
         if let http = resp as? HTTPURLResponse, http.statusCode >= 300 {
             let msg = (try? JSONDecoder().decode([String: String].self, from: data))?["error"]
@@ -327,22 +348,53 @@ final class Connection: Sendable {
 }
 
 /// Trusts exactly one server key: the SHA-256 of its uncompressed P-256 point,
-/// base64url without padding (the same pin `switchboard serve` prints).
+/// base64url without padding (the same pin `switchboard serve` prints). No CA
+/// and no host name check: the pin names the one server paired with. A server
+/// with another key is refused, and reported once (onMismatch) until it
+/// presents the right key again.
 final class PinCheck: NSObject, URLSessionDelegate, Sendable {
     let pin: String
-    init(pin: String) { self.pin = pin }
+    private let onMismatch: @Sendable () -> Void
+    private let state = OSAllocatedUnfairLock(initialState: false)
+
+    init(pin: String, onMismatch: @escaping @Sendable () -> Void = {}) {
+        self.pin = pin
+        self.onMismatch = onMismatch
+    }
+
+    /// The last server seen had another key.
+    var mismatched: Bool { state.withLock { $0 } }
+
+    /// Whether `trust`'s leaf key is the pinned one; a change to "no" is reported.
+    func evaluate(_ trust: SecTrust) -> Bool {
+        let ok = PinCheck.matches(trust, pin: pin)
+        let newly = state.withLock { was -> Bool in
+            defer { was = !ok }
+            return !ok && !was
+        }
+        if newly { onMismatch() }
+        return ok
+    }
+
+    static func matches(_ trust: SecTrust, pin: String) -> Bool {
+        guard let cert = (SecTrustCopyCertificateChain(trust) as? [SecCertificate])?.first,
+              let key = SecCertificateCopyKey(cert),
+              let raw = SecKeyCopyExternalRepresentation(key, nil) as Data?
+        else { return false }
+        return encode(raw) == pin
+    }
 
     func urlSession(_ session: URLSession, didReceive challenge: URLAuthenticationChallenge) async
         -> (URLSession.AuthChallengeDisposition, URLCredential?)
     {
         guard challenge.protectionSpace.authenticationMethod == NSURLAuthenticationMethodServerTrust,
-              let trust = challenge.protectionSpace.serverTrust,
-              let cert = (SecTrustCopyCertificateChain(trust) as? [SecCertificate])?.first,
-              let key = SecCertificateCopyKey(cert),
-              let raw = SecKeyCopyExternalRepresentation(key, nil) as Data?,
-              PinCheck.encode(raw) == pin
+              let trust = challenge.protectionSpace.serverTrust
         else {
             print("switchboard: refused a connection: method \(challenge.protectionSpace.authenticationMethod), host \(challenge.protectionSpace.host)")
+            return (.cancelAuthenticationChallenge, nil)
+        }
+        guard evaluate(trust) else {
+            print("switchboard: refused \(challenge.protectionSpace.host): not the paired server's key")
             return (.cancelAuthenticationChallenge, nil)
         }
         return (.useCredential, URLCredential(trust: trust))
@@ -354,6 +406,24 @@ final class PinCheck: NSObject, URLSessionDelegate, Sendable {
             .replacingOccurrences(of: "/", with: "_")
             .replacingOccurrences(of: "=", with: "")
     }
+}
+
+/// Whether the paired server's key changed (TN-494): set when the pin check
+/// refuses a server, so the app shows "server certificate changed, pair
+/// again" (KeyChangedView) instead of a network error on every screen.
+@MainActor @Observable
+final class ServerTrust {
+    static let shared = ServerTrust()
+    private(set) var keyChanged = false
+
+    nonisolated static let message = "The server's certificate changed. If it was rotated (switchboard cert rotate), pair this iPhone again."
+
+    func report() {
+        if !keyChanged { Diag.log("pair.key_changed") }
+        keyChanged = true
+    }
+
+    func reset() { keyChanged = false }
 }
 
 /// Where the paired server is (UserDefaults) and this iPhone's token for it

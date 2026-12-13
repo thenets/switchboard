@@ -35,7 +35,11 @@ targets:
         NSLocalNetworkUsageDescription: Switchboard talks to your Switchboard server on the local network.
         # The server has a self-signed certificate, trusted by its pinned key
         # (API.swift PinCheck), at a LAN IP or a Tailscale name, so ATS's CA
-        # rules can't apply. The app itself only ever builds https:// URLs.
+        # rules can't apply. NSAllowsLocalNetworking alone is not enough: it
+        # covers IP addresses, but a name (MagicDNS) then fails "ATS failed
+        # system trust" before PinCheck runs (checked in the simulator,
+        # TN-494). Plain HTTP is refused in the app's code instead: every
+        # call and pairing link must be https:// (ServerTrustTests).
         NSAppTransportSecurity:
           NSAllowsArbitraryLoads: true
     settings:

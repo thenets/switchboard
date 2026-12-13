@@ -142,3 +142,32 @@ struct QRScanner: UIViewControllerRepresentable {
         }
     }
 }
+
+/// The paired server presented another key (ServerTrust): its certificate was
+/// rotated (switchboard cert rotate), or this address is another server now
+/// (another network). Nothing is sent to it. Pair again, or try again.
+struct KeyChangedView: View {
+    let pairing: Pairing
+    let onPairAgain: () -> Void
+    let onRetry: () -> Void
+
+    var body: some View {
+        NavigationStack {
+            List {
+                Section {
+                    Label("Server certificate changed", systemImage: "lock.trianglebadge.exclamationmark")
+                        .font(.headline).foregroundStyle(.red)
+                    Text("The server at \(pairing.url) answered with a different key than the one this iPhone paired with (\(pairing.shortPin)). Nothing was sent to it.")
+                    Text("If you rotated the server's certificate (switchboard cert rotate), pair again: run switchboard pair on the Mac and scan the new code. If you didn't, you may be on another network where that address is a different device.")
+                        .font(.footnote).foregroundStyle(.secondary)
+                }
+                Section {
+                    Button("Pair again", action: onPairAgain).bold()
+                        .accessibilityIdentifier("pair-again")
+                    Button("Try again", action: onRetry)
+                }
+            }
+            .navigationTitle("Can't trust the server")
+        }
+    }
+}

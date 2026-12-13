@@ -31,10 +31,19 @@ struct RootView: View {
         return nil
     }
     @State private var incoming: PairLink?
+    /// The paired server's key changed (switchboard cert rotate, or not our server).
+    private var trust: ServerTrust { ServerTrust.shared }
 
     var body: some View {
         Group {
-            if let api, let pairing {
+            if let api, let pairing, trust.keyChanged {
+                KeyChangedView(pairing: pairing, onPairAgain: {
+                    Pairing.forget()
+                    self.api = nil
+                    self.pairing = nil
+                    trust.reset()
+                }, onRetry: { trust.reset() })
+            } else if let api, let pairing {
                 AppShell(api: api, pairing: pairing) {
                     Pairing.forget()
                     self.api = nil
