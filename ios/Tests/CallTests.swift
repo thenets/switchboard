@@ -250,6 +250,36 @@ final class CallTests: XCTestCase {
         XCTAssertEqual(line.sent, [])
     }
 
+    /// TN-496: a reply about a start, held while the call asked, is stale
+    /// once the start is answered: it is dropped, other replies are said.
+    func testAQueuedReplyAboutAnAnsweredStartIsNotSaid() async {
+        call.start()
+        await until("listening") { [self] in ear.parkedNow }
+        line.push(.startPending(StartRequest(session: "s1", name: "api", agent: "claude", folder: "api")))
+        await until("asked") { [self] in mouth.said.count == 1 && ear.parkedNow && call.phase == .asking }
+        line.push(.reply(task: "u1", text: "It worked this time. Tap Allow or say allow."))
+        line.push(.reply(task: "u2", text: "Vita finished its tests."))
+        try? await Task.sleep(for: .milliseconds(20))
+        line.push(.startResolved(session: "s1"))
+        await until("the other reply") { [self] in mouth.said.last == "Vita finished its tests." }
+        await until("listening") { [self] in ear.parkedNow && call.phase == .listening }
+        XCTAssertFalse(mouth.said.contains { $0.contains("Tap Allow") }, "stale: \(mouth.said)")
+    }
+
+    /// The same when he answers by voice.
+    func testAQueuedReplyAboutAStartApprovedByVoiceIsNotSaid() async {
+        call.start()
+        await until("listening") { [self] in ear.parkedNow }
+        line.push(.startPending(StartRequest(session: "s1", name: "api", agent: "claude", folder: "api")))
+        await until("asked") { [self] in mouth.said.count == 1 && ear.parkedNow && call.phase == .asking }
+        line.push(.reply(task: "u1", text: "The start is waiting for your approval."))
+        try? await Task.sleep(for: .milliseconds(20))
+        ear.say("Allow")
+        await until("approved") { [self] in mouth.said.last == "Approved." }
+        await until("listening") { [self] in ear.parkedNow && call.phase == .listening }
+        XCTAssertEqual(mouth.said.count, 2, "stale: \(mouth.said)")
+    }
+
     func testEndPhraseEndsTheCall() async {
         ear.script = [.said("Hang up.")]
         call.start()

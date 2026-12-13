@@ -524,7 +524,10 @@ until the start is approved (a denied start fails it). The answer goes through t
 prompt, so a late "approve" can never answer a worker's own permission
 question. The main session itself still cannot approve anything. A tap on Allow or
 Deny while the call asks ends the question at once: its listen stops and
-nothing more is said about it (TN-497).
+nothing more is said about it (TN-497). A reply that came in while a start
+waited and talks about approving ("tap Allow or say allow") is dropped from
+the queue once that start is answered, by tap or by voice: it would be read
+after the fact (TN-496). It stays in the chat.
 
 The main session's screen also shows these pending starts with Approve /
 Deny (before, they only showed on the new worker's own screen).

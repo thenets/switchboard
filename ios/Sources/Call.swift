@@ -70,6 +70,9 @@ struct Utterance: Equatable, Sendable {
     let text: String
     var task: String? = nil
     var kind: Kind = .note
+    /// The starts it talks about ("tap Allow"): pending when it came, and
+    /// it asks about approving. Dropped once they are answered (TN-496).
+    var aboutStarts: Set<String> = []
 }
 
 struct StartRequest: Equatable, Sendable {
@@ -298,7 +301,8 @@ final class CallController {
             // The answer supersedes queued updates, and its own
             // acknowledgment if that hasn't been said yet.
             toSay.removeAll { $0.kind == .progress || ($0.kind == .ack && $0.task == task) }
-            toSay.append(Utterance(text: text, task: task, kind: .reply))
+            let about = Self.mentionsApproval(text) ? Set(starts.map(\.session)) : []
+            toSay.append(Utterance(text: text, task: task, kind: .reply, aboutStarts: about))
             lastActivity = now()
         case let .ack(task, text):
             let skip = spokenTasks.contains(task) || staleTasks.contains(task) || acked.contains(task) || text.isEmpty
@@ -341,7 +345,7 @@ final class CallController {
         case let .startPending(req):
             if !starts.contains(where: { $0.session == req.session }) { starts.append(req) }
         case let .startResolved(session):
-            starts.removeAll { $0.session == session }
+            startAnswered(session)
             // Answered on the screen while the call asks about it (TN-497):
             // the question is over, stop it and its listen.
             if phase == .asking, askingNow == session {
@@ -363,6 +367,16 @@ final class CallController {
             ear.stop()
         }
         wake()
+    }
+
+    /// A start was answered (a tap, or his voice): it is no longer pending,
+    /// and replies held about it are stale (TN-496: "tap Allow" read out
+    /// after the worker was already running).
+    private func startAnswered(_ session: String) {
+        starts.removeAll { $0.session == session }
+        let before = toSay.count
+        toSay.removeAll { $0.aboutStarts.contains(session) }
+        if toSay.count != before { Diag.log("call.stale_dropped", ["session": session, "dropped": before - toSay.count]) }
     }
 
     private var pendingStart: StartRequest? {
@@ -565,7 +579,7 @@ final class CallController {
             }
             do {
                 try await line.answerStart(req.session, allow: allow)
-                starts.removeAll { $0.session == req.session }
+                startAnswered(req.session)
                 await mouth.say(allow ? "Approved." : "Denied.")
             } catch {
                 await mouth.say("That didn't go through: \(error.localizedDescription)")
@@ -600,6 +614,13 @@ final class CallController {
             .folding(options: .diacriticInsensitive, locale: nil)
             .components(separatedBy: CharacterSet.letters.union(.whitespaces).inverted).joined()
             .split(separator: " ").joined(separator: " ")
+    }
+
+    /// The text talks about approving something ("tap Allow", "waiting
+    /// for your approval").
+    static func mentionsApproval(_ text: String) -> Bool {
+        let words = Set(normalized(text).split(separator: " ").map(String.init))
+        return !words.isDisjoint(with: ["allow", "approve", "approval", "approved", "aprovar", "aprovacao", "permitir"])
     }
 
     static func isEndPhrase(_ text: String) -> Bool {
