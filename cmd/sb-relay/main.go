@@ -9,13 +9,19 @@
 // only channel, as for `switchboard speak`. Because they live on the host,
 // the stream outlives a server restart.
 //
-// Phase 1 knows one harness, opencode: `opencode serve` on the container's
-// loopback (password from the relay, never published), its HTTP API for
-// commands and its SSE stream (/api/event) for events. In the foreground,
-// on the session's terminal, it runs opencode's own TUI attached to the
-// same server and session, so "Open in opencode" shows the live session.
+// Two harnesses (docs/harnesses.md):
 //
-//	sb-relay opencode [--io /switchboard] [--port 4096] [--ask edit,bash] [--no-tui]
+//   - opencode: `opencode serve` on the container's loopback (password
+//     from the relay, never published), its HTTP API for commands and its
+//     SSE stream (/api/event) for events. In the foreground, on the
+//     session's terminal, it runs opencode's own TUI attached to the same
+//     server and session, so "Open in opencode" shows the live session.
+//
+//   - claude: `claude -p` in stream-json mode on stdio (claude.go). Its
+//     terminal shows a readable log of the session.
+//
+//     sb-relay opencode [--io /switchboard] [--port 4096] [--ask edit,bash] [--no-tui]
+//     sb-relay claude [--io /switchboard] [--ask edit,bash] [--model M]
 package main
 
 import (
@@ -47,8 +53,12 @@ func main() {
 		fmt.Printf("sb-relay %s, relay proto %d\n", version.String(), version.RelayProto)
 		return
 	}
+	if len(os.Args) >= 2 && os.Args[1] == "claude" {
+		claudeMain(os.Args[2:])
+		return
+	}
 	if len(os.Args) < 2 || os.Args[1] != "opencode" {
-		fmt.Fprintln(os.Stderr, "usage: sb-relay opencode [--io DIR] [--port N] [--ask edit,bash] [--no-tui] | sb-relay version")
+		fmt.Fprintln(os.Stderr, "usage: sb-relay opencode [--io DIR] [--port N] [--ask edit,bash] [--no-tui] | sb-relay claude [--io DIR] [--ask edit,bash] [--model M] | sb-relay version")
 		os.Exit(2)
 	}
 	fs := flag.NewFlagSet("sb-relay", flag.ExitOnError)
@@ -122,7 +132,7 @@ func (r *relay) run(port int, ask []string, tui bool) error {
 		return err
 	}
 	r.write(map[string]any{"kind": "ready", "session": r.session, "version": version})
-	go r.commands(ctx)
+	go r.commands(ctx, r.do)
 
 	go func() {
 		err := <-served
@@ -251,8 +261,8 @@ func (r *relay) events(ctx context.Context, connected chan struct{}) {
 }
 
 // commands reads in.jsonl (from its end at start: nothing old is replayed)
-// and carries each command out.
-func (r *relay) commands(ctx context.Context) {
+// and carries each command out with do.
+func (r *relay) commands(ctx context.Context, do func([]byte)) {
 	path := filepath.Join(r.io, "in.jsonl")
 	var off int64
 	if st, err := os.Stat(path); err == nil {
@@ -274,7 +284,7 @@ func (r *relay) commands(ctx context.Context) {
 				}
 				line := partial[:i]
 				partial = partial[i+1:]
-				r.do(line)
+				do(line)
 			}
 		}
 		time.Sleep(100 * time.Millisecond)

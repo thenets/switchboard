@@ -1,14 +1,38 @@
-# Key file for Claude Code (interactive TUI).
+# Key file for Claude Code.
 #
 # Everything the server knows about one agent lives in a file like this one:
 # how to start it, which keys answer its prompts, and how to read its screen.
 # Adding an agent means adding a file (built in here, or in
 # ~/.config/switchboard/agents/<name>.toml, which wins over a built-in one).
+#
+# Where it runs (docs/harnesses.md):
+#   - on this server, in its own container like opencode: only the project
+#     folder (at /work), the workers' network, no home folder or keychain.
+#     The image is built from containers/claude (`make agent-images`);
+#   - on a remote machine, through sb-node as that machine's SSH user, with
+#     the login already set up there (docs/machines.md §6).
+# Switchboard never stores, copies or passes a Claude Code login.
 
 name = "claude"
-# Pre-allow the reply command, so answering never stops on a permission prompt.
-# {switchboard} is replaced by the switchboard binary's absolute path.
+# The terminal command: on a machine, and the fallback when structured mode
+# is off. Pre-allow the reply command, so answering never stops on a
+# permission prompt. {switchboard} is replaced by the switchboard binary's
+# path (sb-node on a machine, the image's own `switchboard` in a container).
 command = ["claude", "--allowedTools", "Bash({switchboard} speak:*)"]
+# Claude Code needs a login of its own on the machine it runs on.
+sign_in = "harness"
+
+[container]
+image = "switchboard-claude:2.1.346-relay1"   # -relay1: carries sb-relay
+
+# Structured mode (docs/native-sessions.md, docs/harnesses.md): sb-relay
+# runs `claude -p --input-format stream-json --output-format stream-json`
+# in the container and relays its events; the server's claude adapter
+# turns them into the same steps, results and approvals as opencode's.
+[structured]
+adapter = "claude"
+command = ["sb-relay", "claude"]
+ask = []            # e.g. ["edit"]: Claude Code asks before editing, with the diff
 
 [keys]
 submit = ["Enter"]

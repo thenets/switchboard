@@ -9,5 +9,6 @@ inbox/
 # sb-node builds (make sb-node)
 share/
 test/machines/.build/
-# sb-relay (make sb-relay), copied into the opencode image
+# sb-relay (make sb-relay), copied into the agent images
 containers/opencode/sb-relay
+containers/claude/sb-relay

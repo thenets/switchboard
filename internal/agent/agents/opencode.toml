@@ -8,6 +8,10 @@
 
 name = "opencode"
 command = ["opencode"]
+# In its container it runs on free models (containers/opencode/opencode.json),
+# so it needs no login there. On a remote machine it uses that machine's own
+# opencode setup, which the probe reports (docs/machines.md §4).
+sign_in = "not_needed"
 
 [container]
 image = "switchboard-opencode:2.5.1-relay1"   # -relay1: carries sb-relay

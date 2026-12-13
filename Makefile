@@ -1,4 +1,4 @@
-.PHONY: build test ci fmt-check agent-images sb-node machines-test version
+.PHONY: build test ci main-test fmt-check agent-images sb-node machines-test version
 
 # Version stamping (internal/version, docs/production.md §1). Every Go
 # binary built here carries the same three values:
@@ -34,7 +34,13 @@ test:
 ci: fmt-check
 	go vet ./...
 	go test -race ./...
+	$(MAKE) main-test
 	$(MAKE) build
+
+# main-test: the main session's tool arguments (containers/main/args.mjs),
+# with node's own test runner (no npm install needed).
+main-test:
+	node --test containers/main/args.test.mjs
 
 # fmt-check: fails, listing them, when tracked Go files are not gofmt'ed.
 fmt-check:
@@ -91,16 +97,27 @@ machines-test:
 OPENCODE_VERSION ?= 2.5.1
 # The image's own revision (the relay inside it); the key file names the tag.
 OPENCODE_IMAGE ?= switchboard-opencode:$(OPENCODE_VERSION)-relay1
+# Claude Code, pinned (docs/harnesses.md); internal/agent/agents/claude.toml
+# names the tag.
+CLAUDE_VERSION ?= 2.1.346
+CLAUDE_IMAGE ?= switchboard-claude:$(CLAUDE_VERSION)-relay1
+.PHONY: agent-images claude-image
 agent-images: sb-relay
 	docker build -t $(OPENCODE_IMAGE) --build-arg OPENCODE_VERSION=$(OPENCODE_VERSION) containers/opencode
+	docker build -t $(CLAUDE_IMAGE) --build-arg CLAUDE_VERSION=$(CLAUDE_VERSION) containers/claude
 	GOOS=linux GOARCH=$(DOCKER_ARCH) CGO_ENABLED=0 go build -trimpath -ldflags "$(LDFLAGS)" -o containers/main/switchboard ./cmd/switchboard
 	docker build -t switchboard-main:1 containers/main
+
+# claude-image: only Claude Code's image.
+claude-image: sb-relay
+	docker build -t $(CLAUDE_IMAGE) --build-arg CLAUDE_VERSION=$(CLAUDE_VERSION) containers/claude
 
 # sb-relay: the structured-mode relay, a static Linux binary copied into
 # the agent images (docs/native-sessions.md §3.1).
 .PHONY: sb-relay
 sb-relay:
 	GOOS=linux GOARCH=$(DOCKER_ARCH) CGO_ENABLED=0 go build -trimpath -ldflags "$(LDFLAGS)" -o containers/opencode/sb-relay ./cmd/sb-relay
+	cp containers/opencode/sb-relay containers/claude/sb-relay
 
 DOCKER_ARCH ?= $(shell docker info --format '{{.Architecture}}' 2>/dev/null | sed 's/aarch64/arm64/; s/x86_64/amd64/')
 

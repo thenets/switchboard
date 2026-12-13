@@ -41,8 +41,8 @@ type Container struct {
 
 // Structured is a key file's [structured] table.
 type Structured struct {
-	// Adapter folds the harness's events into items: "opencode" (the only
-	// one so far). An unknown adapter leaves the agent in its terminal.
+	// Adapter folds the harness's events into items: "opencode" or
+	// "claude". An unknown adapter leaves the agent in its terminal.
 	Adapter string `toml:"adapter"`
 	// Command runs the relay inside the container (it starts the harness).
 	Command []string `toml:"command"`
@@ -54,7 +54,7 @@ type Structured struct {
 }
 
 // Adapters the server knows.
-var adapters = map[string]bool{"opencode": true}
+var adapters = map[string]bool{"opencode": true, "claude": true}
 
 // StructuredOn says whether new sessions of d run structured: a known
 // adapter, a relay command, a container, and not turned off.
@@ -95,6 +95,11 @@ type Def struct {
 	// Structured, when set, runs the agent's structured mode through a
 	// relay instead of its terminal UI (docs/native-sessions.md §3.2).
 	Structured *Structured `toml:"structured"`
+	// SignIn says whether the harness needs a login of its own
+	// (SignInHarness, the default) or runs without one (SignInNotNeeded).
+	// Switchboard never holds that login: it only reports whether the
+	// machine has one (docs/harnesses.md).
+	SignIn string `toml:"sign_in"`
 
 	busyRe, readyRe *regexp.Regexp
 }
@@ -126,6 +131,13 @@ func Parse(data []byte) (*Def, error) {
 	}
 	if d.Container != nil && d.Container.Image == "" {
 		return nil, fmt.Errorf("[container] needs an image")
+	}
+	switch d.SignIn {
+	case "":
+		d.SignIn = SignInHarness
+	case SignInHarness, SignInNotNeeded:
+	default:
+		return nil, fmt.Errorf("sign_in must be %q or %q", SignInHarness, SignInNotNeeded)
 	}
 	if d.Screen.MinCols == 0 {
 		d.Screen.MinCols = 80

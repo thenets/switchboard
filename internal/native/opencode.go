@@ -34,7 +34,32 @@ type Raw struct {
 	OK    bool   `json:"ok,omitempty"`
 	Error string `json:"error,omitempty"`
 	Text  string `json:"text,omitempty"`
+	// Request and Decision: a permission answer the relay passed on
+	// (claude: its stream has no event for it).
+	Request  string `json:"request,omitempty"`
+	Decision string `json:"decision,omitempty"`
 }
+
+// Adapter folds one harness's raw lines into items (opencode.go,
+// claude.go). Sent tells it what the server delivered, so the message it
+// sees go in is shown as Switchboard's, with its origin.
+type Adapter interface {
+	Fold(t *Transcript, add func(Op), line []byte) []Signal
+	Sent(s Sent)
+}
+
+// NewAdapter is the adapter for a harness ("" and unknown: opencode, the
+// first one, which older sessions ran).
+func NewAdapter(harness string) Adapter {
+	if harness == "claude" {
+		return &Claude{}
+	}
+	return &OpenCode{}
+}
+
+// AdapterVersions are the harness versions each adapter was tested on (a
+// prefix); another version runs, with a note.
+var AdapterVersions = map[string]string{"opencode": "2.5.", "claude": "2.1."}
 
 // Command is one line of in.jsonl: what the server asks the relay to do.
 type Command struct {
@@ -92,6 +117,9 @@ const (
 type OpenCode struct {
 	Pending []Sent
 }
+
+// Sent records a delivery (Adapter).
+func (oc *OpenCode) Sent(s Sent) { oc.Pending = append(oc.Pending, s) }
 
 // fold is one pass over one raw line.
 type fold struct {
@@ -475,7 +503,7 @@ func toolKind(name string) string {
 		return "shell"
 	case "read", "view":
 		return "read"
-	case "edit", "multiedit", "patch", "apply_patch":
+	case "edit", "multiedit", "patch", "apply_patch", "notebookedit":
 		return "edit"
 	case "write":
 		return "write"
@@ -483,7 +511,7 @@ func toolKind(name string) string {
 		return "search"
 	case "webfetch", "websearch", "fetch":
 		return "web"
-	case "subagent", "task":
+	case "subagent", "task", "agent":
 		return "subagent"
 	case "todowrite", "todoread", "todo":
 		return "todo"
