@@ -1,8 +1,12 @@
 package server
 
 import (
+	"crypto/tls"
+	"errors"
 	"fmt"
 	"net"
+
+	"switchboard/internal/auth"
 )
 
 // The server only ever listens on loopback, the local network or a tailnet
@@ -35,6 +39,21 @@ func CheckListenAddr(addr string) error {
 	}
 	if ip.IsUnspecified() || !PrivateIP(ip) {
 		return fmt.Errorf("listen address %q is not a private address; refusing to serve on it", addr)
+	}
+	return nil
+}
+
+// CheckAnyAddress refuses serve --any-address unless the listeners serve
+// TLS with a certificate and the API needs a paired device's token: on
+// every address, those are the only gates (docs/security.md). Both are
+// always on in serve; this keeps a later change from turning one off for
+// the riskiest mode.
+func CheckAnyAddress(tlsCfg *tls.Config, store *auth.Store) error {
+	if tlsCfg == nil || (len(tlsCfg.Certificates) == 0 && tlsCfg.GetCertificate == nil) {
+		return errors.New("--any-address needs TLS: the server has no certificate")
+	}
+	if store == nil {
+		return errors.New("--any-address needs device pairing: the server has no device store")
 	}
 	return nil
 }

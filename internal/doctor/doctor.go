@@ -54,7 +54,7 @@ type HealthReport struct {
 }
 
 // NetAddr is an address with its network class (internal/server's
-// NetClass: loopback, lan, tailnet, docker-vm, public).
+// NetClass: loopback, lan, tailnet, docker-vm, public, any).
 type NetAddr struct {
 	Addr  string
 	Class string
@@ -441,10 +441,12 @@ func (e Env) listeners() (Result, bool) {
 	if err != nil || h.Listeners == nil {
 		return Result{}, false
 	}
-	var parts, public, vm []string
+	var parts, public, vm, every []string
 	for _, l := range h.Listeners {
 		parts = append(parts, l.Addr+" ("+l.Class+")")
 		switch l.Class {
+		case "any":
+			every = append(every, l.Addr)
 		case "public":
 			public = append(public, l.Addr)
 		case "docker-vm":
@@ -453,6 +455,10 @@ func (e Env) listeners() (Result, bool) {
 	}
 	r := Result{Name: "listeners", Level: OK, Detail: strings.Join(parts, ", ")}
 	switch {
+	case len(every) > 0:
+		r.Level = Warn
+		r.Why = "The server listens on every address (" + strings.Join(every, ", ") + ", serve --any-address): any network that reaches this machine, the internet too, can try to connect. TLS and pairing still guard it, but this is risky (docs/security.md). To listen on private addresses only again:"
+		r.Fix = "switchboard install --lan"
 	case len(public) > 0:
 		r.Level = Warn
 		r.Why = "The server listens on a public address (" + strings.Join(public, ", ") + "): the internet may reach it. Its filter refuses those requests (403), but it should not listen there at all. Drop that --addr and reinstall:"

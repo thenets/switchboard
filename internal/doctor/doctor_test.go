@@ -329,6 +329,11 @@ func TestListenersByClass(t *testing.T) {
 	if r := find(t, w.results(), "listeners"); r.Level != Warn || !strings.Contains(r.Why, "203.0.113.9:7317") || r.Fix != "switchboard install --lan" {
 		t.Errorf("public listener %+v", r)
 	}
+	// --any-address: a loud warning, and the way back to private only.
+	w.hrep.Listeners = []NetAddr{{Addr: "0.0.0.0:7317", Class: "any"}}
+	if r := find(t, w.results(), "listeners"); r.Level != Warn || !strings.Contains(r.Why, "every address") || r.Fix != "switchboard install --lan" {
+		t.Errorf("any-address listener %+v", r)
+	}
 	// An older build still on the Docker VM's bridge.
 	w.hrep.Listeners = []NetAddr{{Addr: "127.0.0.1:7317", Class: "loopback"}, {Addr: "192.168.64.1:7317", Class: "docker-vm"}}
 	if r := find(t, w.results(), "listeners"); r.Level != Warn || !strings.Contains(r.Why, "Docker VM") {

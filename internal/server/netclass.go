@@ -35,6 +35,9 @@ const (
 	ClassTailnet  NetClass = "tailnet"
 	ClassDockerVM NetClass = "docker-vm"
 	ClassPublic   NetClass = "public" // anything else: never served
+	// ClassAny is a wildcard listener (0.0.0.0), only with serve
+	// --any-address: every address, public ones too (docs/security.md).
+	ClassAny NetClass = "any"
 )
 
 var (
@@ -204,15 +207,33 @@ func RemoteAllowed(ip netip.Addr, vmNets []netip.Prefix) bool {
 	return ip.IsPrivate() || ip.IsLinkLocalUnicast()
 }
 
+// anyAllowed is RemoteAllowed for --any-address: anything but the Docker
+// VM's subnets and the unspecified address.
+func anyAllowed(ip netip.Addr, vmNets []netip.Prefix) bool {
+	ip = ip.Unmap()
+	if !ip.IsValid() || ip.IsUnspecified() {
+		return false
+	}
+	for _, n := range vmNets {
+		if n.Contains(ip) {
+			return false
+		}
+	}
+	return true
+}
+
 // Guard refuses requests from outside the allowed networks with 403
 // (RemoteAllowed), and logs each refused source at most once a minute.
 // The VM subnets it refuses follow the interfaces (SetVMNets).
 type Guard struct {
-	vm   atomic.Pointer[[]netip.Prefix]
-	Log  func(source string) // default: a slog warning
-	Now  func() time.Time
-	mu   sync.Mutex
-	seen map[netip.Addr]time.Time
+	// AnyAddress (serve --any-address) lets any address through but the
+	// Docker VM's: TLS and the device token are then the only gates.
+	AnyAddress bool
+	vm         atomic.Pointer[[]netip.Prefix]
+	Log        func(source string) // default: a slog warning
+	Now        func() time.Time
+	mu         sync.Mutex
+	seen       map[netip.Addr]time.Time
 }
 
 // guardLogEvery is how often one refused source is logged.
@@ -237,6 +258,9 @@ func (g *Guard) Allowed(remoteAddr string) (netip.Addr, bool) {
 		vm = *p
 	}
 	ip := ap.Addr().WithZone("")
+	if g.AnyAddress {
+		return ip, anyAllowed(ip, vm)
+	}
 	return ip, RemoteAllowed(ip, vm)
 }
 

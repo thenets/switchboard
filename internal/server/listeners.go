@@ -34,7 +34,10 @@ type ListenerSet struct {
 	Port   string
 	Fixed  []string
 	Follow bool
-	Guard  *Guard
+	// AnyAddress (serve --any-address) allows a wildcard address
+	// (0.0.0.0:port) in Fixed; without it one is refused.
+	AnyAddress bool
+	Guard      *Guard
 	// NewServer makes the http.Server for one address.
 	NewServer func(addr string) *http.Server
 	// Defaults: Interfaces(), net.Listen, ServeTLS, 5 s.
@@ -88,6 +91,10 @@ func (l *ListenerSet) Start() error {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	for _, a := range l.Fixed {
+		if wildcard(a) && !l.AnyAddress {
+			l.closeAllLocked()
+			return fmt.Errorf("listen address %q is every address: only with serve --any-address", a)
+		}
 		ln, err := l.Listen("tcp", a)
 		if err != nil {
 			l.closeAllLocked()
@@ -200,12 +207,29 @@ func shutdownQuick(hs *http.Server) {
 	}
 }
 
+// wildcard says whether host:port names every address (0.0.0.0, ::, or
+// no host).
+func wildcard(hostport string) bool {
+	host, _, err := net.SplitHostPort(hostport)
+	if err != nil {
+		return false
+	}
+	if host == "" {
+		return true
+	}
+	ip, err := netip.ParseAddr(host)
+	return err == nil && ip.IsUnspecified()
+}
+
 // classOf is the class of the address in host:port, from the interface
 // that holds it.
 func classOf(hostport string, addrs []LocalAddr) NetClass {
 	host, _, _ := net.SplitHostPort(hostport)
 	if host == "localhost" {
 		return ClassLoopback
+	}
+	if wildcard(hostport) {
+		return ClassAny
 	}
 	ip, err := netip.ParseAddr(host)
 	if err != nil {
@@ -252,7 +276,7 @@ func (l *ListenerSet) List() []Listener {
 	for addr, ll := range l.live {
 		out = append(out, Listener{Addr: addr, Class: ll.class, Fixed: ll.fixed, Up: ll.up})
 	}
-	rank := map[NetClass]int{ClassLoopback: 0, ClassLAN: 1, ClassTailnet: 2, ClassDockerVM: 3, ClassPublic: 4}
+	rank := map[NetClass]int{ClassLoopback: 0, ClassLAN: 1, ClassTailnet: 2, ClassAny: 3, ClassDockerVM: 4, ClassPublic: 5}
 	sort.Slice(out, func(i, j int) bool {
 		if rank[out[i].Class] != rank[out[j].Class] {
 			return rank[out[i].Class] < rank[out[j].Class]
@@ -264,10 +288,25 @@ func (l *ListenerSet) List() []Listener {
 
 // RemoteURLs are where a device reaches the server now: every listener
 // but loopback's.
+// A wildcard listener (--any-address) stands for this machine's LAN,
+// tailnet and public IPv4 addresses.
 func (l *ListenerSet) RemoteURLs() []string {
 	out := []string{}
 	for _, li := range l.List() {
-		if li.Class != ClassLoopback && li.Up {
+		switch {
+		case !li.Up || li.Class == ClassLoopback:
+		case li.Class == ClassAny:
+			_, port, _ := net.SplitHostPort(li.Addr)
+			ifs := l.Interfaces
+			if ifs == nil {
+				ifs = Interfaces
+			}
+			for _, a := range Classify(ifs()) {
+				if (a.Servable() || a.Class == ClassPublic) && a.IP.Is4() && !a.IP.IsLinkLocalUnicast() {
+					out = append(out, "https://"+net.JoinHostPort(a.IP.String(), port))
+				}
+			}
+		default:
 			out = append(out, "https://"+li.Addr)
 		}
 	}
@@ -284,7 +323,11 @@ func (l *ListenerSet) Check() Check {
 func ListenersCheck(ls []Listener) Check {
 	var parts, bad []string
 	for _, li := range ls {
-		parts = append(parts, fmt.Sprintf("%s (%s)", li.Addr, li.Class))
+		if li.Class == ClassAny {
+			parts = append(parts, fmt.Sprintf("%s (every address: --any-address, reachable from any network; TLS and pairing required)", li.Addr))
+		} else {
+			parts = append(parts, fmt.Sprintf("%s (%s)", li.Addr, li.Class))
+		}
 		switch {
 		case li.Fixed && !li.Up:
 			bad = append(bad, "not serving: "+li.Addr)

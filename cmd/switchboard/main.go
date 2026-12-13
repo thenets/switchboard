@@ -14,6 +14,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"log/slog"
 	"net"
 	"net/http"
@@ -50,6 +51,9 @@ Server:
                                            bridge or a public address). Clients
                                            from elsewhere get 403. TLS only, and
                                            every call needs a paired client's token.
+        [--any-address]                    RISKY: listen on every address, public
+                                           ones too (port of the first --addr);
+                                           still TLS and pairing only
         [--no-sandbox] [--tmux-socket NAME] [--client-config FILE]
                                            a test server: no container agents,
                                            and the Docker VM's firewall left alone
@@ -74,7 +78,7 @@ Clients:
   revoke DEVICE                            unpair a client; its token stops working
 
 Service (docs/production.md, step 2):
-  install [--lan] [--addr A]... [--binary PATH] [--no-copy] [--log FILE]
+  install [--lan | --any-address] [--addr A]... [--binary PATH] [--no-copy] [--log FILE]
           [--dry-run] [--takeover] [-- SERVE-FLAGS...]
                                            run serve as a LaunchAgent (macOS) or a
                                            systemd user unit (Linux), from a copy
@@ -350,6 +354,7 @@ func serve(args []string) (err error) {
 		return nil
 	})
 	lan := fs.Bool("lan", false, "also listen on this machine's LAN and Tailscale addresses, followed as they change (same port)")
+	anyAddr := fs.Bool("any-address", false, "RISKY: listen on every address, public ones too (the port of the first --addr); TLS and pairing stay required (docs/security.md)")
 	state := fs.String("state", defaultStateDir(), "state directory")
 	agentsDir := fs.String("agents", filepath.Join(configDir(), "agents"), "extra agent key files")
 	socket := fs.String("tmux-socket", "switchboard", "tmux socket name holding the sessions")
@@ -384,6 +389,20 @@ func serve(args []string) (err error) {
 	// The certificate names the addresses of today; clients pin the key,
 	// not the names, so an address that comes later needs no new one.
 	hosts := []string{}
+	if *anyAddr {
+		if *lan {
+			return errors.New("--any-address already listens on every address: drop --lan")
+		}
+		warnAnyAddress(os.Stderr)
+		slog.Warn("--any-address: listening on EVERY address, public ones too; only TLS and pairing guard the server (docs/security.md)")
+		for _, a := range server.Classify(server.Interfaces()) {
+			if a.Class != server.ClassDockerVM && a.Class != server.ClassLoopback {
+				hosts = append(hosts, a.IP.String())
+			}
+		}
+		hosts = append(hosts, "127.0.0.1")
+		addrs = []string{net.JoinHostPort("0.0.0.0", port)}
+	}
 	if *lan {
 		for _, a := range server.Classify(server.Interfaces()) {
 			if a.Servable() {
@@ -392,7 +411,13 @@ func serve(args []string) (err error) {
 		}
 	}
 	local := "" // the address agents on this machine use
+	if *anyAddr {
+		local = net.JoinHostPort("127.0.0.1", port) // the wildcard listener answers there too
+	}
 	for _, a := range addrs {
+		if *anyAddr {
+			break
+		}
 		if err := server.CheckListenAddr(a); err != nil {
 			return err
 		}
@@ -426,6 +451,11 @@ func serve(args []string) (err error) {
 	store, err := auth.OpenForce(filepath.Join(*state, "auth.json"), *forceSchema)
 	if err != nil {
 		return err
+	}
+	if *anyAddr {
+		if err := server.CheckAnyAddress(tlsx.ServerConfig(cert), store); err != nil {
+			return err
+		}
 	}
 	localURL := "https://" + local
 	if err := ensureLocalCLI(store, *clientCfg, localURL, pin); err != nil {
@@ -480,10 +510,10 @@ func serve(args []string) (err error) {
 	// --lan the LAN and tailnet addresses as they come and go; never the
 	// Docker VM's network or a public address. Guard answers 403 to a
 	// request from anywhere else.
-	guard := &server.Guard{}
+	guard := &server.Guard{AnyAddress: *anyAddr}
 	var handler http.Handler
 	listeners := &server.ListenerSet{
-		Port: port, Fixed: addrs, Follow: *lan, Guard: guard,
+		Port: port, Fixed: addrs, Follow: *lan, AnyAddress: *anyAddr, Guard: guard,
 		NewServer: func(a string) *http.Server {
 			return server.NewHTTPServer(a, handler, tlsx.ServerConfig(cert), server.DefaultTimeouts())
 		},
@@ -547,6 +577,19 @@ func serve(args []string) (err error) {
 		}
 	}
 	return gracefulStop(srv, stop, listeners.Close(), runDone, failed)
+}
+
+// warnAnyAddress is the warning serve and install --any-address print.
+func warnAnyAddress(w io.Writer) {
+	fmt.Fprint(w, `
+  WARNING: --any-address listens on EVERY address of this machine, public
+  ones too. Any network that reaches it, the internet included, can try to
+  connect. TLS (the server's own key) and pairing (a device token) are then
+  the only things between them and your sessions. Without it, the server
+  listens on loopback, the LAN and the tailnet only, and refuses the rest.
+  Use it only when you know why (docs/security.md).
+
+`)
 }
 
 // defaultNodeDir is where the sb-node builds ship: share/switchboard/sb-node

@@ -159,6 +159,7 @@ func loginName() string {
 func cmdInstall(args []string) error {
 	fs := flag.NewFlagSet("install", flag.ExitOnError)
 	lan := fs.Bool("lan", false, "serve --lan: also listen on this machine's private LAN/Tailscale addresses")
+	anyAddr := fs.Bool("any-address", false, "serve --any-address: RISKY, listen on every address, public ones too (docs/security.md)")
 	var addrs []string
 	fs.Func("addr", "serve --addr, repeatable", func(v string) error { addrs = append(addrs, v); return nil })
 	binary := fs.String("binary", "", "the switchboard binary to install (default: this one)")
@@ -168,7 +169,7 @@ func cmdInstall(args []string) error {
 	takeover := fs.Bool("takeover", false, "stop a server started by hand (SIGTERM, graceful) instead of refusing")
 	uninstall := fs.Bool("uninstall", false, "unload and remove the service instead (same as switchboard uninstall)")
 	fs.Usage = func() {
-		fmt.Fprintln(os.Stderr, "usage: switchboard install [--lan] [--addr A]... [--binary PATH] [--no-copy] [--log FILE] [--dry-run] [--takeover] [-- SERVE-FLAGS...]")
+		fmt.Fprintln(os.Stderr, "usage: switchboard install [--lan | --any-address] [--addr A]... [--binary PATH] [--no-copy] [--log FILE] [--dry-run] [--takeover] [-- SERVE-FLAGS...]")
 		fs.PrintDefaults()
 	}
 	_ = fs.Parse(args)
@@ -176,8 +177,15 @@ func cmdInstall(args []string) error {
 		return runUninstall(*dry)
 	}
 	serveArgs := []string{}
+	if *lan && *anyAddr {
+		return errors.New("--any-address already listens on every address: drop --lan")
+	}
 	if *lan {
 		serveArgs = append(serveArgs, "--lan")
+	}
+	if *anyAddr {
+		warnAnyAddress(os.Stdout)
+		serveArgs = append(serveArgs, "--any-address")
 	}
 	addr := defaultAddr
 	for i, a := range addrs {
