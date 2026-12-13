@@ -131,17 +131,24 @@ reset for the next run.
 
 ## The channel's side (phase 3)
 
-A channel session can't reach the server (docs/channels.md, Isolation).
-Its replies already go through its outbox (`switchboard speak` appends to
-`/switchboard/outbox.jsonl`), so its task tools do too
-(`internal/server/plantools.go`, `containers/*/switchboard`, the same file
-in both images):
+Local workers use the same `switchboard` script for replies and task tools
+(`containers/*/switchboard`, `internal/server/plantools.go`). Containers
+mount the session folder at `/switchboard`. On the host the server installs
+the embedded script first on the worker's PATH and sets
+`SWITCHBOARD_OUTBOX` to the session's own `outbox/outbox.jsonl`. The
+script needs `python3` on PATH. Host permissions for `speak`, `plan`,
+`step`, `notes` and `history` are set by `sb-relay` for each harness.
 
-- the command appends `{"plan_tool": {"id", "op", ...}}` to the outbox;
-- the server reads it with the replies (`readOutboxLocked`) and answers in
-  `/switchboard/replies/<id>.json` (world-readable, like `in.jsonl`);
-- the command waits for that file (30 s at most), prints its text and
-  removes it.
+- The command appends `{"plan_tool": {"id", "op", ...}}` to the outbox.
+- The server reads it alongside spoken replies (`readOutboxLocked`) and
+  writes `replies/<id>.json` next to the outbox file.
+- The command waits up to 30 seconds, prints the answer and removes it.
+
+Deploy the server and `sb-relay` together. On restart, the server retires
+host channel workers that predate the shim. It requeues an unfinished
+planning message if the plan is still empty and has never run. Other
+delivered work finishes first. The next queued message starts a new worker.
+Completed messages stay complete.
 
 | Command | Tool | What |
 |---|---|---|

@@ -62,8 +62,8 @@ type Session struct {
 	PromptTxt string `json:"prompt_text,omitempty"` // what it says on screen
 	Primed    bool   `json:"primed"`                // standing instruction already sent
 	ExitCode  string `json:"exit_code,omitempty"`
-	// Container sessions: the container's name, and the outbox folder its
-	// `switchboard speak` writes to (read up to OutboxRead bytes).
+	// Local workers share an outbox with the server, read up to OutboxRead bytes.
+	legacyHost bool   // reattached without the session's switchboard shim
 	Container  string `json:"container,omitempty"`
 	Outbox     string `json:"outbox,omitempty"`
 	OutboxRead int64  `json:"outbox_read,omitempty"`

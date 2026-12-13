@@ -110,11 +110,28 @@ func TestHostOpenCodePermissions(t *testing.T) {
 			if err := json.NewDecoder(req.Body).Decode(&body); err != nil {
 				t.Fatal(err)
 			}
+			allows := map[string]bool{}
+			for _, action := range []string{"shell", "bash"} {
+				for _, op := range []string{"plan", "step", "notes", "history", "speak"} {
+					allows[action+":switchboard "+op] = true
+					allows[action+":switchboard "+op+" *"] = true
+				}
+			}
 			asks := map[string]bool{}
 			for _, rule := range body.Permissions {
+				if rule.Effect == "allow" {
+					key := rule.Action + ":" + rule.Resource
+					if !allows[key] {
+						t.Fatalf("unexpected allow: %s", key)
+					}
+					delete(allows, key)
+				}
 				if rule.Effect == "ask" {
 					asks[rule.Action+":"+rule.Resource] = true
 				}
+			}
+			if len(allows) > 0 {
+				t.Fatalf("missing allows: %v", allows)
 			}
 			if !asks["shell:rm *"] || !asks["external_directory:*"] || asks["shell:*"] != strict || asks["edit:*"] != strict || asks["webfetch:*"] != strict {
 				t.Fatalf("strict=%v, rules=%v", strict, asks)

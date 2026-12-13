@@ -44,6 +44,11 @@ func tool(t *testing.T, s *Server, sess Session, args ...string) (string, error)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, "sh", append([]string{script}, args...)...)
 	cmd.Env = append(os.Environ(), "SWITCHBOARD_OUTBOX="+filepath.Join(sess.Outbox, "outbox.jsonl"))
+	return runTool(t, s, sess, cmd)
+}
+
+func runTool(t *testing.T, s *Server, sess Session, cmd *exec.Cmd) (string, error) {
+	t.Helper()
 	var wg sync.WaitGroup
 	done := make(chan struct{})
 	wg.Add(1)
@@ -248,5 +253,156 @@ func TestWorkerImagesShareTheCommand(t *testing.T) {
 	c, _ := os.ReadFile(filepath.Join("..", "..", "containers", "codex", "switchboard"))
 	if len(a) == 0 || string(a) != string(b) || string(a) != string(c) {
 		t.Fatal("worker switchboard scripts differ")
+	}
+}
+
+func hostPlanning(t *testing.T, name string) (*Server, *relayHost, Task, Session) {
+	t.Helper()
+	s, _, _ := newHarnessServer(t)
+	h := &relayHost{fakeHost: newFakeHost()}
+	s.cfg.Host = h
+	bin := t.TempDir()
+	t.Setenv("PATH", bin+":"+os.Getenv("PATH"))
+	s.cfg.Exe = filepath.Join(bin, "switchboard")
+	for _, file := range []string{"sb-relay", name, "switchboard"} {
+		if err := os.WriteFile(filepath.Join(bin, file), []byte(`#!/bin/sh
+case "${0##*/} $*" in
+  "switchboard "*) echo "unknown command $1"; exit 2 ;;
+  *" --version") echo 1 ;;
+  "claude auth status") echo '{"loggedIn":true}' ;;
+  "opencode auth list") echo '1 credential' ;;
+  "codex login status") echo 'Logged in' ;;
+esac
+`), 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := s.SetSettings(Settings{Isolation: isolationHost}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.CreateChannel("ops", t.TempDir(), "", name, luiz); err != nil {
+		t.Fatal(err)
+	}
+	p, err := s.CreatePlan(PlanSpec{Channel: "ops", Title: "Nightly"}, luiz)
+	if err != nil {
+		t.Fatal(err)
+	}
+	msg, err := s.SendPlanMessage(p.ID, "plan the backup", false, false, luiz)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tick(s)
+	sess := channelSession(t, s, "ops")
+	appendRaw(t, sess, `{"n":1,"kind":"ready","session":"thread"}`)
+	tick(s)
+	if got := mustTask(t, s, msg.ID); got.Status != TaskRunning {
+		t.Fatalf("planning message: %+v", got)
+	}
+	return s, h, msg, sess
+}
+
+func TestHostChannelPlanTools(t *testing.T) {
+	if _, err := exec.LookPath("python3"); err != nil {
+		t.Skip("no python3")
+	}
+	for _, name := range []string{"claude", "codex", "opencode"} {
+		t.Run(name, func(t *testing.T) {
+			s, h, msg, sess := hostPlanning(t, name)
+			for _, tc := range []struct{ command, want string }{
+				{"plan", msg.Plan},
+				{`plan edit add "back up" --why "requested"`, "added step s1"},
+				{"plan", "s1 back up"},
+				{"history --rev 1", "created the task"},
+				{"step start", "Started run 1"},
+				{"notes", "No new notes."},
+				{"speak 'starting it'", "said."},
+			} {
+				ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+				cmd := exec.CommandContext(ctx, "/bin/sh", "-c", "switchboard "+tc.command)
+				cmd.Dir = h.dir
+				for key, value := range h.env {
+					cmd.Env = append(cmd.Env, key+"="+value)
+				}
+				out, err := runTool(t, s, sess, cmd)
+				cancel()
+				if err != nil || !strings.Contains(out, tc.want) {
+					t.Fatalf("%s: %v %s", tc.command, err, out)
+				}
+			}
+		})
+	}
+}
+
+func TestHostPlanningRestart(t *testing.T) {
+	s, h, msg, old := hostPlanning(t, "claude")
+	// Simulate a pre-upgrade worker with an empty plan blocked on Bash.
+	shim := filepath.Join(filepath.Dir(old.Log), "bin", "switchboard")
+	if err := os.Rename(shim, shim+".old"); err != nil {
+		t.Fatal(err)
+	}
+	appendRaw(t, old, `{"n":2,"kind":"event","event":{"type":"control_request","request_id":"r","request":{"subtype":"can_use_tool","tool_name":"Bash","input":{"command":"switchboard plan"},"tool_use_id":"tool"}}}`)
+	tick(s)
+	if got := mustTask(t, s, msg.ID); got.Status != TaskWaiting {
+		t.Fatal(got.Status)
+	}
+	restart := func(s *Server) *Server {
+		s.StopVocab()
+		next, err := New(s.cfg)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(next.StopVocab)
+		tick(next)
+		return next
+	}
+	s = restart(s)
+	fresh := channelSession(t, s, "ops")
+	if fresh.ID == old.ID || !h.gone[old.Terminal] || h.env["SWITCHBOARD_OUTBOX"] != filepath.Join(fresh.Outbox, "outbox.jsonl") {
+		t.Fatal("legacy worker was not replaced")
+	}
+	appendRaw(t, fresh, `{"n":1,"kind":"ready","session":"new"}`)
+	tick(s)
+	if got := mustTask(t, s, msg.ID); got.Session != fresh.ID || got.Status != TaskRunning || got.Plan != msg.Plan {
+		t.Fatalf("planning message: %+v", got)
+	}
+	s = restart(s)
+	if channelSession(t, s, "ops").ID != fresh.ID {
+		t.Fatal("replaced an upgraded worker twice")
+	}
+}
+
+func TestHostRestartDrainsDeliveredWork(t *testing.T) {
+	s, h, msg, old := hostPlanning(t, "claude")
+	text := "already planned"
+	if _, err := s.EditPlan(msg.Plan, PlanEdit{Op: RevAdd, Text: &text}, luiz); err != nil {
+		t.Fatal(err)
+	}
+	shim := filepath.Join(filepath.Dir(old.Log), "bin", "switchboard")
+	if err := os.Rename(shim, shim+".old"); err != nil {
+		t.Fatal(err)
+	}
+	s.StopVocab()
+	next, err := New(s.cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(next.StopVocab)
+	tick(next)
+	if h.gone[old.Terminal] || mustTask(t, next, msg.ID).Status != TaskRunning {
+		t.Fatal("interrupted work with existing steps")
+	}
+	if _, err := next.Speak(old.ID, "finished"); err != nil {
+		t.Fatal(err)
+	}
+	tick(next)
+	if !h.gone[old.Terminal] || mustTask(t, next, msg.ID).Status != TaskDone {
+		t.Fatal("legacy worker did not retire after completion")
+	}
+	if _, err := next.SendPlanMessage(msg.Plan, "what next?", false, false, luiz); err != nil {
+		t.Fatal(err)
+	}
+	tick(next)
+	if fresh := channelSession(t, next, "ops"); fresh.ID == old.ID || h.env["SWITCHBOARD_OUTBOX"] != filepath.Join(fresh.Outbox, "outbox.jsonl") {
+		t.Fatal("next message did not get an upgraded worker")
 	}
 }

@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"switchboard/containers"
 	"switchboard/internal/agent"
 	"switchboard/internal/node"
 )
@@ -151,6 +152,26 @@ func (s *Server) launchHostWorker(sess *Session, def *agent.Def, env map[string]
 	if err := os.WriteFile(filepath.Join(sess.Outbox, "in.jsonl"), nil, 0600); err != nil {
 		return err
 	}
+	// Keep the shim outside the relay's I/O directory. It resolves replies
+	// relative to SWITCHBOARD_OUTBOX, just as it does in the images.
+	bin := filepath.Join(filepath.Dir(sess.Log), "bin")
+	if err := os.MkdirAll(bin, 0700); err != nil {
+		return err
+	}
+	if err := os.WriteFile(filepath.Join(bin, "switchboard"), containers.WorkerTool, 0700); err != nil {
+		return err
+	}
+	env["PATH"] = bin + string(os.PathListSeparator) + env["PATH"]
+	env["SWITCHBOARD_OUTBOX"] = filepath.Join(sess.Outbox, "outbox.jsonl")
+	// Codex needs the sandbox write targets to exist at thread start.
+	if def.Name == "codex" {
+		if err := os.WriteFile(env["SWITCHBOARD_OUTBOX"], nil, 0600); err != nil {
+			return err
+		}
+		if err := os.MkdirAll(filepath.Join(sess.Outbox, "replies"), 0700); err != nil {
+			return err
+		}
+	}
 	argv := []string{s.hostRelay(), def.Name, "--dir", sess.Dir, "--io", sess.Outbox}
 	if def.Structured != nil && len(def.Structured.Ask) > 0 {
 		argv = append(argv, "--ask", strings.Join(def.Structured.Ask, ","))
@@ -159,4 +180,45 @@ func (s *Server) launchHostWorker(sess *Session, def *agent.Def, env map[string]
 		argv = append(argv, "--port", "0")
 	}
 	return s.startTerminal(sess, sess.Dir, env, argv)
+}
+
+// upgradeHostChannelLocked returns true if the old session ended. Check
+// the actual launch artifacts, since isolation settings can change later.
+func (s *Server) upgradeHostChannelLocked(sess *Session) bool {
+	if sess.Channel == "" || sess.Container != "" || sess.Outbox == "" || !known(sess.Agent) {
+		return false
+	}
+	if _, err := os.Stat(filepath.Join(filepath.Dir(sess.Log), "bin", "switchboard")); !os.IsNotExist(err) {
+		return false
+	}
+	sess.legacyHost = true
+	// Honor replies that arrived while the server was away before retrying.
+	s.readOutboxLocked(sess)
+	s.pumpLocked(sess)
+	return s.retireLegacyHostLocked(sess)
+}
+
+// A surviving relay cannot inherit a new PATH or permission rules. Retry
+// only the planning turn for a still-empty plan. Let other delivered work
+// finish before retiring the worker, especially steps with side effects.
+func (s *Server) retireLegacyHostLocked(sess *Session) bool {
+	t := s.runningTaskLocked(sess.ID)
+	if t != nil {
+		if t.Plan == "" || t.Run != "" {
+			return false
+		}
+		p, err := s.findPlanLocked(t.Plan)
+		if err != nil || len(p.Steps) != 0 || p.RunSeq != 0 {
+			return false
+		}
+	}
+	if err := s.cfg.Host.Kill(sess.Terminal); err != nil {
+		return false
+	}
+	if t != nil {
+		// endSession returns queued messages to the channel in order.
+		t.Status, t.Started, t.sawBusy = TaskQueued, nil, false
+	}
+	s.endSession(sess, SessExited, "", TaskFailed, "restarting host worker with channel tools")
+	return true
 }

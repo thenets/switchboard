@@ -61,6 +61,10 @@ func claudeArgs(session, model string, ask []string) []string {
 		argv = append(argv, "--model", model)
 	}
 	if os.Getenv("SWITCHBOARD_HOST_WORKER") == "1" {
+		argv = append(argv, "--allowedTools")
+		for _, op := range workerCommands {
+			argv = append(argv, "Bash(switchboard "+op+":*)")
+		}
 		if len(ask) == 0 {
 			return append(argv, "--permission-mode", "acceptEdits")
 		}
@@ -234,6 +238,13 @@ func (c *claudeRelay) read(out io.Reader) {
 			continue
 		case "control_request":
 			if head.Request.Subtype == "can_use_tool" {
+				// An explicit ask for all Bash takes precedence over allowedTools.
+				cmd, _ := head.Request.Input["command"].(string)
+				if head.Request.ToolName == "Bash" && hostTool(cmd) {
+					if err := c.answer(head.RequestID, map[string]any{"behavior": "allow", "updatedInput": head.Request.Input}); err == nil {
+						continue
+					}
+				}
 				c.askedMu.Lock()
 				c.asked[head.RequestID] = head.Request.Input
 				c.askedMu.Unlock()
@@ -327,8 +338,7 @@ func (c *claudeRelay) do(line []byte) {
 			answer = map[string]any{"behavior": "deny", "message": "Luiz said no to this."}
 			decision = "reject"
 		}
-		err = c.send(map[string]any{"type": "control_response", "response": map[string]any{
-			"subtype": "success", "request_id": cmd.Request, "response": answer}})
+		err = c.answer(cmd.Request, answer)
 		out["request"], out["decision"] = cmd.Request, decision
 	case "stop_shell":
 		err = c.send(map[string]any{"type": "control_request", "request_id": "sb-" + cmd.ID,
@@ -341,4 +351,9 @@ func (c *claudeRelay) do(line []byte) {
 		out["error"] = err.Error()
 	}
 	c.write(out)
+}
+
+func (c *claudeRelay) answer(id string, answer map[string]any) error {
+	return c.send(map[string]any{"type": "control_response", "response": map[string]any{
+		"subtype": "success", "request_id": id, "response": answer}})
 }

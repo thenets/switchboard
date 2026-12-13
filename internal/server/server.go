@@ -294,6 +294,9 @@ func New(cfg Config) (*Server, error) {
 			sess.Status, sess.Prompt, sess.PromptTxt = SessStarting, "", ""
 			if sess.structured() {
 				s.restoreStructuredLocked(sess) // from its journal instead
+				if s.upgradeHostChannelLocked(sess) {
+					continue
+				}
 			}
 			s.emit(Event{Type: "session.reattached", Session: sess.ID})
 		}
@@ -963,9 +966,7 @@ func (s *Server) speakLocked(sess *Session, r Reply) string {
 	return taskID
 }
 
-// readOutboxLocked turns new lines of a container session's outbox
-// ({"text": ...} per line, written by `switchboard speak` in the container)
-// into replies.
+// readOutboxLocked handles replies and tool calls from a local worker.
 func (s *Server) readOutboxLocked(sess *Session) {
 	if sess.Outbox == "" {
 		return

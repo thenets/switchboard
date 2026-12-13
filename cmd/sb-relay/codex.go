@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/exec"
 	"os/signal"
+	"path/filepath"
 	"strings"
 	"sync"
 	"syscall"
@@ -164,9 +165,12 @@ func (c *codexRelay) receive(line []byte) error {
 		Error  *json.RawMessage
 		Result struct{ Thread, Turn struct{ ID string } }
 		Params struct {
-			ThreadID string
-			Turn     struct{ ID string }
-			Item     struct{ Type string }
+			ThreadID               string
+			Command                string
+			AdditionalPermissions  *json.RawMessage
+			NetworkApprovalContext *json.RawMessage
+			Turn                   struct{ ID string }
+			Item                   struct{ Type string }
 		}
 	}
 	if json.Unmarshal(line, &msg) != nil {
@@ -189,11 +193,26 @@ func (c *codexRelay) receive(line []byte) error {
 				return err
 			}
 			params := map[string]any{"cwd": c.dir, "ephemeral": true, "approvalPolicy": "on-request", "sandbox": "workspace-write"}
+			config := map[string]any{}
 			if c.ask {
 				params["approvalPolicy"], params["sandbox"] = "untrusted", "read-only"
 			} else {
 				// ThreadStartParams.config takes Codex config keys (0.177.4).
-				params["config"] = map[string]any{"sandbox_workspace_write": map[string]bool{"network_access": true}}
+				workspace := map[string]any{"network_access": true}
+				if os.Getenv("SWITCHBOARD_HOST_WORKER") == "1" {
+					// Only tool I/O, never the relay's in.jsonl or raw.jsonl.
+					workspace["writable_roots"] = []string{filepath.Join(c.io, "outbox.jsonl"), filepath.Join(c.io, "replies")}
+				}
+				config["sandbox_workspace_write"] = workspace
+			}
+			if os.Getenv("SWITCHBOARD_HOST_WORKER") == "1" {
+				// A login shell can put the real CLI ahead of the shim.
+				config["allow_login_shell"] = false
+				config["shell_environment_policy"] = map[string]any{"set": map[string]string{
+					"PATH": os.Getenv("PATH"), "SWITCHBOARD_OUTBOX": filepath.Join(c.io, "outbox.jsonl")}}
+			}
+			if len(config) > 0 {
+				params["config"] = config
 			}
 			return c.enc.Encode(map[string]any{"id": "start", "method": "thread/start", "params": params})
 		case "start":
@@ -220,6 +239,10 @@ func (c *codexRelay) receive(line []byte) error {
 		}
 		if msg.Params.ThreadID != c.session {
 			return c.enc.Encode(map[string]any{"id": msg.ID, "result": map[string]string{"decision": "decline"}})
+		}
+		if msg.Method == "item/commandExecution/requestApproval" && msg.Params.AdditionalPermissions == nil &&
+			msg.Params.NetworkApprovalContext == nil && hostTool(msg.Params.Command) {
+			return c.enc.Encode(map[string]any{"id": msg.ID, "result": map[string]string{"decision": "accept"}})
 		}
 		// Match the JSON spelling written by relay.write (e.g. & becomes \u0026).
 		key, err := json.Marshal(msg.ID)

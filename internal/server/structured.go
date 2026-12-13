@@ -393,6 +393,10 @@ func (s *Server) commandLocked(sess *Session, c native.Command) error {
 // observeStructuredLocked is Tick's check of a structured session: it
 // delivers the next queued task once the stream says the session is idle.
 func (s *Server) observeStructuredLocked(sess *Session) {
+	if sess.legacyHost {
+		s.retireLegacyHostLocked(sess)
+		return
+	}
 	if sess.Status != SessIdle || s.runningTaskLocked(sess.ID) != nil {
 		return
 	}
