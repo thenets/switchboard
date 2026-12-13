@@ -161,10 +161,12 @@ type Sandbox interface {
 
 // Server holds the registry and drives sessions.
 type Server struct {
-	cfg  Config
-	mu   sync.Mutex
-	reg  *registry
-	subs map[chan Event]struct{}
+	cfg Config
+	mu  sync.Mutex
+	// routes is every pattern Handler registered (Routes).
+	routes []string
+	reg    *registry
+	subs   map[chan Event]struct{}
 	// dirty marks a registry change that emitted no event.
 	dirty bool
 

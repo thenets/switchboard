@@ -37,7 +37,14 @@ type callerKey struct{}
 // speaks TLS (cmd/switchboard).
 func (s *Server) Handler() http.Handler {
 	m := http.NewServeMux()
+	var routes []string
+	defer func() {
+		s.mu.Lock()
+		s.routes = routes
+		s.mu.Unlock()
+	}()
 	handle := func(pattern string, need right, fn http.HandlerFunc) {
+		routes = append(routes, pattern)
 		m.HandleFunc(pattern, s.cfg.Limits.limit(pattern, func(w http.ResponseWriter, r *http.Request) {
 			if need != public {
 				c, err := s.caller(r)
@@ -734,6 +741,14 @@ func (s *Server) Handler() http.Handler {
 		reply(w, map[string]string{"role": string(c.Role), "device": c.Device, "name": c.Name}, nil)
 	})
 	return m
+}
+
+// Routes are the patterns the last Handler registered ("GET /sessions"),
+// for tests that walk every route.
+func (s *Server) Routes() []string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return append([]string(nil), s.routes...)
 }
 
 func (s *Server) auth() *auth.Store { return s.cfg.Auth }
