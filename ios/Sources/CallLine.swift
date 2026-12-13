@@ -79,7 +79,8 @@ final class ServerLine: Line {
                 cont.yield(.taskOpened(task: task.id))
             }
             for task in replied where !history!.contains(task.id) {
-                cont.yield(.reply(task: task.id, text: task.reply!))
+                // Said as read aloud (TN-492): the spoken form, else the reply.
+                cont.yield(.reply(task: task.id, text: task.said ?? task.reply!))
             }
             if let main = sessions.first(where: { $0.id == mainID }) {
                 cont.yield(.mainBusy(main.status == "busy"))

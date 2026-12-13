@@ -81,6 +81,10 @@ enum ChatLine: Identifiable, Equatable {
     case sent(id: String, agent: String, title: String, session: String, detail: SentDetail)
     case needs(id: String, title: String, session: String?)
     case card(id: String, text: String, voice: Bool)
+    /// A channel's answer under its tag in the main chat (TN-492): open
+    /// while it is the latest item, folded to one line once a newer bubble
+    /// is below it (a tap opens it again).
+    case answer(id: String, text: String, open: Bool)
     case status(id: String, text: String, busy: Bool)
     case chips(id: String, session: String, start: Bool)
 
@@ -88,11 +92,11 @@ enum ChatLine: Identifiable, Equatable {
         switch self {
         case .day(let d): "day-\(d)"
         case .tag(let id, _, _), .label(let id, _), .user(let id, _, _), .sent(let id, _, _, _, _), .needs(let id, _, _),
-             .card(let id, _, _), .status(let id, _, _), .chips(let id, _, _): id
+             .card(let id, _, _), .answer(let id, _, _), .status(let id, _, _), .chips(let id, _, _): id
         }
     }
 
-    enum Kind { case day, tag, label, user, sent, needs, card, status, chips }
+    enum Kind { case day, tag, label, user, sent, needs, card, answer, status, chips }
     var kind: Kind {
         switch self {
         case .day: .day
@@ -102,6 +106,7 @@ enum ChatLine: Identifiable, Equatable {
         case .sent: .sent
         case .needs: .needs
         case .card: .card
+        case .answer: .answer
         case .status: .status
         case .chips: .chips
         }
@@ -127,7 +132,7 @@ enum ChatLine: Identifiable, Equatable {
         case (.card, .chips), (.status, .chips): return Theme.space16
         case (_, .tag), (_, .needs): return Theme.space16
         case (.user, _): return Theme.space16
-        case (.card, .user), (.status, .user), (.chips, .user): return Theme.space24
+        case (.card, .user), (.answer, .user), (.status, .user), (.chips, .user): return Theme.space24
         default: return Theme.gapMessages
         }
     }
@@ -143,7 +148,10 @@ enum ChatBuilder {
     }
 
     /// The main chat: the main session's own tasks, and the work it routed
-    /// to channels under each channel's tag.
+    /// to channels under each channel's tag (TN-492): a channel's answer is
+    /// a card, open while it is the latest item and folded once a newer
+    /// bubble is below it; a channel still working shows no tag yet, only
+    /// in one status line at the end ("Waiting on #vita and #atreonova").
     static func main(tasks: [ChatTask], routed: [ChatTask], channels: [String: String],
                      sessions: [String: AgentSession]) -> [ChatLine] {
         let all = (tasks + routed).enumerated().sorted { a, b in
@@ -154,20 +162,51 @@ enum ChatBuilder {
         }.map(\.element)
         var out: [ChatLine] = []
         var lastDay: String?
+        var waitingOn: [String] = []
         for t in all {
+            let name = t.channel.flatMap { $0.isEmpty ? nil : (channels[$0] ?? $0) }
+            if let name, t.open, t.status != "waiting", sessions[t.session]?.status != "waiting" {
+                if !waitingOn.contains(name) { waitingOn.append(name) }
+                continue
+            }
             if let d = t.date {
                 let label = dayLabel(d)
                 if label != lastDay { out.append(.day(label)); lastDay = label }
             }
-            if let ch = t.channel, !ch.isEmpty {
-                out.append(.tag(id: "tag-\(t.id)", channel: channels[ch] ?? ch, channelID: ch))
-                appendAnswer(t, sessions: sessions, into: &out)
+            if let name, let ch = t.channel {
+                out.append(.tag(id: "tag-\(t.id)", channel: name, channelID: ch))
+                if t.status == "done", let reply = t.shownReply, !reply.isEmpty {
+                    out.append(.answer(id: "a-\(t.id)", text: reply, open: false))
+                } else {
+                    appendAnswer(t, sessions: sessions, into: &out)
+                }
             } else {
                 if !t.text.isEmpty { out.append(.user(id: "u-\(t.id)", text: t.text, voice: t.spoken)) }
                 appendAnswer(t, sessions: sessions, into: &out)
             }
         }
+        // Open while nothing newer (a bubble or card) is below it.
+        var newer = false
+        for i in out.indices.reversed() {
+            switch out[i] {
+            case .answer(let id, let text, _):
+                out[i] = .answer(id: id, text: text, open: !newer)
+                newer = true
+            case .user, .card: newer = true
+            default: break
+            }
+        }
+        if !waitingOn.isEmpty {
+            out.append(.status(id: "waiting", text: waitingLine(waitingOn), busy: true))
+        }
         return out
+    }
+
+    /// "Waiting on #vita", "… #vita and #atreonova", "… #a, #b and #c".
+    static func waitingLine(_ names: [String]) -> String {
+        let tags = names.map { "#" + $0 }
+        let list = tags.count < 2 ? tags.joined() : tags.dropLast().joined(separator: ", ") + " and " + tags.last!
+        return "Waiting on " + list
     }
 
     /// A channel's chat: what was sent, where it went, what came back.
@@ -359,6 +398,8 @@ struct ChatScreen: View {
     @State private var atBottom = true
     /// The "Sent to" row whose message Details sheet is open.
     @State private var details: SentRow?
+    /// Channel answers he tapped open: they stay open (TN-492).
+    @State private var unfolded: Set<String> = []
 
     /// Where the floating card rests (screen y): under each screen's header.
     static let floatTopMain: CGFloat = 152
@@ -513,6 +554,11 @@ struct ChatScreen: View {
             NeedsRow(title: title) { if let session { open(Route(id: session)) } }
         case .card(_, let text, let voice):
             ReplyCard(text: text, voice: voice)
+        case .answer(let id, let text, let open):
+            AnswerCard(text: text, open: open || unfolded.contains(id)) {
+                withAnimation(Motion.fade) { _ = unfolded.insert(id) }
+            }
+            .accessibilityIdentifier("answer-\(id)")
         case .status(_, let text, let busy):
             HStack(spacing: Theme.space8) {
                 if busy { ProgressView().controlSize(.small).tint(Theme.textSecondary) }
@@ -599,6 +645,14 @@ struct ChatScreen: View {
     // MARK: data
 
     private func load() async {
+        if current == nil, let stage = ChatDemo.answersStage {
+            // SB_MAIN_DEMO (screenshots, UI tests): the 08:15 call's main
+            // chat from sample tasks; nothing is asked of the server.
+            lines = ChatDemo.answers(stage)
+            loaded = true
+            error = nil
+            return
+        }
         do {
             let all = try await api.sessions()
             let byID = Dictionary(all.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
@@ -1014,6 +1068,50 @@ struct ReplyCard: View {
     }
 }
 
+/// A channel's answer in the main chat (TN-492): the full reply card while
+/// open, one line of it while folded; tapping a folded card opens it.
+struct AnswerCard: View {
+    let text: String
+    let open: Bool
+    let toggle: () -> Void
+
+    var body: some View {
+        Group {
+            if open {
+                ReplyCard(text: text)
+            } else {
+                Button(action: toggle) {
+                    HStack(spacing: Theme.space8) {
+                        Text(Self.folded(text))
+                            .typeStyle(Typography.body)
+                            .foregroundStyle(Theme.textSecondary)
+                            .lineLimit(1)
+                            .truncationMode(.tail)
+                        Spacer(minLength: 0)
+                        Image(systemName: "chevron.down")
+                            .font(.system(size: 11, weight: .semibold))
+                            .foregroundStyle(Theme.textTertiary)
+                    }
+                    .padding(.horizontal, Theme.cardPadH).padding(.vertical, Theme.space12)
+                    .background(Theme.card, in: RoundedRectangle(cornerRadius: Theme.radiusCard, style: .continuous))
+                    .contentShape(RoundedRectangle(cornerRadius: Theme.radiusCard, style: .continuous))
+                }
+                .buttonStyle(.plain)
+                .accessibilityHint("Shows the whole answer")
+            }
+        }
+        .accessibilityValue(open ? "open" : "folded")
+    }
+
+    /// The folded line: the answer's first line, without Markdown marks.
+    nonisolated static func folded(_ text: String) -> String {
+        let first = text.split(separator: "\n").first.map(String.init) ?? text
+        let plain = (try? AttributedString(markdown: first, options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace)))
+            .map { String($0.characters) } ?? first
+        return plain.trimmingCharacters(in: .whitespaces)
+    }
+}
+
 /// "↳ Push and deploy" "↳ Not yet": answers in one tap (chat.md §3.8).
 struct QuickReplies: View {
     let options: [(String, Bool)]
@@ -1281,6 +1379,49 @@ enum ChatDemo {
                      reply: "OAuth sign-in for forge's MCP connectors is built and ready. Pushing it to forge's main needs your yes, because that deploys forge.thenets.org right away.\n\nAll checks pass except two older Go tests that can't run on that machine. Details are on [Connect forge to the DedNets console MCP](https://forge.thenets.org). Should I push it?",
                      created: at(5), channel: "demo", origin: "event"),
         ]
+    }
+}
+
+extension ChatDemo {
+    /// SB_MAIN_DEMO=waiting|answers|summary|newer: the main chat of the
+    /// 2026-12-13 08:15 call (TN-492), at each step: both channels working;
+    /// both answers in; main's spoken summary; a newer message of his.
+    static let answersStage: String? = {
+        #if DEBUG
+        ProcessInfo.processInfo.environment["SB_MAIN_DEMO"].flatMap { $0.isEmpty ? nil : $0 }
+        #else
+        nil
+        #endif
+    }()
+
+    static func answers(_ stage: String) -> [ChatLine] {
+        let now = Date()
+        func at(_ s: Double) -> String { ISO8601DateFormatter().string(from: now.addingTimeInterval(s - 120)) }
+        let answered = stage != "waiting"
+        var tasks = [
+            ChatTask(id: "m1", session: "main", text: "OK, I would like to know what the latest commit is on vita and atreonova.",
+                     status: "done", note: "result follows: both channels reporting", created: at(0), voice: true),
+        ]
+        let routed = [
+            ChatTask(id: "v", session: "w-vita", text: "Latest commit on the channel's branch, and is the tree clean?",
+                     status: answered ? "done" : "running",
+                     reply: answered ? "On branch `sb/vita`, the latest commit is `26dce8a`, by Luiz Felipe Costa on November 16th: Vita Videos session service calls startForeground before it stops itself. The tree is clean, no uncommitted changes." : nil,
+                     created: at(1), channel: "cv", origin: "main"),
+            ChatTask(id: "a", session: "w-atreo", text: "Latest commit on the channel's branch, and is the tree clean?",
+                     status: answered ? "done" : "running",
+                     reply: answered ? "On branch `sb/atreonova`, the latest commit is `6cf97dd`, by Luiz Costa on November 26th, fixing notifications parking mail after Citadel recovers. There is one uncommitted change, in `docs/palette-notes.md`." : nil,
+                     created: at(2), channel: "ca", origin: "main"),
+        ]
+        if stage == "summary" || stage == "newer" {
+            tasks.append(ChatTask(id: "m2", session: "main", text: "", status: "done",
+                                  reply: "Vita's latest commit is 26dce8a from November 16th, and AtreoNova's is 6cf97dd from November 26th, with one uncommitted change.",
+                                  created: at(20), voice: true))
+        }
+        if stage == "newer" {
+            tasks.append(ChatTask(id: "m3", session: "main", text: "Thanks. Can you commit that palette note on atreonova?",
+                                  status: "done", reply: "Done, it's committed on sb/atreonova.", created: at(40), voice: true))
+        }
+        return ChatBuilder.main(tasks: tasks, routed: routed, channels: ["cv": "vita", "ca": "atreonova"], sessions: [:])
     }
 }
 

@@ -105,6 +105,9 @@ struct AgentTask: Decodable, Identifiable, Hashable, Sendable {
     /// What the main session put on the screen with its spoken reply (logs,
     /// lists, diffs): shown under the reply, never read aloud.
     var details: String? = nil
+    /// The reply as read aloud, when it differs from `reply` (the written
+    /// form the screen shows; TN-492).
+    var spoken: String? = nil
     // Channel tasks (Channels.swift).
     var channel: String? = nil
     var origin: String? = nil
@@ -112,6 +115,12 @@ struct AgentTask: Decodable, Identifiable, Hashable, Sendable {
     var attempt: Int? = nil
     var started: String? = nil
     var retry_at: String? = nil
+
+    /// What was read aloud: the spoken form, else the reply.
+    var said: String? {
+        if let spoken, !spoken.isEmpty { return spoken }
+        return reply
+    }
 }
 
 /// One server event (`GET /events`): speak, task.<status>, session.prompt...
