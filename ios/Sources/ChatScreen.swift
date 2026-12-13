@@ -408,11 +408,8 @@ struct ChatScreen: View {
     /// nil: Everything (the main session's conversation).
     let channel: Channel?
 
-    /// SB_CHANNEL=<name or id> (UI tests, screenshots): show that channel
-    /// while Everything is selected.
-    @State private var hooked: Channel?
-    private static let hook = ProcessInfo.processInfo.environment["SB_CHANNEL"].flatMap { $0.isEmpty ? nil : $0 }
-    private var current: Channel? { channel ?? hooked }
+    /// The session the active call writes to, only in Everything.
+    let callSessionID: String?
 
     @Environment(\.openRoute) private var open
     @Environment(\.openChannel) private var openChannel
@@ -447,14 +444,14 @@ struct ChatScreen: View {
     /// The user bubble's fill: the main chat's as measured, a channel's
     /// from its colour (chat.md §7.5 item 6).
     private var bubbleFill: Color {
-        guard let current else { return Theme.bubbleUserMain }
-        return Theme.bubbleUser(for: Color(sidebarHex: SidebarStore.look(current).color))
+        guard let channel else { return Theme.bubbleUserMain }
+        return Theme.bubbleUser(for: Color(sidebarHex: SidebarStore.look(channel).color))
     }
 
     var body: some View {
         VStack(spacing: 0) {
-            HarnessCaption(api: api, channel: current?.id,
-                           sample: current == nil ? ChatDemo.answersStage != nil : current?.id == ChatDemo.channel.id)
+            HarnessCaption(api: api, channel: channel?.id,
+                           sample: channel == nil ? ChatDemo.answersStage != nil : channel?.id == ChatDemo.channel.id)
                 .padding(.horizontal, Theme.marginScreen)
                 .frame(maxWidth: .infinity)
                 .background(Theme.bg)
@@ -462,7 +459,8 @@ struct ChatScreen: View {
             ScrollViewReader { proxy in
                 ScrollView {
                     VStack(alignment: .leading, spacing: 0) {
-                        if loaded && lines.isEmpty && asks.isEmpty && stops.isEmpty && actions.isEmpty && pendingChannels.isEmpty {
+                        if callSessionID == nil && loaded && lines.isEmpty && asks.isEmpty
+                            && stops.isEmpty && actions.isEmpty && pendingChannels.isEmpty {
                             Text("Nothing here yet.")
                                 .typeStyle(Typography.callout)
                                 .foregroundStyle(Theme.textSecondary)
@@ -516,7 +514,6 @@ struct ChatScreen: View {
                     // New lines appear in one frame while pinned (chat.md §6.8).
                     if atBottom { withAnimation(Motion.instant) { proxy.scrollTo("bottom", anchor: .bottom) } }
                 }
-                .onChange(of: current?.id) { proxy.scrollTo("bottom", anchor: .bottom) }
                 .overlay(alignment: .bottomTrailing) {
                     if !atBottom {
                         ScrollToLatest { withAnimation(Motion.panel.animation) { proxy.scrollTo("bottom", anchor: .bottom) } }
@@ -527,10 +524,10 @@ struct ChatScreen: View {
             }
             .overlay {
                 FloatingSessions(api: api, workers: workers,
-                                 anchorTop: current == nil ? Self.floatTopMain : Self.floatTopChannel)
+                                 anchorTop: channel == nil ? Self.floatTopMain : Self.floatTopChannel)
             }
-            Composer(api: api, sessionID: current == nil ? mainID : nil, channelID: current?.id,
-                     placeholder: current == nil ? "Message Switchboard" : "Message") {
+            Composer(api: api, sessionID: channel == nil ? mainID : nil, channelID: channel?.id,
+                     placeholder: channel == nil ? "Message Switchboard" : "Message") {
                 await load()
             }
         }
@@ -559,16 +556,7 @@ struct ChatScreen: View {
                 }
             }
         }
-        .task(id: current?.id) {
-            lines = []
-            loaded = false
-            if channel == nil, hooked == nil, let name = Self.hook {
-                let all = (try? await api.channels()) ?? []
-                // "*": the first channel that isn't archived.
-                hooked = name == "demo" ? ChatDemo.channel
-                    : all.first { name == "*" ? !$0.isArchived : ($0.name == name || $0.id == name) }
-                if hooked != nil { return } // the task restarts for it
-            }
+        .task(id: callSessionID) {
             await poll(every: 1.5) { await load() }
         }
     }
@@ -690,7 +678,14 @@ struct ChatScreen: View {
     // MARK: data
 
     private func load() async {
-        if current == nil, let stage = ChatDemo.answersStage {
+        #if DEBUG
+        if ProcessInfo.processInfo.environment["SB_OFFLINE"] == "1", channel?.id.hasPrefix("sample-") == true {
+            lines = []
+            loaded = true
+            return
+        }
+        #endif
+        if channel == nil, let stage = ChatDemo.answersStage {
             // SB_MAIN_DEMO (screenshots, UI tests): the 08:15 call's main
             // chat from sample tasks; nothing is asked of the server.
             lines = ChatDemo.answers(stage)
@@ -701,7 +696,7 @@ struct ChatScreen: View {
         do {
             let all = try await api.sessions()
             let byID = Dictionary(all.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
-            if current?.id == ChatDemo.channel.id {
+            if channel?.id == ChatDemo.channel.id {
                 // SB_CHANNEL=demo: sample tasks (no channel on the server).
                 lines = ChatBuilder.channel(tasks: ChatDemo.tasks, sessions: ChatDemo.sessions)
                 sessions = ChatSessions(byID: ChatDemo.sessions.merging(byID) { a, _ in a })
@@ -710,7 +705,7 @@ struct ChatScreen: View {
                 stops = []
                 actions = []
                 pendingChannels = []
-            } else if let channel = current {
+            } else if let channel {
                 let tasks = try await api.chatChannelTasks(channel.id)
                 lines = ChatBuilder.channel(tasks: tasks, sessions: byID)
                 sessions = ChatSessions(byID: byID)
@@ -722,10 +717,11 @@ struct ChatScreen: View {
                 pendingChannels = []
             } else {
                 let main = all.first { $0.agent == "main" && $0.isLive } ?? all.first { $0.agent == "main" }
-                mainID = main?.id
+                let sessionID = callSessionID ?? main?.id
+                mainID = sessionID
                 sessions = ChatSessions(byID: byID)
-                guard let main else { lines = []; stops = []; actions = []; loaded = true; return }
-                async let t = api.chatTasks(session: main.id)
+                guard let sessionID else { lines = []; stops = []; actions = []; loaded = true; return }
+                async let t = api.chatTasks(session: sessionID)
                 async let r = api.chatChannelTasks("all")
                 async let c = api.channels()
                 async let q = api.actionRequests()
@@ -737,8 +733,8 @@ struct ChatScreen: View {
                 // Only main's own workers float here: a channel's float on its page.
                 workers = all.filter { $0.isLive && $0.agent != "main" && $0.channel == nil
                     && !($0.status == "waiting" && $0.prompt == "start") }
-                asks = all.filter { $0.id != main.id && $0.status == "waiting" && $0.prompt == "start" }
-                    + (main.status == "waiting" ? [main] : [])
+                asks = all.filter { $0.id != sessionID && $0.status == "waiting" && $0.prompt == "start" }
+                if let main = byID[sessionID], main.status == "waiting" { asks.append(main) }
                 stops = StopRequests.pending(all)
                 actions = ActionRequests.pending((try? await q) ?? [])
             }
@@ -1431,6 +1427,7 @@ extension ChatDemo {
     /// SB_MAIN_DEMO=waiting|answers|summary|newer: the main chat of the
     /// 2026-12-13 08:15 call (TN-492), at each step: both channels working;
     /// both answers in; main's spoken summary; a newer message of his.
+    /// SB_MAIN_DEMO=turn: one spoken question and reply with no channel dispatch.
     /// SB_MAIN_DEMO=long: a chat longer than the screen (TN-498).
     static let answersStage: String? = {
         #if DEBUG
@@ -1443,6 +1440,11 @@ extension ChatDemo {
     static func answers(_ stage: String) -> [ChatLine] {
         let now = Date()
         func at(_ s: Double) -> String { ISO8601DateFormatter().string(from: now.addingTimeInterval(s - 120)) }
+        if stage == "turn" {
+            let turn = ChatTask(id: "t2b6fbe", session: "main", text: "Which project?", status: "done",
+                                reply: "DedOTP.", voice: true)
+            return ChatBuilder.main(tasks: [turn], routed: [], channels: [:], sessions: [:])
+        }
         if stage == "long" {
             // TN-498: a chat longer than the screen, to scroll up in.
             let tasks = (0..<14).map { i in

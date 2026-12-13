@@ -274,7 +274,7 @@ struct Composer: View {
     }
     private var conversation: Bool {
         #if DEBUG
-        if demo?.isConversation == true { return true }
+        if demo?.isConversation == true { return talkingHere }
         #endif
         return voiceMode.active && talkingHere
     }

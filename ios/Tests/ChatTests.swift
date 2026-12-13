@@ -17,6 +17,27 @@ final class ChatTests: XCTestCase {
         return try! JSONDecoder().decode(AgentSession.self, from: data)
     }
 
+    func testMainTurnVisibleInChannelCall() {
+        let target = CallTarget.main("s615360")
+        let start = ChatVoice(channelID: "dedotp", target: target)
+        XCTAssertEqual(start, .returnToMain)
+        let everything = ChatVoice(channelID: nil, target: target)
+        XCTAssertEqual(everything.transcriptID, "s615360")
+        let turn = ChatTask(id: "t2b6fbe", session: "s615360", text: "Which project?", status: "done",
+                            reply: "DedOTP.", voice: true)
+        let lines = ChatBuilder.main(tasks: [turn].filter { $0.session == everything.transcriptID },
+                                     routed: [], channels: [:], sessions: [:])
+        XCTAssertEqual(lines.map(\.id), ["u-t2b6fbe", "c-t2b6fbe"])
+    }
+
+    func testBrowsingChannelDuringMainCallKeepsMainOutOfChannel() {
+        let browsing = ChatVoice(channelID: "dedotp", target: .main("m"))
+        XCTAssertEqual(browsing, .returnToMain)
+        XCTAssertNil(browsing.transcriptID)
+        XCTAssertEqual(ChatVoice(channelID: "dedotp", target: nil), .idle)
+        XCTAssertEqual(ChatVoice(channelID: "dedotp", target: .task(plan: "p", channel: "dedotp")), .idle)
+    }
+
     // MARK: gaps (chat.md §3.10)
 
     func testGapsFollowTheMeasurements() {

@@ -49,26 +49,39 @@ final class NavUITests: XCTestCase {
         XCTAssertFalse(app.buttons["Make"].exists, "no Make tab")
     }
 
-    /// In a channel (not only Everything) the conversation's controls stay
-    /// at the bottom, in the composer: no voice row at the top.
-    func testNoVoiceRowInAChannel() throws {
+    func testReturnToConversationFromEmptyChannel() {
         let app = XCUIApplication()
-        app.launchEnvironment = ["SB_VOICE_ROW": "1", "SB_TASKS_DEMO": "1", "SB_SAMPLE_CHANNELS": "1"]
+        app.launchEnvironment = ["SB_OFFLINE": "1", "SB_VOICE_ROW": "1",
+                                 "SB_COMPOSER_DEMO": "speaking", "SB_MAIN_DEMO": "turn", "SB_SAMPLE_CHANNELS": "1"]
         app.launch()
         let row = app.buttons["voiceRow"]
         let menu = app.buttons["Channels"].firstMatch
         XCTAssertTrue(menu.waitForExistence(timeout: 15))
         XCTAssertFalse(row.exists, "no row in Everything")
 
-        // A channel from the sidebar: still a chat, so no row on top.
+        let question = app.staticTexts.containing(NSPredicate(format: "label CONTAINS 'Which project?'")).firstMatch
+        let reply = app.staticTexts.containing(NSPredicate(format: "label CONTAINS 'DedOTP.'")).firstMatch
+        XCTAssertTrue(question.waitForExistence(timeout: 5))
         menu.tap()
         let dednets = app.buttons["sidebar-channel-dednets"]
         XCTAssertTrue(dednets.waitForExistence(timeout: 5))
         dednets.tap()
         XCTAssertTrue(app.descendants(matching: .any)["channelHeader"].firstMatch.waitForExistence(timeout: 5)
                       || app.staticTexts["dednets"].firstMatch.exists, "in the channel")
-        sleep(1)
-        XCTAssertFalse(row.exists, "no row at the top in a channel")
+        let empty = app.staticTexts["Nothing here yet."]
+        XCTAssertTrue(empty.waitForExistence(timeout: 5))
+        XCTAssertTrue(question.waitForNonExistence(timeout: 3))
+        XCTAssertFalse(reply.exists)
+        let orb = app.descendants(matching: .any)["voiceOrb"].firstMatch
+        XCTAssertTrue(orb.waitForNonExistence(timeout: 3))
+        XCTAssertTrue(row.waitForExistence(timeout: 5))
+        XCTAssertEqual(row.label, "Return to conversation")
+        row.tap()
+        XCTAssertTrue(question.waitForExistence(timeout: 5))
+        XCTAssertTrue(reply.waitForExistence(timeout: 5))
+        XCTAssertTrue(orb.waitForExistence(timeout: 3))
+        XCTAssertFalse(empty.exists)
+        XCTAssertTrue(row.waitForNonExistence(timeout: 3))
     }
 
     func testSidebarAndAccess() throws {

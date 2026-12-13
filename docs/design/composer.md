@@ -746,10 +746,10 @@ says why.
   unchosen ones stay `iconSecondary`. × dismisses it with the reverse of
   its entrance (down 19 pt and fade, `motion.fade`).
 - **Channels.** The voice button shows in a channel's composer too (§1,
-  133–144 s); the conversation is always with the main session. Until
-  `VoiceMode` lives at the app shell, a conversation started in a channel
-  shows the orb in that channel's composer; with the shell, that screen
-  shows the voice row instead.
+  133–144 s). Starting a conversation opens Everything, where the main
+  session receives and answers spoken turns. Browsing a channel during the
+  call shows the voice row with “Return to conversation” above the top bar.
+  The channel keeps its own history and receives typed messages.
 - **Add to chat.** The strip shows a small spinner and "Loading…"
   (`subhead`, `textSecondary`) for 600 ms, then fades to sample photos
   (`motion.fade`) at mixed aspect ratios (3:4, 4:3, 1:1, 9:16) 1 pt apart,

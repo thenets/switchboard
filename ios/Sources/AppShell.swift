@@ -5,6 +5,23 @@ import SwiftUI
 // the sidebar under the app card, the voice conversation that outlives
 // every screen, and how pages and covers are presented.
 
+/// A Main call follows its own session even if the list of live sessions changes.
+enum ChatVoice: Equatable {
+    case idle
+    case inMain(String)
+    case returnToMain
+
+    init(channelID: String?, target: CallTarget?) {
+        guard case let .main(id) = target else { self = .idle; return }
+        self = channelID == nil ? .inMain(id) : .returnToMain
+    }
+
+    var transcriptID: String? {
+        if case let .inMain(id) = self { return id }
+        return nil
+    }
+}
+
 /// The app's frame, after the reference recording: a top bar over the
 /// current tab, the tab bar at the bottom, and the sidebar underneath:
 /// opening it slides the app card to x 334, scaled 0.955, dimmed and
@@ -75,10 +92,15 @@ struct AppShell: View {
         return voice.active
     }
 
-    /// A chat is on screen, Everything or any channel: the conversation's
-    /// controls stay at the bottom, in its composer, not in the row on top.
+    private var chatVoice: ChatVoice {
+        #if DEBUG
+        if demoVoice, channel != nil { return .returnToMain }
+        #endif
+        return ChatVoice(channelID: channel?.id, target: voice.target)
+    }
+
     private var onMainChat: Bool {
-        tab == .chat && path.isEmpty
+        tab == .chat && path.isEmpty && chatVoice != .returnToMain
     }
 
     private func voiceRow<V: View>(_ v: V, shown: Bool) -> some View {
@@ -114,6 +136,18 @@ struct AppShell: View {
         }
         .background(Theme.bg.ignoresSafeArea())
         .environment(voice)
+        // Only a new call changes selection. Browsing during a call stays put.
+        .onChange(of: voice.target) {
+            if chatVoice == .returnToMain { backToMainChat() }
+        }
+        .task {
+            // Select the test channel once, through the same state as the sidebar.
+            guard channel == nil, let name = ProcessInfo.processInfo.environment["SB_CHANNEL"],
+                  !name.isEmpty else { return }
+            if name == "demo" { channel = ChatDemo.channel; return }
+            let all = (try? await api.channels()) ?? []
+            channel = all.first { name == "*" ? !$0.isArchived : ($0.name == name || $0.id == name) }
+        }
         .fullScreenCover(item: $access) { a in
             voiceRow(AccessSheet(api: api, pairing: pairing), shown: voiceActive)
                 .environment(voice)
@@ -292,7 +326,8 @@ struct AppShell: View {
             .overlay(alignment: .top) {
                 VStack(spacing: 0) {
                     if rowShown {
-                        VoiceRowSlot(voice: voice, onOpen: backToMainChat, onEnd: endVoice)
+                        VoiceRowSlot(voice: voice, onOpen: backToMainChat, onEnd: endVoice,
+                                     label: tab == .chat ? "Return to conversation" : "Voice mode is active")
                     }
                     topBar
                 }
@@ -398,10 +433,10 @@ struct AppShell: View {
     }
 
     private var chatScreen: some View {
-        ChatScreen(api: api, channel: channel)
-            // The conversation's controls show in every chat's composer,
-            // Everything and channels alike.
-            .environment(\.voiceInComposer, true)
+        ChatScreen(api: api, channel: channel, callSessionID: chatVoice.transcriptID)
+            // A late channel refresh must never replace Everything's transcript.
+            .id(channel?.id)
+            .environment(\.voiceInComposer, chatVoice != .returnToMain)
     }
 
     /// A channel's chat (from a "#channel ›" tag): back to the chat tab,

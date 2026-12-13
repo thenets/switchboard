@@ -394,6 +394,7 @@ struct ScrimTop: View {
 /// The in-chat voice bar's geometry at the top: a 250 pt glass pill, a
 /// mic disc and a × disc (`sizeComposer`), `space8` apart.
 struct VoiceRow: View {
+    let label: LocalizedStringKey
     let muted: Bool
     /// The conversation's state, shown by the mark at the pill's left.
     var state: MarkState = .idle
@@ -415,7 +416,7 @@ struct VoiceRow: View {
                         VoicePromptMark(state: shownState, level: level)
                             .frame(width: 26, height: 26)
                             .padding(.leading, 14)
-                        Text("Voice mode is active")
+                        Text(label)
                             .font(BrandFont.interface(14, relativeTo: .subheadline))
                             .foregroundStyle(Theme.textPrimary)
                             .lineLimit(1)
@@ -428,7 +429,7 @@ struct VoiceRow: View {
                     .composerGlass(Capsule(), interactive: true, id: .field)
                 }
                 .buttonStyle(ChromePress())
-                .accessibilityLabel("Voice mode is active")
+                .accessibilityLabel(Text(label))
                 .accessibilityHint("Shows the conversation")
                 .accessibilityIdentifier("voiceRow")
 
@@ -523,8 +524,10 @@ struct VoiceRowSlot: View {
     let onOpen: () -> Void
     let onEnd: () -> Void
 
+    var label: LocalizedStringKey = "Voice mode is active"
+
     var body: some View {
-        VoiceRow(muted: voice.call?.muted ?? false,
+        VoiceRow(label: label, muted: voice.call?.muted ?? false,
                  state: voice.call.map { MarkState(phase: $0.phase) } ?? .idle,
                  level: { voice.level(at: $0) },
                  onOpen: onOpen,
