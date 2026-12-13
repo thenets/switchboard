@@ -2,6 +2,9 @@ package agent
 
 import (
 	"os"
+	"os/exec"
+	"sort"
+	"strings"
 	"testing"
 )
 
@@ -93,5 +96,34 @@ func TestBusyLineWrappedInANarrowTerminal(t *testing.T) {
 	}
 	if defs["opencode"].Screen.MinCols != 70 || defs["claude"].Screen.MinCols != 80 {
 		t.Errorf("min_cols: opencode %d, claude %d", defs["opencode"].Screen.MinCols, defs["claude"].Screen.MinCols)
+	}
+}
+
+// The release workflow pushes the images the Makefile names (make
+// agent-images-push) and the server pulls the ones the key files name
+// (TN-493): they must be the same tags.
+func TestMakefileImagesMatchKeyFiles(t *testing.T) {
+	if _, err := exec.LookPath("make"); err != nil {
+		t.Skip("no make")
+	}
+	out, err := exec.Command("make", "-s", "-C", "../..", "print-images").Output()
+	if err != nil {
+		t.Fatal(err)
+	}
+	made := strings.Fields(string(out))
+	sort.Strings(made)
+	defs, err := LoadAll(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	var named []string
+	for _, d := range defs {
+		if d.Container != nil {
+			named = append(named, d.Container.Image)
+		}
+	}
+	sort.Strings(named)
+	if strings.Join(made, " ") != strings.Join(named, " ") {
+		t.Fatalf("Makefile images %v, key files %v", made, named)
 	}
 }

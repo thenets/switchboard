@@ -22,6 +22,8 @@ import (
 	"os/exec"
 	"os/signal"
 	"path/filepath"
+	"runtime"
+	"sort"
 	"strings"
 	"syscall"
 	"text/tabwriter"
@@ -86,8 +88,10 @@ Service (docs/production.md, step 2):
                                            systemd user unit (Linux), from a copy
                                            under ~/.local/share/switchboard/current;
                                            --takeover stops a server started by hand
-  uninstall [--dry-run]                    unload and remove it (state, logs and
-                                           sessions are kept)
+  uninstall [--dry-run] [--keep-binaries] [--purge [--yes]]
+                                           unload and remove it and the installed
+                                           versions (state, config, logs and
+                                           sessions are kept; --purge deletes them)
   doctor                                   check what the server needs; print the
                                            fixes to copy; exit 1 if a must-have is
                                            missing
@@ -204,11 +208,14 @@ Updates (docs/production.md "Step 7"):
   update [status] [--json]                 the running build, what the feed offers,
                                            why it is blocked, the last apply
   update check                             ask the release feed now
-  update apply [--yes] [--app-build N]     (owner) apply the offered update:
+  update apply [--yes] [--restart-anyway] [--app-build N]
+                                           (owner) apply the offered update:
                                            selftest, snapshot, swap, restart;
-                                           rolls back if not healthy in 60 s
+                                           rolls back if not healthy in 60 s;
+                                           asks again while sessions are busy
                                            (~/.config/switchboard/update.json:
-                                           channel, policy notify|auto|off)
+                                           policy notify|auto|off, source
+                                           github|dist, repo, channel)
 
 Backups (docs/production.md "Step 2: backup and restore"):
   backup [--out FILE] [--include-clones] [--include-secrets]
@@ -479,20 +486,37 @@ func serve(args []string) (err error) {
 	var sandbox server.Sandbox
 	sandboxCtx, endSandboxWait := context.WithCancel(context.Background())
 	defer endSandboxWait()
-	if *noSandbox {
+	sb, sbErr := host.SandboxFor(runtime.GOOS)
+	switch {
+	case *noSandbox:
 		// The firewall rules name one server port: a second server must not
 		// rewrite them under the real one.
 		slog.Info("--no-sandbox: container agents are off")
-	} else {
-		sb := host.DefaultSandbox()
+	case sbErr != nil:
+		slog.Warn("container agents are off", "why", sbErr)
+	default:
 		if _, port, err := net.SplitHostPort(local); err == nil {
 			fmt.Sscan(port, &sb.ServerPort) // the main session's one way in
 		}
+		// The release's agent images, pulled when missing (TN-493).
+		sb.Registry = host.ImageRegistry(version.ReleaseRepo)
+		var images []string
+		for _, d := range defs {
+			if d.Container != nil && d.Container.Image != "" {
+				images = append(images, d.Container.Image)
+			}
+		}
+		sort.Strings(images)
 		// Not fatal: Docker may still be starting (Colima after a login).
 		// It is retried with a backoff; container sessions refuse to start
 		// until then, and /health's docker check says why.
 		prepareSandbox(sandboxCtx, sb.Prepare, func() {
 			slog.Info("sandbox ready (LAN and Mac firewalled off)", "network", sb.Network)
+			go func() {
+				if err := sb.PullMissing(images, slog.Info); err != nil {
+					slog.Warn("agent images", "err", err)
+				}
+			}()
 		})
 		sandbox = sb
 	}

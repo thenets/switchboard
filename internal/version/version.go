@@ -26,7 +26,31 @@ var (
 	Version = "dev"
 	Commit  = ""
 	build   = "0" // a string: -X only sets strings
+	// ReleaseRepo is the GitHub repository ("owner/name") whose releases
+	// this build installs and updates from: the Makefile's RELEASE_REPO,
+	// and the repository itself in the release workflow. Unstamped, or
+	// still the placeholder, there is no release feed (ReleaseRepoSet).
+	ReleaseRepo = ""
 )
+
+// ReleaseRepoPlaceholder is RELEASE_REPO until the owner names the GitHub
+// repository (docs/install.md, "For the maintainer").
+const ReleaseRepoPlaceholder = "CHANGEME/switchboard"
+
+// ReleaseRepoSet says whether repo names a real GitHub repository: not
+// empty, not the placeholder, "owner/name".
+func ReleaseRepoSet(repo string) bool {
+	owner, name, ok := strings.Cut(repo, "/")
+	if !ok || owner == "" || name == "" || strings.Contains(name, "/") || owner == "CHANGEME" {
+		return false
+	}
+	for _, r := range repo {
+		if !(r == '/' || r == '-' || r == '_' || r == '.' || r >= '0' && r <= '9' || r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z') {
+			return false
+		}
+	}
+	return true
+}
 
 // Build is the build number: `git rev-list --count HEAD`, so a later
 // commit on main always has a larger one. 0: unstamped.

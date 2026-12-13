@@ -455,6 +455,75 @@ func PlanUninstall(l Layout, sys System) (*Plan, error) {
 	return p, nil
 }
 
+// UninstallOptions say what `switchboard uninstall` removes besides the
+// service.
+type UninstallOptions struct {
+	// Binaries: the installed versions and the current link (DataDir),
+	// and BinLink when it points into DataDir.
+	Binaries bool
+	BinLink  string // ~/.local/bin/switchboard, which install.sh makes
+	// Purge: also the state (sessions, tasks, pairings), the config
+	// (the API key, the CLI's credentials) and the logs.
+	Purge     bool
+	StateDir  string
+	ConfigDir string
+}
+
+// PlanUninstallWith is PlanUninstall, then what o names.
+func PlanUninstallWith(l Layout, sys System, o UninstallOptions) (*Plan, error) {
+	p, err := PlanUninstall(l, sys)
+	if err != nil {
+		return nil, err
+	}
+	notes := p.Notes[:0]
+	for _, n := range p.Notes {
+		if !strings.HasPrefix(n, "Kept:") && !strings.HasPrefix(n, "The service is not installed") {
+			notes = append(notes, n)
+		}
+	}
+	p.Notes = notes
+	removeAll := func(what, dir string) {
+		if dir == "" {
+			return
+		}
+		if _, err := os.Lstat(dir); err != nil {
+			return
+		}
+		p.add("remove "+what+" "+dir, func() error { return os.RemoveAll(dir) })
+	}
+	if o.Binaries {
+		if o.BinLink != "" {
+			if t, err := os.Readlink(o.BinLink); err == nil && within(t, l.DataDir) {
+				p.add("remove the link "+o.BinLink, func() error { return os.Remove(o.BinLink) })
+			}
+		}
+		removeAll("the installed versions", l.DataDir)
+	}
+	if o.Purge {
+		removeAll("the state (sessions, tasks, pairings)", o.StateDir)
+		removeAll("the config (the API key, this machine's CLI credentials)", o.ConfigDir)
+		removeAll("the logs", l.LogDir)
+	}
+	var kept []string
+	if !o.Binaries {
+		kept = append(kept, "the installed versions ("+l.DataDir+")")
+	}
+	if !o.Purge {
+		kept = append(kept, "the state ("+o.StateDir+")", "the config ("+o.ConfigDir+")", "the logs ("+l.LogDir+")")
+	}
+	if len(kept) > 0 {
+		p.Notes = append(p.Notes, "Kept: "+strings.Join(kept, ", ")+".\nTo delete those too: switchboard uninstall --purge")
+	}
+	p.Notes = append(p.Notes, "Sessions in tmux and Docker keep running; the agent images stay in Docker (docker image ls 'switchboard-*').")
+	return p, nil
+}
+
+// within says whether path is dir or inside it.
+func within(path, dir string) bool {
+	rel, err := filepath.Rel(dir, path)
+	return err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
+}
+
 func shellQuote(s string) string {
 	if !strings.ContainsAny(s, " '\"\\$`!*?&;|<>(){}[]#~") {
 		return s

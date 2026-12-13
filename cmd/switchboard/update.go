@@ -77,6 +77,7 @@ func startUpdater(ctx context.Context, u *update.Updater, srv *server.Server, st
 		return
 	}
 	u.SetHooks(srv.DiagLog, stop)
+	u.SetBusy(srv.BusySessions)
 	go u.Run(ctx)
 	hc := &http.Client{Timeout: 5 * time.Second, Transport: &http.Transport{TLSClientConfig: tlsx.ClientConfig(pin)}}
 	go u.ConfirmHealthy(ctx, func(ctx context.Context) (bool, string) {
@@ -107,6 +108,7 @@ func cmdUpdate(args []string) error {
 	asJSON := fs.Bool("json", false, "print the server's answer as JSON")
 	yes := fs.Bool("yes", false, "apply: do not ask")
 	appBuild := fs.Int("app-build", 0, "apply: the iPhone app's build, when the release needs a minimum")
+	anyway := fs.Bool("restart-anyway", false, "apply: go on while sessions are at work, without asking")
 	_ = fs.Parse(args)
 	c := api()
 	var st update.Status
@@ -139,13 +141,24 @@ func cmdUpdate(args []string) error {
 		if !*yes {
 			fmt.Printf("Update the server from %s (build %d) to %s (build %d)? It restarts; sessions keep running; it rolls back if not healthy within a minute. [y/N] ",
 				st.Current.Version, st.Current.Build, st.Available.Version, st.Available.Build)
-			var a string
-			fmt.Scanln(&a)
-			if a != "y" && a != "Y" && a != "yes" {
+			if !askYes() {
 				return errors.New("not applied")
 			}
 		}
-		if err := c.Do("POST", "/update/apply", map[string]any{"confirm": st.Confirm, "app_build": *appBuild}, &st); err != nil {
+		// Sessions at work: say which, and ask again (--restart-anyway
+		// answers; --yes alone does not).
+		if len(st.BusySessions) > 0 && !*anyway {
+			fmt.Println(server.BusyWarning(st.BusySessions))
+			if !isTerminal(os.Stdin) {
+				return errors.New("not applied: sessions are at work (pass --restart-anyway to go on)")
+			}
+			fmt.Print("Restart anyway? [y/N] ")
+			if !askYes() {
+				return errors.New("not applied")
+			}
+			*anyway = true
+		}
+		if err := c.Do("POST", "/update/apply", map[string]any{"confirm": st.Confirm, "app_build": *appBuild, "restart_anyway": *anyway}, &st); err != nil {
 			return err
 		}
 		fmt.Println("applying; follow it with: switchboard update status")
@@ -163,6 +176,9 @@ func cmdUpdate(args []string) error {
 
 func printUpdate(st update.Status) {
 	fmt.Printf("server %s (build %d), channel %s, policy %s\n", st.Current.Version, st.Current.Build, st.Channel, st.Policy)
+	if st.Feed != "" {
+		fmt.Printf("feed %s (%s)\n", st.Feed, st.Source)
+	}
 	switch {
 	case st.Checking:
 		fmt.Println("checking now")
@@ -187,6 +203,9 @@ func printUpdate(st update.Status) {
 		}
 		if st.Staged != "" {
 			fmt.Println("  staged and verified")
+		}
+		for _, b := range st.BusySessions {
+			fmt.Printf("  at work: %s %s (%s): applying restarts the server under it\n", b.ID, b.Name, b.Status)
 		}
 	} else if st.LastCheck != nil && !st.NoRelease && st.LastError == "" {
 		fmt.Println("up to date")
@@ -215,4 +234,17 @@ func cmdUpdateGuard(args []string) error {
 		lg.Printf("error: %v", err)
 	}
 	return err
+}
+
+// askYes reads one answer from stdin: y or yes.
+func askYes() bool {
+	var a string
+	fmt.Scanln(&a)
+	return a == "y" || a == "Y" || a == "yes"
+}
+
+// isTerminal says whether f is a terminal (a character device).
+func isTerminal(f *os.File) bool {
+	st, err := f.Stat()
+	return err == nil && st.Mode()&os.ModeCharDevice != 0
 }

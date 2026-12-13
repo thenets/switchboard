@@ -1,5 +1,5 @@
 #!/bin/sh
-# tools/release.sh VERSION BUILD COMMIT OUTDIR
+# tools/release.sh VERSION BUILD COMMIT OUTDIR [RELEASE_REPO]
 #
 # Builds a server release (docs/production.md, "Step 6"): for each of
 # darwin/arm64, darwin/amd64, linux/amd64 and linux/arm64, a tarball
@@ -9,13 +9,17 @@
 #     bin/switchboard                   the server and CLI, for OS/ARCH
 #     share/switchboard/sb-node/        every sb-node build (6 targets), VERSION, SHA256SUMS
 #
-# which is the layout of ~/.local/share/switchboard/versions/VERSION/ that
+# plus SHA256SUMS of the tarballs and install.sh (tools/install.sh, naming
+# RELEASE_REPO), which is the layout of
+# ~/.local/share/switchboard/versions/VERSION/ that
 # `switchboard install` makes, so the updater unpacks it there as is.
 # Every binary is static (CGO_ENABLED=0), -trimpath, stamped with VERSION,
-# BUILD and COMMIT. make release calls this; it refuses a dirty tree.
+# BUILD, COMMIT and RELEASE_REPO (the GitHub repository it updates from).
+# make release calls this; it refuses a dirty tree. tools/release-manifest
+# signs the result (make release-sign, or the release workflow).
 set -eu
 
-VERSION=$1 BUILD=$2 COMMIT=$3 OUT=$4
+VERSION=$1 BUILD=$2 COMMIT=$3 OUT=$4 REPO=${5:-CHANGEME/switchboard}
 case $VERSION in
 	[0-9]*.[0-9]*.[0-9]*) ;;
 	*) echo "release: VERSION must be X.Y.Z, not '$VERSION'" >&2; exit 1 ;;
@@ -32,7 +36,15 @@ if [ -e "$OUT" ]; then
 	exit 1
 fi
 
-LDFLAGS="-X switchboard/internal/version.Version=$VERSION -X switchboard/internal/version.build=$BUILD -X switchboard/internal/version.Commit=$COMMIT"
+case $REPO in
+	*/*) ;;
+	*) echo "release: RELEASE_REPO must be owner/name, not '$REPO'" >&2; exit 1 ;;
+esac
+case $REPO in
+	CHANGEME/*) echo "release: warning: RELEASE_REPO is still the placeholder $REPO: this build will have no update feed" >&2 ;;
+esac
+
+LDFLAGS="-X switchboard/internal/version.Version=$VERSION -X switchboard/internal/version.build=$BUILD -X switchboard/internal/version.Commit=$COMMIT -X switchboard/internal/version.ReleaseRepo=$REPO"
 STAGE=$OUT/stage
 mkdir -p "$STAGE/common/share/switchboard/sb-node"
 
@@ -71,5 +83,9 @@ for t in darwin-arm64 darwin-amd64 linux-amd64 linux-arm64; do
 	(cd "$d" && tar $TAROPTS -czf "../../switchboard-$VERSION-$t.tar.gz" compat.json bin share)
 done
 (cd "$OUT" && shasum -a 256 switchboard-*.tar.gz > SHA256SUMS)
+# The install script, naming this release's repository.
+sed "s#CHANGEME/switchboard#$REPO#g" tools/install.sh > "$OUT/install.sh"
+chmod 0755 "$OUT/install.sh"
+rm -rf "$STAGE"
 echo "release $VERSION (build $BUILD, $COMMIT) in $OUT:"
 ls -l "$OUT"

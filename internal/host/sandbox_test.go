@@ -97,3 +97,92 @@ func TestMemAvailable(t *testing.T) {
 		t.Error("no MemAvailable line read as ok")
 	}
 }
+
+// fakeDocker is a docker CLI that knows the images listed in have/ (one
+// file per image, "/" and ":" as "_") and logs every call.
+func fakeDocker(t *testing.T, have ...string) (bin, logFile, dir string) {
+	dir = t.TempDir()
+	logFile = filepath.Join(dir, "calls")
+	os.MkdirAll(filepath.Join(dir, "have"), 0o755)
+	for _, h := range have {
+		os.WriteFile(filepath.Join(dir, "have", strings.NewReplacer("/", "_", ":", "_").Replace(h)), nil, 0o644)
+	}
+	bin = filepath.Join(dir, "docker")
+	script := `#!/bin/sh
+echo "$*" >> ` + logFile + `
+key() { printf %s "$1" | tr '/:' '__'; }
+case "$1 $2" in
+"image inspect") [ -e ` + dir + `/have/$(key "$3") ] ;;
+"pull "*) case "$2" in *missing*) echo "not found" >&2; exit 1 ;; esac; touch ` + dir + `/have/$(key "$2") ;;
+"tag "*) touch ` + dir + `/have/$(key "$3") ;;
+*) exit 2 ;;
+esac
+`
+	os.WriteFile(bin, []byte(script), 0o755)
+	return bin, logFile, dir
+}
+
+// TN-493: a fresh install has no agent images; the server pulls each
+// missing one from the release's registry and tags it with the name the
+// key files use. Images already here (built by make agent-images) are
+// left alone.
+func TestPullMissingImages(t *testing.T) {
+	bin, logFile, _ := fakeDocker(t, "switchboard-main:1")
+	s := Sandbox{Docker: bin, Registry: "ghcr.io/luiz"}
+	if err := s.CheckImage("switchboard-claude:2.1.346-relay2"); err == nil || !strings.Contains(err.Error(), "ghcr.io/luiz") {
+		t.Fatalf("missing image: %v", err)
+	}
+	err := s.PullMissing([]string{"switchboard-main:1", "switchboard-claude:2.1.346-relay2", "switchboard-missing:1"}, nil)
+	if err == nil || !strings.Contains(err.Error(), "switchboard-missing:1") {
+		t.Fatalf("want the failed pull named: %v", err)
+	}
+	calls, _ := os.ReadFile(logFile)
+	for _, want := range []string{"pull ghcr.io/luiz/switchboard-claude:2.1.346-relay2",
+		"tag ghcr.io/luiz/switchboard-claude:2.1.346-relay2 switchboard-claude:2.1.346-relay2"} {
+		if !strings.Contains(string(calls), want+"\n") {
+			t.Errorf("no %q in\n%s", want, calls)
+		}
+	}
+	if strings.Contains(string(calls), "pull ghcr.io/luiz/switchboard-main") {
+		t.Error("pulled an image that was already here")
+	}
+	if err := s.CheckImage("switchboard-claude:2.1.346-relay2"); err != nil {
+		t.Fatalf("after the pull: %v", err)
+	}
+	// No registry (a build that names no release repository): nothing is
+	// pulled, and the message says to build them.
+	bin2, log2, _ := fakeDocker(t)
+	s2 := Sandbox{Docker: bin2}
+	if err := s2.PullMissing([]string{"switchboard-main:1"}, nil); err != nil {
+		t.Fatal(err)
+	}
+	if calls, _ := os.ReadFile(log2); strings.Contains(string(calls), "pull") {
+		t.Fatal("pulled with no registry")
+	}
+	if err := s2.CheckImage("switchboard-main:1"); err == nil || !strings.Contains(err.Error(), "make agent-images") {
+		t.Fatalf("no registry: %v", err)
+	}
+}
+
+func TestImageRegistry(t *testing.T) {
+	for repo, want := range map[string]string{"Luiz/switchboard": "ghcr.io/luiz", "": "", "CHANGEME/switchboard": ""} {
+		if got := ImageRegistry(repo); got != want {
+			t.Errorf("ImageRegistry(%q) = %q, want %q", repo, got, want)
+		}
+	}
+}
+
+// The sandbox's firewall lives in Colima's VM: on Linux there is none yet,
+// and the server says so instead of failing on `colima ssh` (TN-493).
+func TestSandboxForOS(t *testing.T) {
+	if s, err := SandboxFor("darwin"); err != nil || s.VMShell[0] != "colima" {
+		t.Fatalf("darwin: %v %+v", err, s)
+	}
+	_, err := SandboxFor("linux")
+	if err == nil || !strings.Contains(err.Error(), "Linux") || !strings.Contains(err.Error(), "--no-sandbox") {
+		t.Fatalf("linux: %v", err)
+	}
+	if _, err := SandboxFor("windows"); err == nil {
+		t.Fatal("windows has a sandbox")
+	}
+}

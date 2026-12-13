@@ -27,6 +27,7 @@ import (
 	"switchboard/internal/agent"
 	"switchboard/internal/client"
 	"switchboard/internal/doctor"
+	"switchboard/internal/host"
 	"switchboard/internal/logx"
 	"switchboard/internal/server"
 	"switchboard/internal/service"
@@ -233,11 +234,41 @@ func cmdInstall(args []string) error {
 	return plan.Execute(os.Stdout)
 }
 
+// cmdUninstall stops and removes the service and the installed binaries;
+// --purge also deletes the state, the config and the logs (docs/install.md,
+// "Uninstall").
 func cmdUninstall(args []string) error {
 	fs := flag.NewFlagSet("uninstall", flag.ExitOnError)
 	dry := fs.Bool("dry-run", false, "print what it would do, change nothing")
+	keepBin := fs.Bool("keep-binaries", false, "remove only the service; keep the installed versions")
+	purge := fs.Bool("purge", false, "also delete the state (sessions, pairings), the config (the API key) and the logs")
+	yes := fs.Bool("yes", false, "--purge: do not ask")
+	state := fs.String("state", defaultStateDir(), "the server's state directory (--purge)")
 	_ = fs.Parse(args)
-	return runUninstall(*dry)
+	home, _ := os.UserHomeDir()
+	l := userLayout()
+	plan, err := service.PlanUninstallWith(l, service.RealSystem(), service.UninstallOptions{
+		Binaries: !*keepBin, BinLink: filepath.Join(home, ".local", "bin", "switchboard"),
+		Purge: *purge, StateDir: *state, ConfigDir: configDir(),
+	})
+	if err != nil {
+		return err
+	}
+	if *dry {
+		plan.Print(os.Stdout)
+		return nil
+	}
+	if *purge && !*yes {
+		plan.Print(os.Stdout)
+		fmt.Print("\n--purge deletes every session record, every paired device and the API key; this can't be undone. Go on? [y/N] ")
+		var a string
+		fmt.Scanln(&a)
+		if a != "y" && a != "Y" && a != "yes" {
+			return errors.New("nothing removed")
+		}
+	}
+	fmt.Println()
+	return plan.Execute(os.Stdout)
 }
 
 func runUninstall(dry bool) error {
@@ -282,7 +313,7 @@ func cmdDoctor(args []string) error {
 	e := doctor.Env{
 		GOOS: runtime.GOOS, User: loginName(), Version: version.Version,
 		StateDir: *state, ConfigDir: configDir(), RepoDir: repoDir(), Layout: userLayout(),
-		Addr: defaultAddr, Addrs: addrs, Images: images,
+		Addr: defaultAddr, Addrs: addrs, Images: images, Registry: host.ImageRegistry(version.ReleaseRepo),
 		LookPath: exec.LookPath, Run: timeoutRunner{10 * time.Second}, Stat: os.Stat, Busy: sys.Busy,
 		Health: localHealth, FreeBytes: freeBytes,
 	}

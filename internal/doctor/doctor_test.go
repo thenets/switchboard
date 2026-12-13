@@ -279,6 +279,19 @@ func TestDockerDownAndImages(t *testing.T) {
 	if r.Level != Warn || r.Fix != "make -C /Users/ana/projects/switchboard agent-images" {
 		t.Errorf("%+v", r)
 	}
+
+	// Installed from a release (TN-493): no checkout; the images come from
+	// the release's registry, and the fix pulls them.
+	w = healthyMac()
+	delete(w.run, "docker image inspect")
+	w.env.RepoDir = ""
+	w.env.Registry = "ghcr.io/ana"
+	w.env.Images = []string{"switchboard-main:1"}
+	r = find(t, w.results(), "images")
+	if r.Level != Warn || r.Fix != "docker pull ghcr.io/ana/switchboard-main:1 && docker tag ghcr.io/ana/switchboard-main:1 switchboard-main:1" ||
+		!strings.Contains(r.Why, "pulls") {
+		t.Errorf("release install: %+v", r)
+	}
 }
 
 func TestSecretsAndModes(t *testing.T) {

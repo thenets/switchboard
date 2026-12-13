@@ -74,6 +74,7 @@ type Env struct {
 	Addr      string    // serve's loopback address
 	Addrs     []NetAddr // this machine's addresses on serve's port, classified
 	Images    []string  // the container agents' images
+	Registry  string    // where the release's images are pulled from (host.ImageRegistry); "" none
 
 	LookPath  func(string) (string, error)
 	Run       service.Runner
@@ -212,8 +213,18 @@ func (e Env) images(daemonUp bool) Result {
 	r.Level, r.Detail = Warn, "not built: "+strings.Join(missing, ", ")
 	r.Why = "Agents in those images can't start until they are built."
 	r.Fix = "make agent-images"
-	if e.RepoDir != "" {
+	switch {
+	case e.RepoDir != "":
 		r.Fix = "make -C " + shq(e.RepoDir) + " agent-images"
+	case e.Registry != "":
+		r.Why = "Agents in those images can't start until they are here. The server pulls them from " + e.Registry +
+			" once Docker answers (switchboard logs); to pull them now:"
+		var cmds []string
+		for _, img := range missing {
+			remote := e.Registry + "/" + img
+			cmds = append(cmds, "docker pull "+shq(remote)+" && docker tag "+shq(remote)+" "+shq(img))
+		}
+		r.Fix = strings.Join(cmds, " && ")
 	}
 	return r
 }

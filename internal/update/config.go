@@ -6,7 +6,11 @@ import (
 	"fmt"
 	"io/fs"
 	"os"
+	"strings"
 	"time"
+
+	"switchboard/internal/distupdate"
+	"switchboard/internal/version"
 )
 
 // Policies: what the server does when the feed has a newer build.
@@ -21,8 +25,24 @@ const (
 	PolicyOff = "off"
 )
 
+// Sources: where the signed manifest comes from.
+const (
+	// SourceGitHub (the default) reads the manifest the release workflow
+	// uploads to the latest GitHub release of Repo:
+	// <github>/<repo>/releases/latest/download/manifest.json (and .sig).
+	// It has one channel, stable: GitHub's "latest" release.
+	SourceGitHub = "github"
+	// SourceDist reads dist's layout under Feed:
+	// <feed>/switchboard/<channel>/manifest.json, with stable and beta.
+	SourceDist = "dist"
+)
+
+// ErrNoFeed: this build names no GitHub repository to update from.
+var ErrNoFeed = errors.New("no release feed: this build names no GitHub repository (RELEASE_REPO), and update.json sets no \"repo\" or \"feed\"")
+
 // Defaults.
 const (
+	DefaultGitHub   = "https://github.com"
 	DefaultFeed     = "https://dist.thenets.org"
 	DefaultChannel  = "stable"
 	DefaultInterval = 6 * time.Hour
@@ -34,9 +54,16 @@ const (
 
 // Config is ~/.config/switchboard/update.json; every field is optional.
 type Config struct {
-	Channel  string `json:"channel,omitempty"`  // stable (default) or beta
-	Policy   string `json:"policy,omitempty"`   // notify (default), auto, off
-	Feed     string `json:"feed,omitempty"`     // the site root (default https://dist.thenets.org)
+	Channel string `json:"channel,omitempty"` // stable (default), or beta on dist
+	Policy  string `json:"policy,omitempty"`  // notify (default), auto, off
+	// Source is github (the default) or dist; naming only Feed means dist.
+	Source string `json:"source,omitempty"`
+	// Repo is the GitHub repository, "owner/name" (default: the build's
+	// version.ReleaseRepo).
+	Repo string `json:"repo,omitempty"`
+	// GitHub is GitHub's address (default https://github.com; tests).
+	GitHub   string `json:"github,omitempty"`
+	Feed     string `json:"feed,omitempty"`     // dist's site root (default https://dist.thenets.org)
 	Interval string `json:"interval,omitempty"` // between checks, a Go duration (default 6h, at least 10m)
 	// SelftestServe: run the staged build's serve on a throwaway port,
 	// over a copy of the registry, before swapping (default true).
@@ -61,6 +88,17 @@ func LoadConfig(path string) (Config, error) {
 	default:
 		return Config{}.withDefaults(), fmt.Errorf("%s: policy %q: want notify, auto or off", path, c.Policy)
 	}
+	switch c.Source {
+	case "", SourceGitHub, SourceDist:
+	default:
+		return Config{}.withDefaults(), fmt.Errorf("%s: source %q: want github or dist", path, c.Source)
+	}
+	if c.Repo != "" && !version.ReleaseRepoSet(c.Repo) {
+		return Config{}.withDefaults(), fmt.Errorf("%s: repo %q: want a GitHub repository, owner/name", path, c.Repo)
+	}
+	if d := c.withDefaults(); d.Source == SourceGitHub && d.Channel != DefaultChannel {
+		return Config{}.withDefaults(), fmt.Errorf("%s: channel %q: GitHub Releases has only stable (its latest release); beta is on dist: add \"source\": \"dist\"", path, c.Channel)
+	}
 	if c.Interval != "" {
 		d, err := time.ParseDuration(c.Interval)
 		if err != nil || d < 10*time.Minute {
@@ -77,8 +115,20 @@ func (c Config) withDefaults() Config {
 	if c.Policy == "" {
 		c.Policy = PolicyNotify
 	}
-	if c.Feed == "" {
+	if c.Source == "" {
+		c.Source = SourceGitHub
+		if c.Feed != "" {
+			c.Source = SourceDist
+		}
+	}
+	if c.Source == SourceDist && c.Feed == "" {
 		c.Feed = DefaultFeed
+	}
+	if c.Repo == "" {
+		c.Repo = version.ReleaseRepo
+	}
+	if c.GitHub == "" {
+		c.GitHub = DefaultGitHub
 	}
 	if c.Interval == "" {
 		c.Interval = DefaultInterval.String()
@@ -97,3 +147,16 @@ func (c Config) interval() time.Duration {
 
 // selftestServe is SelftestServe with its default.
 func (c Config) selftestServe() bool { return c.SelftestServe == nil || *c.SelftestServe }
+
+// ManifestURL is where the channel's signed manifest is (its signature is
+// the same URL plus ".sig"). ErrNoFeed when the source is GitHub and no
+// repository is named.
+func (c Config) ManifestURL() (string, error) {
+	if c.Source == SourceDist {
+		return distupdate.ManifestURL(c.Feed, App, c.Channel), nil
+	}
+	if !version.ReleaseRepoSet(c.Repo) {
+		return "", ErrNoFeed
+	}
+	return strings.TrimRight(c.GitHub, "/") + "/" + c.Repo + "/releases/latest/download/manifest.json", nil
+}

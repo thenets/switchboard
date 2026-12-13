@@ -224,7 +224,7 @@ func (s *Server) localHarness(name string) HarnessState {
 		case s.cfg.Sandbox == nil:
 			st.Message = fmt.Sprintf("This server runs without its container sandbox, so %s can't start here.", st.Display)
 		case s.cfg.Sandbox.CheckImage(def.Container.Image) != nil:
-			st.Message = fmt.Sprintf("%s isn't installed on this server: its image %s isn't built (make agent-images).", st.Display, def.Container.Image)
+			st.Message = fmt.Sprintf("%s isn't installed on this server yet: its image %s isn't built or pulled yet (the server pulls it once Docker is up; from source: make agent-images).", st.Display, def.Container.Image)
 		default:
 			st.Installed = true
 			if i := strings.LastIndex(def.Container.Image, ":"); i >= 0 {

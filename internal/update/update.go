@@ -100,6 +100,9 @@ type Options struct {
 	// optional. Every step also goes to Log.
 	Diag func(ev string, fields map[string]any)
 	Log  *slog.Logger
+	// Busy lists the sessions at work (the server's); policy auto waits
+	// while any is. Optional (SetBusy).
+	Busy func() []BusySession
 }
 
 // Updater checks for, stages and applies updates.
@@ -144,9 +147,7 @@ func New(o Options) (*Updater, error) {
 		}
 		o.PublicKey = k
 	}
-	if o.Config.Channel == "" {
-		o.Config = o.Config.withDefaults()
-	}
+	o.Config = o.Config.withDefaults()
 	if o.Clock == nil {
 		o.Clock = RealClock()
 	}
@@ -239,22 +240,36 @@ type ApplyState struct {
 	At        time.Time `json:"at"`
 }
 
+// BusySession is a session at work while an update is on offer.
+type BusySession struct {
+	ID     string `json:"id"`
+	Name   string `json:"name,omitempty"`
+	Agent  string `json:"agent"`
+	Status string `json:"status"` // starting, busy, waiting
+}
+
 // Status is GET /update's answer.
 type Status struct {
-	Policy      string      `json:"policy"`
-	Channel     string      `json:"channel"`
-	Current     Release     `json:"current"`
-	MinAppBuild int         `json:"min_app_build"`
-	Checking    bool        `json:"checking"`
-	LastCheck   *time.Time  `json:"last_check,omitempty"`
-	LastError   string      `json:"last_error,omitempty"`
-	NoRelease   bool        `json:"no_release"`
-	Available   *Available  `json:"available,omitempty"`
-	Blocked     string      `json:"blocked,omitempty"`
-	Warnings    []string    `json:"warnings,omitempty"`
-	Staged      string      `json:"staged,omitempty"`
-	Confirm     string      `json:"confirm,omitempty"` // the owner's only: send it back to apply
-	Apply       *ApplyState `json:"apply,omitempty"`
+	Policy      string     `json:"policy"`
+	Channel     string     `json:"channel"`
+	Source      string     `json:"source"`         // github or dist
+	Feed        string     `json:"feed,omitempty"` // the manifest's URL; empty: no feed
+	Current     Release    `json:"current"`
+	MinAppBuild int        `json:"min_app_build"`
+	Checking    bool       `json:"checking"`
+	LastCheck   *time.Time `json:"last_check,omitempty"`
+	LastError   string     `json:"last_error,omitempty"`
+	NoRelease   bool       `json:"no_release"`
+	Available   *Available `json:"available,omitempty"`
+	Blocked     string     `json:"blocked,omitempty"`
+	Warnings    []string   `json:"warnings,omitempty"`
+	Staged      string     `json:"staged,omitempty"`
+	// BusySessions are the sessions at work now (the owner's copy; the
+	// server fills it in): an apply restarts the server, so it asks
+	// first while any is listed.
+	BusySessions []BusySession `json:"busy_sessions,omitempty"`
+	Confirm      string        `json:"confirm,omitempty"` // the owner's only: send it back to apply
+	Apply        *ApplyState   `json:"apply,omitempty"`
 }
 
 // Status is the updater's state now. The confirm token is only in an
@@ -264,10 +279,11 @@ func (u *Updater) Status(owner bool) Status {
 	defer u.mu.Unlock()
 	r := u.o.Running
 	s := Status{
-		Policy: u.o.Config.Policy, Channel: u.o.Config.Channel,
+		Policy: u.o.Config.Policy, Channel: u.o.Config.Channel, Source: u.o.Config.Source,
 		Current:     Release{Version: r.Version, Build: r.Build, Commit: r.Commit},
 		MinAppBuild: r.MinAppBuild, Checking: u.checking, LastError: u.lastErr, NoRelease: u.noRelease,
 	}
+	s.Feed, _ = u.o.Config.ManifestURL()
 	if !u.lastCheck.IsZero() {
 		t := u.lastCheck
 		s.LastCheck = &t
@@ -294,6 +310,10 @@ func (u *Updater) Status(owner bool) Status {
 // Policy off checks only on demand.
 func (u *Updater) Run(ctx context.Context) {
 	if u.o.Config.Policy == PolicyOff {
+		return
+	}
+	if _, err := u.o.Config.ManifestURL(); err != nil {
+		u.o.Log.Info("update checks off", "why", err)
 		return
 	}
 	wait := 2 * time.Minute
@@ -325,7 +345,14 @@ func (u *Updater) Check(ctx context.Context) (Status, error) {
 	}
 	auto := u.o.Config.Policy == PolicyAuto && u.avail != nil && u.avail.blocked == "" && u.avail.dir != "" &&
 		!u.applying && u.avail.MinAppBuild == 0
+	busyFn := u.o.Busy
 	u.mu.Unlock()
+	if auto && busyFn != nil {
+		if b := busyFn(); len(b) > 0 {
+			u.o.Log.Info("auto update waits: sessions are at work", "busy", len(b))
+			auto = false
+		}
+	}
 	if err != nil {
 		u.o.Log.Warn("update check failed", "err", err)
 		if u.o.Diag != nil {
@@ -345,13 +372,17 @@ func (u *Updater) Check(ctx context.Context) (Status, error) {
 
 func (u *Updater) check(ctx context.Context) error {
 	c := u.o.Config
-	m, err := distupdate.Fetch(ctx, u.o.HTTP, c.Feed, App, c.Channel, u.o.PublicKey)
+	url, err := c.ManifestURL()
+	if err != nil {
+		return err
+	}
+	m, err := distupdate.FetchURL(ctx, u.o.HTTP, url, App, c.Channel, u.o.PublicKey)
 	if errors.Is(err, distupdate.ErrBadSignature) {
 		// A publish replaces the manifest and its signature close together.
 		if u.o.Clock.Sleep(ctx, 5*time.Second) != nil {
 			return ctx.Err()
 		}
-		m, err = distupdate.Fetch(ctx, u.o.HTTP, c.Feed, App, c.Channel, u.o.PublicKey)
+		m, err = distupdate.FetchURL(ctx, u.o.HTTP, url, App, c.Channel, u.o.PublicKey)
 	}
 	if errors.Is(err, distupdate.ErrNoRelease) {
 		u.mu.Lock()
@@ -523,6 +554,14 @@ func (u *Updater) Applying() bool {
 	u.mu.Lock()
 	defer u.mu.Unlock()
 	return u.applying
+}
+
+// SetBusy sets how the updater learns which sessions are at work (policy
+// auto waits for none).
+func (u *Updater) SetBusy(f func() []BusySession) {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	u.o.Busy = f
 }
 
 // SetHooks sets what serve only has once the server exists: its

@@ -1,0 +1,151 @@
+# Release: on a tag vX.Y.Z pushed to the GitHub repository, build the
+# server for every macOS and Linux target, sign it with the site key, push
+# the agent images, and publish a GitHub release (docs/install.md, "For the
+# maintainer"; docs/production.md, "Step 6").
+#
+# What a release holds (assets of the release):
+#   switchboard-X.Y.Z-{darwin,linux}-{arm64,amd64}.tar.gz   tools/release.sh
+#   SHA256SUMS, SHA256SUMS.sig                               checksums, signed
+#   manifest.json, manifest.json.sig                          the update feed
+#   install.sh                                                the installer
+#   compat.json                                               for people
+# Installed servers read <repo>/releases/latest/download/manifest.json and
+# check its signature with the key compiled into them (update.SiteKey), so
+# the signing key must be dist's site key (~/.config/dist/signing.key).
+#
+# Repository settings this needs (none is in this repository):
+#   - secret SWITCHBOARD_SIGNING_KEY: the contents of
+#     ~/.config/dist/signing.key (one line, base64 of the ed25519 seed).
+#     tools/release-manifest refuses any other key.
+#   - Actions may write: contents (the release) and packages (ghcr.io);
+#     the permissions below ask for them.
+#   - The ghcr.io packages switchboard-{main,claude,opencode} public after
+#     their first push (Package settings > Change visibility), so a fresh
+#     install can pull them without logging in.
+#
+# The Forgejo CI (.forgejo/workflows/ci.yml) is unchanged; this workflow
+# runs only on GitHub, only for tags.
+
+name: release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+  packages: write
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  # Keep in step with go.mod's go line.
+  GO_VERSION: "1.27.2"
+
+jobs:
+  check:
+    name: tag, repository and tests
+    runs-on: ubuntu-24.04
+    outputs:
+      version: ${{ steps.tag.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          # BUILD is git rev-list --count HEAD: the whole history.
+          fetch-depth: 0
+      - uses: actions/setup-go@v5
+        with:
+          go-version: ${{ env.GO_VERSION }}
+      - name: The tag is vX.Y.Z, at this commit
+        id: tag
+        shell: bash
+        run: |
+          set -euo pipefail
+          version="${GITHUB_REF_NAME#v}"
+          if ! [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::tag $GITHUB_REF_NAME is not vX.Y.Z"
+            exit 1
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+      - name: The Makefile names this repository
+        shell: bash
+        run: |
+          set -euo pipefail
+          named="$(make -s print-release-repo)"
+          if [ "$named" != "$GITHUB_REPOSITORY" ]; then
+            echo "::error::RELEASE_REPO in the Makefile is '$named', this repository is '$GITHUB_REPOSITORY': run make set-release-repo REPO=$GITHUB_REPOSITORY, commit, and tag again"
+            exit 1
+          fi
+      # tmux and docker are absent: the tests that need them skip, as on
+      # the Forgejo runner.
+      - run: make ci
+
+  images:
+    name: agent images to ghcr.io
+    needs: check
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-go@v5
+        with:
+          go-version: ${{ env.GO_VERSION }}
+      - uses: docker/setup-qemu-action@v3
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Build and push
+        shell: bash
+        run: |
+          set -euo pipefail
+          owner="${GITHUB_REPOSITORY_OWNER,,}"
+          make agent-images-push REGISTRY="ghcr.io/$owner" VERSION="${{ needs.check.outputs.version }}" RELEASE_REPO="$GITHUB_REPOSITORY"
+
+  release:
+    name: build, sign, publish
+    # After the images: a server that updates to this release pulls them.
+    needs: [check, images]
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-go@v5
+        with:
+          go-version: ${{ env.GO_VERSION }}
+      - name: Build the tarballs
+        run: make release VERSION="${{ needs.check.outputs.version }}" RELEASE_REPO="$GITHUB_REPOSITORY"
+      - name: Sign (manifest.json, SHA256SUMS)
+        env:
+          SWITCHBOARD_SIGNING_KEY: ${{ secrets.SWITCHBOARD_SIGNING_KEY }}
+          VERSION: ${{ needs.check.outputs.version }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          dir="bin/release/$VERSION"
+          go run ./tools/release-manifest -dir "$dir" -version "$VERSION" \
+            -build "$(git rev-list --count HEAD)" -commit "$(git rev-parse HEAD)" \
+            -url-base "https://github.com/$GITHUB_REPOSITORY/releases/download/$GITHUB_REF_NAME" \
+            -notes-url "https://github.com/$GITHUB_REPOSITORY/releases/tag/$GITHUB_REF_NAME"
+      - name: Publish the release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          VERSION: ${{ needs.check.outputs.version }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          dir="bin/release/$VERSION"
+          # A draft first, every asset uploaded, then published: the
+          # "latest" manifest never names a tarball that is not there yet.
+          gh release create "$GITHUB_REF_NAME" --draft --verify-tag \
+            --title "Switchboard $VERSION" \
+            --notes "Install or update: see docs/install.md. Servers already installed offer this update on their own; apply it from the app's Server card or with \`switchboard update apply\`." \
+            "$dir"/switchboard-*.tar.gz "$dir/SHA256SUMS" "$dir/SHA256SUMS.sig" \
+            "$dir/manifest.json" "$dir/manifest.json.sig" "$dir/install.sh" "$dir/compat.json"
+          gh release edit "$GITHUB_REF_NAME" --draft=false --latest

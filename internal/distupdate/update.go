@@ -159,7 +159,13 @@ func get(ctx context.Context, c *http.Client, url string) ([]byte, error) {
 // caller that gets ErrBadSignature may retry once after a few seconds
 // before reporting it.
 func Fetch(ctx context.Context, c *http.Client, base, app, channel string, pub ed25519.PublicKey) (*Manifest, error) {
-	u := ManifestURL(base, app, channel)
+	return FetchURL(ctx, c, ManifestURL(base, app, channel), app, channel, pub)
+}
+
+// FetchURL is Fetch for a manifest at any URL u (its signature at u+".sig"),
+// such as a GitHub release asset. Switchboard's addition: not in dist's
+// pkg/update.
+func FetchURL(ctx context.Context, c *http.Client, u, app, channel string, pub ed25519.PublicKey) (*Manifest, error) {
 	body, err := get(ctx, c, u)
 	if err != nil {
 		return nil, err

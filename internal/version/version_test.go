@@ -31,3 +31,20 @@ func TestStampedVersionsAreSafe(t *testing.T) {
 		}
 	}
 }
+
+// The release repository: unset, the placeholder and anything that is not
+// "owner/name" mean no release feed.
+func TestReleaseRepoSet(t *testing.T) {
+	if version.ReleaseRepo != "" {
+		t.Fatalf("unstamped ReleaseRepo %q", version.ReleaseRepo)
+	}
+	for repo, want := range map[string]bool{
+		"": false, version.ReleaseRepoPlaceholder: false, "CHANGEME/other": false, "luiz": false,
+		"luiz/": false, "/sb": false, "a/b/c": false, "a b/c": false, "a/b?x": false,
+		"luiz/switchboard": true, "thenets-org/switch.board_2": true,
+	} {
+		if got := version.ReleaseRepoSet(repo); got != want {
+			t.Errorf("ReleaseRepoSet(%q) = %v, want %v", repo, got, want)
+		}
+	}
+}

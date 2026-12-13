@@ -2,8 +2,11 @@ package server
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
+	"strings"
 	"time"
 
 	"switchboard/internal/auth"
@@ -37,7 +40,12 @@ func (s *Server) updateRoutes(handle func(string, right, http.HandlerFunc)) {
 	// Status: the main session may see that an update exists, but only
 	// the owner's copy carries the confirm token.
 	handle("GET /update", read, func(w http.ResponseWriter, r *http.Request) {
-		reply(w, s.cfg.Updater.Status(callerOf(r).Role == auth.Owner), nil)
+		owner := callerOf(r).Role == auth.Owner
+		st := s.cfg.Updater.Status(owner)
+		if owner {
+			st.BusySessions = s.BusySessions()
+		}
+		reply(w, st, nil)
 	})
 	handle("POST /update/check", owner, func(w http.ResponseWriter, r *http.Request) {
 		ctx, cancel := context.WithTimeout(r.Context(), 5*time.Minute)
@@ -53,8 +61,16 @@ func (s *Server) updateRoutes(handle func(string, right, http.HandlerFunc)) {
 		var in struct {
 			Confirm  string `json:"confirm"`
 			AppBuild int    `json:"app_build"`
+			// RestartAnyway: the owner saw the busy sessions and goes on.
+			RestartAnyway bool `json:"restart_anyway"`
 		}
 		if !decode(w, r, &in) {
+			return
+		}
+		if busy := s.BusySessions(); len(busy) > 0 && !in.RestartAnyway {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusConflict)
+			_ = json.NewEncoder(w).Encode(map[string]any{"error": BusyWarning(busy), "code": "sessions_busy", "busy_sessions": busy})
 			return
 		}
 		st, err := s.cfg.Updater.Apply(callerOf(r), in.Confirm, in.AppBuild)
@@ -69,4 +85,46 @@ func (s *Server) updateRoutes(handle func(string, right, http.HandlerFunc)) {
 			reply(w, st, nil)
 		}
 	})
+}
+
+// BusySessions are the sessions at work now (starting, busy, or waiting
+// on the owner), in registry order: an update restarts the server under
+// them. Idle sessions are not listed.
+func (s *Server) BusySessions() []update.BusySession {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var out []update.BusySession
+	for _, sess := range s.reg.Sessions {
+		if sess.PendingStart {
+			continue
+		}
+		switch sess.Status {
+		case SessStarting, SessBusy, SessWaiting:
+			name := sess.Name
+			if name == "" {
+				name = sess.Title
+			}
+			out = append(out, update.BusySession{ID: sess.ID, Name: name, Agent: sess.Agent, Status: sess.Status})
+		}
+	}
+	return out
+}
+
+// BusyWarning is what the owner reads before restarting under busy
+// sessions.
+func BusyWarning(busy []update.BusySession) string {
+	names := make([]string, 0, len(busy))
+	for _, b := range busy {
+		n := b.Name
+		if n == "" {
+			n = b.ID
+		}
+		names = append(names, fmt.Sprintf("%s (%s, %s)", n, b.Agent, b.Status))
+	}
+	what := "1 session is"
+	if len(busy) != 1 {
+		what = fmt.Sprintf("%d sessions are", len(busy))
+	}
+	return what + " at work: " + strings.Join(names, ", ") +
+		". The update restarts the server: they keep running, but nothing is delivered to or read from them for up to a minute. Restart anyway?"
 }

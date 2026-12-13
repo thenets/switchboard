@@ -573,3 +573,81 @@ func TestBinaryVersionRejectsUnsafe(t *testing.T) {
 		t.Fatal("accepted a version that escapes versions/")
 	}
 }
+
+// switchboard uninstall (TN-493): the service and the installed binaries
+// go, with the ~/.local/bin link that points at them; the state, the
+// config (pairings, the API key) and the logs stay unless Purge.
+func TestUninstallRemovesBinariesKeepsState(t *testing.T) {
+	for _, purge := range []bool{false, true} {
+		t.Run(fmt.Sprint("purge=", purge), func(t *testing.T) {
+			f := newFixture(t, "darwin")
+			l := f.layout
+			os.MkdirAll(filepath.Dir(l.ServiceFile()), 0o755)
+			os.WriteFile(l.ServiceFile(), []byte("x"), 0o644)
+			bin := filepath.Join(l.VersionsDir(), "0.1.0", "bin", "switchboard")
+			os.MkdirAll(filepath.Dir(bin), 0o755)
+			os.WriteFile(bin, []byte("bin"), 0o755)
+			os.Symlink(filepath.Join("versions", "0.1.0"), l.Current())
+			link := filepath.Join(f.home, ".local", "bin", "switchboard")
+			os.MkdirAll(filepath.Dir(link), 0o755)
+			os.Symlink(l.CurrentBinary(), link)
+			other := filepath.Join(f.home, ".local", "bin", "other")
+			os.WriteFile(other, []byte("x"), 0o755)
+			state := filepath.Join(f.home, ".local", "state", "switchboard")
+			cfg := filepath.Join(l.ConfigHome, "switchboard")
+			for _, d := range []string{state, cfg, l.LogDir} {
+				os.MkdirAll(d, 0o700)
+				os.WriteFile(filepath.Join(d, "f"), []byte("x"), 0o600)
+			}
+			f.run.ans["launchctl"] = answer{}
+			p, err := PlanUninstallWith(l, f.sys, UninstallOptions{Binaries: true, Purge: purge, StateDir: state,
+				ConfigDir: cfg, BinLink: link})
+			if err != nil {
+				t.Fatal(err)
+			}
+			var b bytes.Buffer
+			if err := p.Execute(&b); err != nil {
+				t.Fatal(err)
+			}
+			for _, gone := range []string{l.ServiceFile(), l.DataDir, link} {
+				if _, err := os.Lstat(gone); !os.IsNotExist(err) {
+					t.Errorf("%s still there", gone)
+				}
+			}
+			if _, err := os.Stat(other); err != nil {
+				t.Error("removed another file in ~/.local/bin")
+			}
+			for _, d := range []string{state, cfg, l.LogDir} {
+				_, err := os.Stat(filepath.Join(d, "f"))
+				if purge && !os.IsNotExist(err) {
+					t.Errorf("--purge kept %s", d)
+				}
+				if !purge && err != nil {
+					t.Errorf("removed %s without --purge", d)
+				}
+			}
+			if !purge && !strings.Contains(b.String(), "--purge") {
+				t.Errorf("the notes do not say how to delete the state: %s", b.String())
+			}
+		})
+	}
+}
+
+// A ~/.local/bin/switchboard that is not our link (a file, or a link
+// elsewhere) is left alone.
+func TestUninstallLeavesForeignLink(t *testing.T) {
+	f := newFixture(t, "linux")
+	link := filepath.Join(f.home, ".local", "bin", "switchboard")
+	os.MkdirAll(filepath.Dir(link), 0o755)
+	os.Symlink("/usr/local/bin/switchboard", link)
+	p, err := PlanUninstallWith(f.layout, f.sys, UninstallOptions{Binaries: true, BinLink: link})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := p.Execute(&bytes.Buffer{}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Lstat(link); err != nil {
+		t.Fatal("removed a link that is not ours")
+	}
+}

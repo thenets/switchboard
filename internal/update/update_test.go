@@ -26,6 +26,7 @@ import (
 
 	"switchboard/internal/auth"
 	"switchboard/internal/distupdate"
+	"switchboard/internal/version"
 )
 
 // Every test here runs on temp folders, a local feed signed with a
@@ -156,6 +157,17 @@ func tarball(t *testing.T, files map[string]string) []byte {
 
 // publish puts a release on stable: one tarball per platform/arch given.
 func (f *feed) publish(t *testing.T, c Compat, plats [][2]string, edit func(name string, body []byte) []byte) {
+	f.publishAt(t, "/switchboard/stable/manifest.json", "/switchboard/releases/"+c.Version+"/", c, plats, edit)
+}
+
+// publishGitHub puts a release where GitHub Releases serves it: the
+// manifest as an asset of the latest release, the tarballs as assets of
+// the tag v<version>.
+func (f *feed) publishGitHub(t *testing.T, repo string, c Compat, plats [][2]string) {
+	f.publishAt(t, "/"+repo+"/releases/latest/download/manifest.json", "/"+repo+"/releases/download/v"+c.Version+"/", c, plats, nil)
+}
+
+func (f *feed) publishAt(t *testing.T, manifestPath, filePrefix string, c Compat, plats [][2]string, edit func(name string, body []byte) []byte) {
 	cj, _ := json.Marshal(c)
 	m := distupdate.Manifest{Schema: 1, App: App, Name: "Switchboard", Channel: "stable", Version: c.Version,
 		Build: int64(c.Build), Commit: commit, Published: time.Date(2026, 12, 12, 9, 0, 0, 0, time.UTC)}
@@ -166,7 +178,7 @@ func (f *feed) publish(t *testing.T, c Compat, plats [][2]string, edit func(name
 		body := tarball(t, map[string]string{"compat.json": string(cj), "bin/switchboard": "#!/bin/sh\necho new\n",
 			"share/switchboard/sb-node/VERSION": c.Version + "\n"})
 		sum := sha256.Sum256(body)
-		path := "/switchboard/releases/" + c.Version + "/" + name
+		path := filePrefix + name
 		served := body
 		if edit != nil {
 			served = edit(name, body)
@@ -176,8 +188,8 @@ func (f *feed) publish(t *testing.T, c Compat, plats [][2]string, edit func(name
 			Kind: "tar.gz", Name: name, URL: f.srv.URL + path, Size: int64(len(body)), SHA256: hex.EncodeToString(sum[:]), Signature: f.sign(body)})
 	}
 	b, _ := json.Marshal(m)
-	f.files["/switchboard/stable/manifest.json"] = b
-	f.files["/switchboard/stable/manifest.json.sig"] = []byte(f.sign(b) + "\n")
+	f.files[manifestPath] = b
+	f.files[manifestPath+".sig"] = []byte(f.sign(b) + "\n")
 }
 
 var allPlats = [][2]string{{"darwin", "arm64"}, {"darwin", "amd64"}, {"linux", "amd64"}, {"linux", "arm64"}}
@@ -791,10 +803,42 @@ func TestAutoPolicyApplies(t *testing.T) {
 func TestConfig(t *testing.T) {
 	dir := t.TempDir()
 	c, err := LoadConfig(filepath.Join(dir, "none.json"))
-	if err != nil || c.Policy != PolicyNotify || c.Channel != "stable" || c.Feed != DefaultFeed || c.interval() != 6*time.Hour || !c.selftestServe() {
+	if err != nil || c.Policy != PolicyNotify || c.Channel != "stable" || c.Source != SourceGitHub || c.Feed != "" ||
+		c.GitHub != DefaultGitHub || c.interval() != 6*time.Hour || !c.selftestServe() {
 		t.Fatalf("%v %+v", err, c)
 	}
+	// GitHub Releases is the default feed; the repository is the build's.
+	c.Repo = "luiz/switchboard"
+	if u, err := c.ManifestURL(); err != nil || u != "https://github.com/luiz/switchboard/releases/latest/download/manifest.json" {
+		t.Fatalf("github manifest: %q %v", u, err)
+	}
+	c.Repo = "CHANGEME/switchboard"
+	if _, err := c.ManifestURL(); !errors.Is(err, ErrNoFeed) {
+		t.Fatalf("placeholder repo: %v", err)
+	}
+	// dist stays a feed: naming one picks it, and it alone has beta.
 	p := filepath.Join(dir, "u.json")
+	os.WriteFile(p, []byte(`{"feed":"https://dist.example","channel":"beta"}`), 0o600)
+	if c, err := LoadConfig(p); err != nil || c.Source != SourceDist {
+		t.Fatalf("feed alone: %v %+v", err, c)
+	} else if u, _ := c.ManifestURL(); u != "https://dist.example/switchboard/beta/manifest.json" {
+		t.Fatalf("dist manifest: %q", u)
+	}
+	os.WriteFile(p, []byte(`{"source":"dist"}`), 0o600)
+	if c, err := LoadConfig(p); err != nil || c.Feed != DefaultFeed {
+		t.Fatalf("source dist: %v %+v", err, c)
+	}
+	for _, bad := range []string{`{"channel":"beta"}`, `{"source":"ftp"}`, `{"repo":"no-slash"}`} {
+		os.WriteFile(p, []byte(bad), 0o600)
+		if _, err := LoadConfig(p); err == nil {
+			t.Fatalf("%s accepted", bad)
+		}
+	}
+	// Checks off: the setting the install docs name.
+	os.WriteFile(p, []byte(`{"policy":"off"}`), 0o600)
+	if c, err := LoadConfig(p); err != nil || c.Policy != PolicyOff {
+		t.Fatalf("policy off: %v %+v", err, c)
+	}
 	os.WriteFile(p, []byte(`{"policy":"yolo"}`), 0o600)
 	if c, err := LoadConfig(p); err == nil || c.Policy != PolicyNotify {
 		t.Fatalf("bad policy: %v %+v", err, c)
@@ -814,5 +858,97 @@ func TestHealthRule(t *testing.T) {
 	json.Unmarshal([]byte(`{"ok":false,"build":170,"checks":[{"name":"tick","ok":false,"detail":"stuck"}]}`), &h)
 	if ok, why := h.Healthy(); ok || !strings.Contains(why, "stuck") {
 		t.Fatal("a stuck tick passed")
+	}
+}
+
+// ---- the GitHub Releases feed ----
+
+func (e *env) githubUpdater(repo string) *Updater {
+	e.t.Helper()
+	u, err := New(Options{
+		DataDir: e.data, StateDir: e.state, Running: e.running(oldVer, oldBuild),
+		Exe:      filepath.Join(e.data, "versions", oldVer, "bin", "switchboard"),
+		Platform: "macos", Arch: "arm64",
+		Config:    Config{Source: SourceGitHub, Repo: repo, GitHub: e.feed.srv.URL, Channel: "stable", Policy: PolicyNotify},
+		PublicKey: e.feed.pub, HTTP: e.feed.srv.Client(), System: e.sys, Clock: e.clock,
+		Selftest: func(ctx context.Context, dir string, c Compat) error { return e.selftest(ctx, dir, c) },
+		Log:      slog.New(slog.NewTextHandler(io.Discard, nil)),
+	})
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	return u
+}
+
+// A release on GitHub: the signed manifest is the latest release's asset,
+// checked with the pinned key, and the tarball is downloaded and staged.
+func TestGitHubFeedStages(t *testing.T) {
+	e := newEnv(t)
+	u := e.githubUpdater("luiz/switchboard")
+	if st, err := u.Check(context.Background()); err != nil || !st.NoRelease || st.Source != SourceGitHub ||
+		st.Feed != e.feed.srv.URL+"/luiz/switchboard/releases/latest/download/manifest.json" {
+		t.Fatalf("no release yet: %v %+v", err, st)
+	}
+	e.feed.publishGitHub(t, "luiz/switchboard", compatFor(newVer, newBuild), allPlats)
+	st, err := u.Check(context.Background())
+	if err != nil || st.Available == nil || st.Staged != newVer || st.Confirm == "" || st.NoRelease {
+		t.Fatalf("%v %+v", err, st)
+	}
+	// Signed by another key: refused, nothing staged.
+	e2 := newEnv(t)
+	e2.feed.publishGitHub(t, "luiz/switchboard", compatFor(newVer, newBuild), allPlats)
+	other, _, _ := ed25519.GenerateKey(rand.Reader)
+	e2.feed.pub = other
+	if st, err := e2.githubUpdater("luiz/switchboard").Check(context.Background()); !errors.Is(err, distupdate.ErrBadSignature) || st.Available != nil {
+		t.Fatalf("another key: %v %+v", err, st)
+	}
+}
+
+// A build that names no repository (the placeholder) has no feed: a check
+// says so and touches nothing, and Run does not poll.
+func TestNoFeedWithoutRepo(t *testing.T) {
+	e := newEnv(t)
+	u := e.githubUpdater(version.ReleaseRepoPlaceholder)
+	st, err := u.Check(context.Background())
+	if !errors.Is(err, ErrNoFeed) || !strings.Contains(st.LastError, "RELEASE_REPO") || st.Available != nil {
+		t.Fatalf("%v %+v", err, st)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() { u.Run(ctx); close(done) }()
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		cancel()
+		t.Fatal("Run polls a feed that does not exist")
+	}
+	cancel()
+}
+
+// Policy auto never restarts the server under busy sessions: it waits for
+// a check when none is busy (TN-493).
+func TestAutoPolicyWaitsForBusySessions(t *testing.T) {
+	e := newEnv(t)
+	e.feed.publish(t, compatFor(newVer, newBuild), allPlats, nil)
+	u := e.updater(oldVer, oldBuild, PolicyAuto)
+	busy := []BusySession{{ID: "s1", Agent: "claude", Status: "busy"}}
+	var mu sync.Mutex
+	u.SetBusy(func() []BusySession { mu.Lock(); defer mu.Unlock(); return busy })
+	if _, err := u.Check(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(50 * time.Millisecond)
+	if u.Applying() || e.current() != filepath.Join("versions", oldVer) {
+		t.Fatal("auto applied under a busy session")
+	}
+	mu.Lock()
+	busy = nil
+	mu.Unlock()
+	if _, err := u.Check(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	waitApply(t, u, e)
+	if e.current() != filepath.Join("versions", newVer) {
+		t.Fatal("auto did not apply once idle")
 	}
 }

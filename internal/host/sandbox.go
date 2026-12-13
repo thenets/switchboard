@@ -55,6 +55,81 @@ type Sandbox struct {
 	// folder strictly inside it (never ProjectsRoot itself, never a hidden
 	// folder but the channels' clones). Nothing else on the Mac.
 	ProjectsRoot string
+	// Registry is where the release's agent images are published
+	// ("ghcr.io/<owner>", ImageRegistry); "" pulls nothing (they are built
+	// with make agent-images).
+	Registry string
+	// Docker is the docker CLI (default "docker"; tests).
+	Docker string
+}
+
+// SandboxFor is the sandbox for an OS. Only macOS has one: its firewall
+// lives in Colima's VM. On Linux, Docker runs on the host itself, so the
+// rules would have to go in the host's own firewall (as root) and the
+// control network would reach the server through INPUT, not FORWARD: not
+// built yet (TN-493).
+func SandboxFor(goos string) (Sandbox, error) {
+	switch goos {
+	case "darwin":
+		return DefaultSandbox(), nil
+	case "linux":
+		return Sandbox{}, errors.New("the container sandbox is not built for Linux yet (it needs macOS with Colima): " +
+			"container agents and the main session can't start on this server, which runs as with --no-sandbox; " +
+			"host agents still can (--allow-host-agents), and remote machines work (docs/install.md, \"Linux\")")
+	}
+	return Sandbox{}, fmt.Errorf("no container sandbox on %s: the server runs on macOS and Linux", goos)
+}
+
+// ImageRegistry is where the release workflow publishes the agent images
+// for the GitHub repository repo ("owner/name"): ghcr.io/<owner>, lower
+// case. "" when repo is not set.
+func ImageRegistry(repo string) string {
+	owner, _, ok := strings.Cut(repo, "/")
+	if !ok || owner == "" || owner == "CHANGEME" {
+		return ""
+	}
+	return "ghcr.io/" + strings.ToLower(owner)
+}
+
+func (s Sandbox) docker() string {
+	if s.Docker == "" {
+		return "docker"
+	}
+	return s.Docker
+}
+
+// PullMissing pulls every image that is not here from Registry, and tags
+// it with the name the key files use (switchboard-claude:<tag>), so a
+// fresh install needs no make agent-images. Images already here are left
+// alone. Nothing happens without a Registry. log may be nil.
+func (s Sandbox) PullMissing(images []string, log func(msg string, args ...any)) error {
+	if s.Registry == "" {
+		return nil
+	}
+	if log == nil {
+		log = func(string, ...any) {}
+	}
+	var failed []string
+	for _, img := range images {
+		if exec.Command(s.docker(), "image", "inspect", img).Run() == nil {
+			continue
+		}
+		remote := s.Registry + "/" + img
+		log("pulling an agent image", "image", remote)
+		if out, err := exec.Command(s.docker(), "pull", remote).CombinedOutput(); err != nil {
+			failed = append(failed, fmt.Sprintf("%s: %v: %s", remote, err, strings.TrimSpace(string(out))))
+			continue
+		}
+		if out, err := exec.Command(s.docker(), "tag", remote, img).CombinedOutput(); err != nil {
+			failed = append(failed, fmt.Sprintf("tag %s: %v: %s", img, err, strings.TrimSpace(string(out))))
+			continue
+		}
+		log("agent image ready", "image", img)
+	}
+	if len(failed) > 0 {
+		return fmt.Errorf("pulling agent images: %s", strings.Join(failed, "; "))
+	}
+	return nil
 }
 
 // ChannelsDirName is the hidden folder under ProjectsRoot that holds the
@@ -172,9 +247,12 @@ func memAvailable(meminfo string) (int64, bool) {
 	return 0, false
 }
 
-// CheckImage says whether the image is built.
+// CheckImage says whether the image is here.
 func (s Sandbox) CheckImage(image string) error {
-	if err := exec.Command("docker", "image", "inspect", image).Run(); err != nil {
+	if err := exec.Command(s.docker(), "image", "inspect", image).Run(); err != nil {
+		if s.Registry != "" {
+			return fmt.Errorf("image %s is not here yet: the server pulls it from %s when Docker is up (switchboard logs says how far), or build it from source with `make agent-images`", image, s.Registry)
+		}
 		return fmt.Errorf("image %s is not built: run `make agent-images`", image)
 	}
 	return nil
