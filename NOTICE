@@ -1,0 +1,8 @@
+Switchboard
+Copyright 2026 Luiz Felipe F M Costa
+
+This product is licensed under the Apache License, Version 2.0 (see LICENSE).
+
+It depends on third-party Go modules under their own licenses:
+github.com/BurntSushi/toml (MIT), github.com/coder/websocket (ISC) and
+rsc.io/qr (BSD-3-Clause).
