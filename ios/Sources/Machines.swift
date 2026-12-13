@@ -40,6 +40,9 @@ struct Machine: Decodable, Hashable, Sendable, Identifiable {
     var authorized_keys: String? = nil
     /// When the last probe ran (nil: never connected).
     var probed: String? = nil
+    /// The harness a session here runs when none is named (nil: the
+    /// server's default; docs/harnesses.md).
+    var default_harness: String? = nil
 
     var id: String { name }
     var status: MachineState { MachineState(state) }
@@ -59,7 +62,8 @@ struct Machine: Decodable, Hashable, Sendable, Identifiable {
 
     private enum K: String, CodingKey {
         case name, host, port, user, key, roots, state, reason, last_heard, fingerprint, pending_fingerprint,
-             os, arch, node_version, agents, harnesses, git, warnings, unacked, public_key, authorized_keys, probed
+             os, arch, node_version, agents, harnesses, git, warnings, unacked, public_key, authorized_keys, probed,
+             default_harness
     }
 
     /// Lenient: every field but the name may be missing (the main role's
@@ -88,6 +92,7 @@ struct Machine: Decodable, Hashable, Sendable, Identifiable {
         public_key = try? c.decodeIfPresent(String.self, forKey: .public_key)
         authorized_keys = try? c.decodeIfPresent(String.self, forKey: .authorized_keys)
         probed = try? c.decodeIfPresent(String.self, forKey: .probed)
+        default_harness = try? c.decodeIfPresent(String.self, forKey: .default_harness)
     }
 }
 
@@ -514,6 +519,17 @@ final class MachinesModel {
         }
         put(m)
         return m
+    }
+
+    /// Sets the harness sessions here run when none is named.
+    func setDefaultHarness(_ name: String, _ harness: String) async throws {
+        var m = machine(name) ?? Machine(name: name)
+        if sample {
+            m.default_harness = harness
+        } else {
+            m.default_harness = try await api.setDefaultHarness(machine: name, harness: harness)
+        }
+        put(m)
     }
 
     func ack(_ name: String, _ id: String) async throws {

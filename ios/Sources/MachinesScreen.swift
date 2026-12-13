@@ -533,12 +533,38 @@ struct MachineDetail: View {
                 }
                 MachineSeparator()
                 MachineGitRow(git: m.git)
+                MachineSeparator()
+                defaultHarness(m, hs)
             } else {
                 Text(m.probed == nil ? "Not probed yet: what's there shows once it connects." : "No agents found.")
                     .typeStyle(Typography.subhead).foregroundStyle(Theme.textSecondary)
                     .padding(Theme.groupPadH)
             }
         }
+    }
+
+    /// Default: the harness a session here runs when none is named.
+    private func defaultHarness(_ m: Machine, _ hs: [MachineHarness]) -> some View {
+        let current = m.default_harness.flatMap { d in hs.first { $0.name == d } }
+        return HStack(spacing: Theme.space12) {
+            Text("Default").typeStyle(Typography.body).foregroundStyle(Theme.textPrimary)
+            Spacer(minLength: Theme.space8)
+            Menu {
+                ForEach(hs, id: \.name) { h in
+                    Button(h.title) { run("default") { try await model.setDefaultHarness(name, h.name) } }
+                }
+            } label: {
+                HStack(spacing: 6) {
+                    Text(current?.title ?? m.default_harness ?? "Server's default")
+                        .typeStyle(Typography.body).foregroundStyle(Theme.textSecondary).lineLimit(1)
+                    Image(systemName: "chevron.up.chevron.down")
+                        .font(.system(size: 12, weight: .semibold)).foregroundStyle(Theme.iconTertiary)
+                }
+            }
+            .disabled(busy == "default")
+            .accessibilityIdentifier("machineDefaultHarness")
+        }
+        .padding(.horizontal, Theme.groupPadH).frame(minHeight: 54)
     }
 
     @ViewBuilder

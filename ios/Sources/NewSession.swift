@@ -4,7 +4,9 @@ import SwiftUI
 // Not in the reference video: decided in docs/design/sessions.md §6c, the
 // New channel sheet's sibling (§6b): Name (optional), Machine (only when
 // the server lists machines), Folder (a picker pushed inside the sheet)
-// and Agent; Start sends POST /sessions.
+// and Harness (Claude Code or opencode, the machine's default preselected;
+// one that isn't installed or signed in there says why: docs/harnesses.md);
+// Start sends POST /sessions.
 
 // MARK: - Server
 
@@ -156,6 +158,8 @@ struct NewSessionSheet: View {
     @State private var agents: [AgentDef] = []
     @State private var agent = "opencode"
     @State private var agentsFailed = false
+    /// GET /harnesses; nil: the server can't say (GET /agents instead).
+    @State private var harnesses: [MachineHarnesses]?
     @State private var machines: [MachineInfo] = []
     /// nil: this server.
     @State private var machine: String?
@@ -166,7 +170,13 @@ struct NewSessionSheet: View {
     @FocusState private var focused: Bool
 
     private var nameProblem: String? { NewSessionRules.problem(name, live: live) }
-    private var canStart: Bool { nameProblem == nil && folder != nil && !starting && !agentNames.isEmpty }
+    private var canStart: Bool {
+        nameProblem == nil && folder != nil && !starting && !agentNames.isEmpty && harnessProblem == nil
+    }
+    /// The chosen machine's harnesses, when the server listed them.
+    private var here: MachineHarnesses? { HarnessRules.on(machine, in: harnesses ?? []) }
+    /// Why the chosen harness can't start there, if it can't.
+    private var harnessProblem: String? { HarnessRules.problem(agent, on: here) }
 
     var body: some View {
         NavigationStack(path: $path) {
@@ -177,9 +187,11 @@ struct NewSessionSheet: View {
                     placeCard.padding(.top, Theme.space20)
                     if let e = serverError, e.field != .name {
                         caption(e.message, error: true, id: "newSessionError")
+                    } else if let p = harnessProblem {
+                        caption(p, error: true, id: "newSessionHarnessProblem")
                     } else if agentNames.isEmpty, let machine {
                         caption("No agents on \(machine): see Machines on the access page.", error: false, id: "newSessionNoAgents")
-                    } else if agentsFailed {
+                    } else if agentsFailed && harnesses == nil {
                         caption("Couldn't load the agents: opencode is the default.", error: false, id: nil)
                     }
                 }
@@ -328,9 +340,16 @@ struct NewSessionSheet: View {
             .buttonStyle(.plain)
             .accessibilityIdentifier("newSessionFolder")
             divider
-            menuRow(glyph: "cpu", label: "Agent", value: agentNames.isEmpty ? "None" : agent, id: "newSessionAgent") {
-                Picker("Agent", selection: $agent) {
-                    ForEach(agentNames, id: \.self) { Text($0).tag($0) }
+            menuRow(glyph: "cpu", label: "Harness", value: agentNames.isEmpty ? "None" : HarnessRules.display(agent, in: here),
+                    id: "newSessionAgent") {
+                Picker("Harness", selection: agentSelection) {
+                    if let here {
+                        ForEach(here.harnesses) { h in
+                            Text(h.menuTitle).tag(h.name).selectionDisabled(!h.ready)
+                        }
+                    } else {
+                        ForEach(agentNames, id: \.self) { Text($0).tag($0) }
+                    }
                 }
             }
         }
@@ -368,12 +387,21 @@ struct NewSessionSheet: View {
             machine = m
             folder = nil  // its roots differ
             if serverError?.field != .name { serverError = nil }
-            fitAgent()
+            fitAgent(reset: true)
         })
     }
 
-    /// The machine's harnesses when it lists them, else the server's worker agents.
+    private var agentSelection: Binding<String> {
+        Binding(get: { agent }, set: { new in
+            agent = new
+            if serverError?.field == .other { serverError = nil }
+        })
+    }
+
+    /// The harnesses GET /harnesses lists there, else the machine's
+    /// harnesses when it lists them, else the server's worker agents.
     private var agentNames: [String] {
+        if let here { return here.harnesses.map(\.name) }
         if let m = machine, let known = machines.first(where: { $0.name == m })?.knownAgents {
             return known
         }
@@ -381,7 +409,14 @@ struct NewSessionSheet: View {
         return names.isEmpty ? [agent] : names
     }
 
-    private func fitAgent() {
+    /// A new machine (reset) or a first load: its default harness; else
+    /// keep the choice while it is offered there.
+    private func fitAgent(reset: Bool = false) {
+        if let here, reset || !here.harnesses.contains(where: { $0.name == agent }),
+           let pick = HarnessRules.preselect(here) {
+            agent = pick
+            return
+        }
         let names = agentNames
         if !names.contains(agent), let first = names.first { agent = first }
     }
@@ -422,6 +457,7 @@ struct NewSessionSheet: View {
 
     private func load() async {
         async let a = try? api.agents()
+        async let h = sample || MachineSamples.enabled ? HarnessRules.samples() : api.harnesses()
         async let m = sample && !MachineSamples.enabled
             ? [MachineInfo(name: "lab", state: "online", agents: ["opencode", "pi"]), MachineInfo(name: "w2", state: "reconnecting")]
             : MachineInfo.load(api)
@@ -432,6 +468,8 @@ struct NewSessionSheet: View {
             agentsFailed = true
         }
         machines = await m
+        harnesses = await h
+        fitAgent(reset: true)
     }
 
     private func start() async {
