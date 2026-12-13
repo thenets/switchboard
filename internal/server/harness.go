@@ -16,6 +16,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"time"
@@ -59,6 +60,7 @@ type HarnessState struct {
 
 // MachineHarnesses is one machine's harnesses and its default.
 type MachineHarnesses struct {
+	OS        string         `json:"os,omitempty"`
 	Isolation string         `json:"isolation,omitempty"`
 	Machine   string         `json:"machine"` // "" for this server
 	Name      string         `json:"name"`    // "this" or the machine's name
@@ -350,7 +352,7 @@ func (s *Server) remoteHarness(v machines.View, name string) HarnessState {
 func (s *Server) HarnessesOn(machine string) (MachineHarnesses, error) {
 	if isThisServer(machine) {
 		st := s.Settings()
-		out := MachineHarnesses{Isolation: st.Isolation, Name: ThisServer, State: "online", Default: st.DefaultHarness}
+		out := MachineHarnesses{OS: runtime.GOOS, Isolation: st.Isolation, Name: ThisServer, State: "online", Default: st.DefaultHarness}
 		for _, n := range agent.Workers(s.cfg.Agents) {
 			h := s.localHarness(n)
 			h.Default = n == out.Default
@@ -365,7 +367,7 @@ func (s *Server) HarnessesOn(machine string) (MachineHarnesses, error) {
 	if err != nil {
 		return MachineHarnesses{}, err
 	}
-	out := MachineHarnesses{Machine: v.Name, Name: v.Name, State: v.State, Default: s.DefaultHarnessFor(v.Name)}
+	out := MachineHarnesses{OS: v.OS, Isolation: isolationHost, Machine: v.Name, Name: v.Name, State: v.State, Default: s.DefaultHarnessFor(v.Name)}
 	for _, n := range agent.Workers(s.cfg.Agents) {
 		h := s.remoteHarness(v, n)
 		h.Default = n == out.Default

@@ -78,7 +78,11 @@ is needed. That flag still enables custom terminal agents without a
 
 The main session stays in its container. It is the server's control agent
 with a dedicated token, network and API key. It needs no project folder
-or access to your Mac account.
+or access to your Mac account. For machine questions it calls
+`list_harnesses` (`switchboard harnesses --json`) to read the current OS,
+isolation, default and harness readiness from `GET /harnesses`. It asks a
+worker on the target machine to check, preferring an existing session or
+channel there. Remote workers run directly on their machine.
 
 ### Before sending on iPhone
 
@@ -320,7 +324,7 @@ Tests replay recorded streams with no secrets
 `containers/codex` with Node 22, pinned `@openai/codex@0.177.4`, the same
 `sb-relay` and identical `switchboard` script (speak, plan, step, notes,
 history). `make agent-images-push` publishes both architectures. Recreate
-the main session with `switchboard-main:2` for the updated voice instructions.
+the main session with `switchboard-main:3` for the updated voice instructions.
 
 
 `containers/claude` (`make agent-images`, or `make claude-image`): node 22,

@@ -24,8 +24,8 @@ test("create_channel passes the harness only when named", () => {
 });
 
 test("list_harnesses", () => {
-  assert.deepEqual(harnessesArgs(), ["harnesses"]);
-  assert.deepEqual(harnessesArgs("this"), ["harnesses", "--machine", "this"]);
+  assert.deepEqual(harnessesArgs(), ["harnesses", "--json"]);
+  assert.deepEqual(harnessesArgs("this"), ["harnesses", "--json", "--machine", "this"]);
 });
 
 // TN-492: what each turn is, and what speak and wait_for_result write.
@@ -74,4 +74,31 @@ test("end_call writes its outbox line on a voice turn", () => {
 test("end_call writes nothing outside a voice turn", () => {
   assert.equal(endCallRecord("text", "x", 1), null);
   assert.equal(endCallRecord("event", "x", 1), null);
+});
+
+test("list_harnesses explains current access and readiness for each machine", async () => {
+  const { machineFacts } = await import("./args.mjs");
+  const machine = { name: "this", os: "darwin", state: "online", isolation: "host", default: "codex",
+    harnesses: [{ name: "codex", display: "Codex CLI", installed: true, signed_in: "yes", ready: true }] };
+  const host = machineFacts(JSON.stringify([machine]));
+  assert.match(host, /this.*darwin.*host.*Luiz.*files.*devices.*tools/);
+  assert.match(host, /default codex/);
+  assert.match(host, /Codex CLI.*signed in yes.*ready yes/);
+  assert.doesNotMatch(host, /sandbox|only the project folder/i);
+
+  const sandbox = machineFacts(JSON.stringify([{ ...machine, isolation: "container", default: "claude",
+    harnesses: [{ name: "claude", display: "Claude Code", installed: true, signed_in: "no", ready: false, message: "Sign in first." }] }]));
+  assert.match(sandbox, /this.*darwin.*container.*only the project folder/);
+  assert.match(sandbox, /default claude/);
+  assert.match(sandbox, /signed in no.*ready no.*Sign in first/);
+  assert.equal(machineFacts("error: offline"), "error: offline");
+});
+
+test("main delegates machine checks without assuming workers are sandboxed", async () => {
+  const { readFile } = await import("node:fs/promises");
+  const main = await readFile(new URL("./main.mjs", import.meta.url), "utf8");
+  const prompt = main.split("const SYSTEM_BASE = `")[1].split("`;")[0];
+  assert.doesNotMatch(prompt, /in sandboxed containers|Inside its container a worker/i);
+  assert.match(prompt, /Linux container.*says nothing/);
+  assert.match(prompt, /worker on that machine.*attached.*short-lived worker/s);
 });

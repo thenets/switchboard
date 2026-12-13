@@ -202,7 +202,7 @@ Remote machines (docs/machines.md):
   start [HARNESS] --machine NAME --dir DIR a session there (DIR is on the machine)
 
 Harnesses (docs/harnesses.md):
-  harnesses [--machine NAME|this]          per machine: Claude Code, Codex CLI and opencode,
+  harnesses [--machine NAME|this] [--json] per machine: Claude Code, Codex CLI and opencode,
                                            installed, signed in, ready, the default
 
 Updates (docs/production.md "Step 7"):
@@ -836,7 +836,7 @@ func cmdList() error {
 		return err
 	}
 	tw := tabwriter.NewWriter(os.Stdout, 0, 0, 2, ' ', 0)
-	fmt.Fprintln(tw, "ID\tNAME\tAGENT\tSTATUS\tDIR")
+	fmt.Fprintln(tw, "ID\tNAME\tAGENT\tSTATUS\tMACHINE\tISOLATION\tDIR")
 	for _, s := range ss {
 		st := s.Status
 		if s.Prompt != "" {
@@ -845,7 +845,11 @@ func cmdList() error {
 		if s.StopAsked != nil {
 			st += " (close asked)"
 		}
-		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\n", s.ID, dash(s.Name), s.Agent, st, s.Dir)
+		isolation := "host"
+		if s.Container != "" {
+			isolation = "container"
+		}
+		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\t%s\n", s.ID, dash(s.Name), s.Agent, st, machineName(s.Machine), isolation, s.Dir)
 	}
 	return tw.Flush()
 }

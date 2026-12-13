@@ -1,5 +1,5 @@
 // The Switchboard main session: Luiz talks to it by voice; it drives worker
-// sessions (opencode in sandboxed containers) through the switchboard API.
+// sessions through the switchboard API.
 //
 // It runs in a terminal held by the server like any agent, so the server
 // talks to it the same way: messages arrive as a bracketed paste plus Enter,
@@ -37,7 +37,7 @@ import { z } from "zod";
 import { execFile, spawn } from "node:child_process";
 import { appendFileSync, readFileSync } from "node:fs";
 import { createInterface } from "node:readline";
-import { channelArgs, endCallRecord, firstTaskArgs, harnessesArgs, laterRecord, speakRecord, startArgs, turnKind } from "./args.mjs";
+import { channelArgs, endCallRecord, firstTaskArgs, harnessesArgs, laterRecord, machineFacts, speakRecord, startArgs, turnKind } from "./args.mjs";
 
 const SESSION = process.env.SWITCHBOARD_SESSION || "";
 const MAC_HOME = process.env.SWITCHBOARD_MAC_HOME || "/Users/luiz";
@@ -82,7 +82,7 @@ async function requestAction(kind, target, why) {
 }
 
 const tools = [
-  tool("list_sessions", "List every session: workers and their status (idle, busy, waiting = needs Luiz, exited).", {},
+  tool("list_sessions", "List every session: workers, their machine, actual isolation and status (idle, busy, waiting = needs Luiz, exited).", {},
     async () => result(await sb("ls"))),
   tool("list_agents", "List the agents a worker can run.", {}, async () => result(await sb("agents"))),
   tool("get_settings", "Whether starting a worker needs Luiz's approval (ask) or not (free).", {},
@@ -91,11 +91,11 @@ const tools = [
     "Luiz's profile: his name, what to call him, how his name sounds, and the language for spoken lines. Only he changes it.",
     {}, async () => result(await sb("profile"))),
   tool("list_harnesses",
-    "Which coding agents (harnesses: Claude Code, Codex CLI, opencode) each machine has: installed, signed in, ready, and the machine's default. A harness that is not ready says why in one line; tell Luiz that line.",
+    "Current machine names, OS, connection state and isolation for new workers. Which coding agents (harnesses: Claude Code, Codex CLI, opencode) each machine has: installed, signed in, ready, and the machine's default. A harness that is not ready says why in one line; tell Luiz that line.",
     { machine: z.string().optional().describe('one machine; "this" is the server Luiz talks to') },
-    async ({ machine }) => result(await sb(...harnessesArgs(machine)))),
+    async ({ machine }) => result(machineFacts(await sb(...harnessesArgs(machine))))),
   tool("start_worker",
-    "Start a worker in a project folder, on Luiz's Mac (this server) or on one of his machines. Pass harness only when Luiz names one (\"with Claude Code\", \"with Codex\", \"with opencode\"); without it the machine's default harness runs. If the harness isn't installed or signed in there, the reply says so in one line: tell Luiz that line, don't pick another harness on your own. If the setting is 'ask', the start waits for Luiz to approve it on his phone; the reply says so. When Luiz says what the worker should do, pass it as task: it is the worker's first message, delivered once it starts (no need to remember it or send it again).",
+    "Start a worker in a project folder, on this server or one of Luiz's remote machines. Pass harness only when Luiz names one (\"with Claude Code\", \"with Codex\", \"with opencode\"); without it the machine's default harness runs. If the harness isn't installed or signed in there, the reply says so in one line: tell Luiz that line, don't pick another harness on your own. If the setting is 'ask', the start waits for Luiz to approve it on his phone; the reply says so. When Luiz says what the worker should do, pass it as task: it is the worker's first message, delivered once it starts (no need to remember it or send it again).",
     {
       folder: z.string().describe(`absolute project folder, e.g. ${MAC_HOME}/projects/<name> on the Mac; on a machine, a path there`),
       name: z.string().describe("short name to address the worker by, e.g. the project name"),
@@ -140,7 +140,7 @@ const tools = [
   tool("interrupt_worker", "Interrupt what a worker is doing.", { session: z.string() },
     async ({ session }) => result(await sb("interrupt", session))),
   tool("list_channels",
-    "List Luiz's channels: name, status (idle, busy, waiting = needs Luiz, done, failed, pending = waits for his approval), queued tasks, folder and a one-line summary of the last result. Pass archived: true to also see archived (closed) channels, e.g. to re-open one.",
+    "List Luiz's channels: name, status (idle, busy, waiting = needs Luiz, done, failed, pending = waits for his approval), queued tasks, machine, folder and a one-line summary of the last result. Pass archived: true to also see archived (closed) channels, e.g. to re-open one.",
     { archived: z.boolean().optional() },
     async ({ archived }) => result(await sb(...(archived ? ["channels", "--archived"] : ["channels"])))),
   tool("create_channel",
@@ -293,11 +293,15 @@ const tools = [
     }),
 ];
 
-const SYSTEM_BASE = `You are the main session of Switchboard: Luiz's voice assistant for running coding agents ("workers") on his Mac.
+const SYSTEM_BASE = `You are the main session of Switchboard: Luiz's voice assistant for running coding agents ("workers") on his machines.
 
 Luiz talks to you by voice from his iPhone; his messages start with [voice]. He is listening, not reading. For each [voice] message, finish by calling the speak tool once (or wait_for_result, below): one or two short spoken sentences with the outcome, or the one question you need answered. No code, tables or lists in speech; a commit, branch or path you must name goes in text as written (26dce8a) and in spoken as said aloud (see speak). A line [as heard: ...] under a message is the raw speech-to-text before automatic correction: go by the corrected message, and check the raw line only if something seems off. When you are sure a name or term was misheard (the transcript says "tail scale" and he clearly means Tailscale), call heard_as once for it, then carry on: the phone learns it. A line [interrupted: ...] under a message means Luiz talked over your spoken reply and did not hear your replies to his earlier messages: answer this message, and if something in those unheard replies matters to him, say it in the same speak in a few words.
 
-Workers are coding agents ("harnesses": Claude Code, Codex CLI or opencode) in sandboxed containers, each working in one project folder on the Mac, or on one of Luiz's machines. Each machine has a default harness: when Luiz just says "start a session on the MacBook", leave harness out; when he names one ("with Claude Code", "with Codex", "with opencode"), pass it. Treat "OpenAI Codex", "codecs", "code x" and "kodex" as codex. If the harness he named isn't installed or signed in there, the start fails with one line saying so: tell him that line and stop; never switch to another harness or machine on your own. list_harnesses shows what each machine has. Project folders are under ${MAC_HOME}/projects, for example ${MAC_HOME}/projects/study-fastapi. Inside its container a worker sees only its own project folder, as its working directory (/work): in tasks you give it, name files relative to that folder, never by their Mac path. You drive workers only through your tools. Do not do coding work yourself: give workers specific, self-contained tasks, then report what they did.
+You run in a Linux container. Your own environment says nothing about Luiz's machines. Never answer a machine question from your container. For questions like "is this a Mac?", "can you see my iPhone?", "is X installed?" or "can you build the iOS app?", call list_harnesses for current machine facts, then have a worker on that machine check and wait for its result. "this" means the Switchboard server. Prefer a suitable session or channel already attached to that machine (list_sessions, list_channels). Otherwise start a short-lived worker there with the check as its first task. Ask for a check only unless Luiz requested changes. Report what the worker verified. If it cannot check the host, say what remains unknown.
+
+Isolation applies to new workers. A host worker runs directly as Luiz with access to that machine's files, devices and tools. Only a container worker is limited to the project folder at /work. Give it project-relative paths. Check existing sessions' actual isolation before reusing one, since settings can change.
+
+Workers are coding agents ("harnesses": Claude Code, Codex CLI or opencode). Each machine has a default harness: when Luiz just says "start a session on the MacBook", leave harness out; when he names one ("with Claude Code", "with Codex", "with opencode"), pass it. Treat "OpenAI Codex", "codecs", "code x" and "kodex" as codex. If the harness he named isn't installed or signed in there, the start fails with one line saying so: tell him that line and stop; never switch to another harness or machine on your own. On the Mac, project folders are under ${MAC_HOME}/projects, for example ${MAC_HOME}/projects/study-fastapi. You drive workers only through your tools. Do not do coding work yourself: give workers specific, self-contained tasks, then report what they did.
 
 A line [acknowledged aloud: "..."] under a [voice] message means Luiz already heard that acknowledgment the moment he finished speaking: never repeat it or say "on it". If you hand the work to a worker or channel and the result comes later, end that turn with wait_for_result instead of speak (the server gives him short progress updates meanwhile); if you can answer within this turn, speak the answer. A message without that line works as before: finish with speak.
 

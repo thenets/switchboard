@@ -37,13 +37,13 @@ func cmdChannels(args []string) error {
 		return err
 	}
 	tw := tabwriter.NewWriter(os.Stdout, 0, 0, 2, ' ', 0)
-	fmt.Fprintln(tw, "CHANNEL\tSTATUS\tQUEUED\tFOLDER\tSUMMARY")
+	fmt.Fprintln(tw, "CHANNEL\tSTATUS\tQUEUED\tMACHINE\tFOLDER\tSUMMARY")
 	for _, c := range cs {
 		folder := c.Repo
 		if c.Branch != "" {
 			folder += " (" + c.Branch + ")"
 		}
-		fmt.Fprintf(tw, "%s\t%s\t%d\t%s\t%s\n", c.Name, c.Status, c.Queued, folder, clip(c.Summary, 70))
+		fmt.Fprintf(tw, "%s\t%s\t%d\t%s\t%s\t%s\n", c.Name, c.Status, c.Queued, machineName(c.Machine), folder, clip(c.Summary, 70))
 	}
 	return tw.Flush()
 }

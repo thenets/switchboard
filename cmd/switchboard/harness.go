@@ -4,6 +4,7 @@ package main
 // signed in there, and the default (docs/harnesses.md).
 
 import (
+	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
@@ -18,6 +19,7 @@ import (
 func cmdHarnesses(args []string) error {
 	fs := flag.NewFlagSet("harnesses", flag.ExitOnError)
 	machine := fs.String("machine", "", `one machine ("this" for this server)`)
+	asJSON := fs.Bool("json", false, "print an array of machines and their harnesses")
 	parse(fs, args)
 	var all []server.MachineHarnesses
 	c := api()
@@ -29,6 +31,9 @@ func cmdHarnesses(args []string) error {
 		all = []server.MachineHarnesses{one}
 	} else if err := c.Do("GET", "/harnesses", nil, &all); err != nil {
 		return err
+	}
+	if *asJSON {
+		return json.NewEncoder(os.Stdout).Encode(all)
 	}
 	printHarnesses(os.Stdout, all)
 	return nil
@@ -107,4 +112,11 @@ func startBody(pos []string, harness, dir, name, machine string) (map[string]str
 		agentName = pos[0]
 	}
 	return map[string]string{"agent": agentName, "dir": dir, "name": name, "machine": machine}, nil
+}
+
+func machineName(name string) string {
+	if name == "" {
+		return server.ThisServer
+	}
+	return name
 }

@@ -1,8 +1,10 @@
 package server
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -47,6 +49,13 @@ func TestWorkerIsolation(t *testing.T) {
 	if code, body := a.do(a.owner, "GET", "/settings", nil); code != 200 || !strings.Contains(body, `"isolation":"container"`) {
 		t.Fatal("container default missing")
 	}
+	var list []MachineHarnesses
+	if code, body := a.do(a.main, "GET", "/harnesses", nil); code != 200 || json.Unmarshal([]byte(body), &list) != nil || len(list) != 2 {
+		t.Fatal("main missing machine list")
+	}
+	if list[0].OS != runtime.GOOS || list[0].Isolation != "container" || list[1].OS != "linux" || list[1].Isolation != "host" {
+		t.Errorf("machine facts: %+v", list)
+	}
 	if code, _ := a.do(a.owner, "POST", path, host); code != 200 {
 		t.Fatal(code)
 	}
@@ -65,6 +74,10 @@ esac
 `), 0755); err != nil {
 			t.Fatal(err)
 		}
+	}
+	var here MachineHarnesses
+	if code, body := a.do(a.main, "GET", "/harnesses?machine=this", nil); code != 200 || json.Unmarshal([]byte(body), &here) != nil || here.OS != runtime.GOOS || here.Isolation != "host" || !findHarness(here, "codex").Ready {
+		t.Fatal("main missing host facts after isolation change")
 	}
 	for _, name := range []string{"claude", "codex", "opencode"} {
 		st := s.localHarness(name)

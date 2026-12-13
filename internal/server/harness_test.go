@@ -67,7 +67,7 @@ func (h *harnessHub) view() machines.View {
 	if h.claudeSignedIn {
 		logged = node.Yes
 	}
-	return machines.View{Name: "lab", User: "dev", State: machines.StateOnline, Probed: &now, DefaultHarness: h.def,
+	return machines.View{Name: "lab", OS: "linux", User: "dev", State: machines.StateOnline, Probed: &now, DefaultHarness: h.def,
 		Harnesses: []machines.HarnessView{
 			{Name: "claude", Display: "Claude Code", Found: h.claudeFound, Version: "2.1.346 (Claude Code)", LoggedIn: logged},
 			{Name: "opencode", Display: "opencode", Found: true, Version: "2.5.1", LoggedIn: node.No},

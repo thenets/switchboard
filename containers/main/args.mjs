@@ -33,7 +33,27 @@ export function channelArgs({ name, folder, topic, harness, machine, agent }) {
 }
 
 export function harnessesArgs(machine) {
-  return machine && machine.trim() ? ["harnesses", "--machine", machine.trim()] : ["harnesses"];
+  const args = ["harnesses", "--json"];
+  if (machine?.trim()) args.push("--machine", machine.trim());
+  return args;
+}
+
+// Describe new workers only. Existing sessions retain their original isolation.
+export function machineFacts(output) {
+  if (output.startsWith("error:")) return output;
+  const yesNo = (value) => value ? "yes" : "no";
+  return JSON.parse(output).map((m) => {
+    let access = m.isolation || "unknown";
+    if (access === "host") access += " (runs as Luiz on the machine with its files, devices and tools)";
+    if (access === "container") access += " (sandbox with only the project folder at /work)";
+    const os = m.os === "darwin" ? "darwin (macOS)" : m.os || "OS unknown";
+    return [
+      `${m.name} | ${os} | ${m.state} | isolation ${access} | default ${m.default}`,
+      ...(m.harnesses || []).map((h) =>
+        `  ${h.display} (${h.name}): installed ${yesNo(h.installed)}, signed in ${h.signed_in}, ready ${yesNo(h.ready)}` +
+        (h.message ? `. ${h.message}` : "")),
+    ].join("\n");
+  }).join("\n");
 }
 
 // ---- turns and the outbox (TN-492) ----
