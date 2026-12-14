@@ -214,12 +214,15 @@ final class CallAudio {
     private var interrupted = false
     /// Restarts in a row that didn't bring the microphone back.
     private var restartTries = 0
+    private var restartScheduled = false
+    private var inputTapped = false
     private(set) var running = false
 
     /// False: neither the microphone nor recorded files (SB_CALL_SAY).
     let usesMicrophone: Bool
-    /// Ask for echo cancellation (barge-in is on).
-    private let echoCancel: Bool
+    /// The setting last requested from the stopped engine. A rejected setting
+    /// is tried again when the next route requests a different configuration.
+    private var requestedVoiceProcessing = false
     /// The engine's voice processing is on: what it plays is cancelled from
     /// the microphone, so he can talk over a reply (BargeIn.swift).
     private(set) var echoCancelled = false
@@ -231,7 +234,6 @@ final class CallAudio {
     init(files: [URL] = [], microphone: Bool = true, echoCancel: Bool = false) {
         self.files = files
         usesMicrophone = microphone && files.isEmpty
-        self.echoCancel = echoCancel
         router = AudioRouter(session: SystemAudioSession(), echoCancel: microphone && files.isEmpty && echoCancel)
     }
 
@@ -241,21 +243,7 @@ final class CallAudio {
     func start() throws {
         // Where the sound goes, from the ports there are (AudioRoute.swift).
         let plan = try router.start()
-        echoCancelled = false
-        if usesMicrophone && plan.voiceProcessing {
-            // Before the engine starts and before the input format is read.
-            do {
-                try engine.inputNode.setVoiceProcessingEnabled(true)
-                engine.inputNode.voiceProcessingOtherAudioDuckingConfiguration =
-                    .init(enableAdvancedDucking: false, duckingLevel: .min)
-                echoCancelled = true
-                Diag.log("audio.voice_processing", ["on": true])
-            } catch {
-                print("switchboard: no echo cancellation, so no barge-in: \(error.localizedDescription)")
-                Diag.log("audio.voice_processing", Diag.error(error, ["on": false]))
-            }
-        }
-        gate.keepPreroll(echoCancelled)
+        configureVoiceProcessing(plan.voiceProcessing)
         engine.attach(player)
         engine.connect(player, to: engine.mainMixerNode, format: toneFormat)
         engine.attach(speechPlayer)
@@ -267,6 +255,7 @@ final class CallAudio {
                 throw APIError(message: "No microphone is available.")
             }
             Self.tap(engine.inputNode, format: format, into: gate)
+            inputTapped = true
             Diag.log("mic.tap", ["rate": format.sampleRate, "channels": Int(format.channelCount)])
         }
         engine.prepare()
@@ -283,12 +272,13 @@ final class CallAudio {
         observers = []
         router.onDeviceChange = nil
         gate.open(nil)
-        if usesMicrophone { engine.inputNode.removeTap(onBus: 0) }
+        removeInputTap()
         engine.mainMixerNode.removeTap(onBus: 0)
         stopSpeech()
         player.stop()
         engine.stop()
         if echoCancelled { try? engine.inputNode.setVoiceProcessingEnabled(false) }
+        echoCancelled = false
         gate.keepPreroll(false)
         running = false
         gate.level.reset()
@@ -301,11 +291,11 @@ final class CallAudio {
     private func watch() {
         let nc = NotificationCenter.default
         observers.append(nc.addObserver(forName: .AVAudioEngineConfigurationChange, object: engine, queue: .main) { [weak self] _ in
-            MainActor.assumeIsolated { self?.restartEngine() }
+            MainActor.assumeIsolated { self?.scheduleRestart() }
         })
         // Earbuds in or out: the router re-applies the microphone and output
         // for the new ports and, for a device change, restarts the engine.
-        router.onDeviceChange = { [weak self] _ in self?.restartEngine() }
+        router.onDeviceChange = { [weak self] _ in self?.scheduleRestart() }
         observers.append(nc.addObserver(forName: AVAudioSession.routeChangeNotification, object: nil, queue: .main) { [weak self] note in
             let raw = note.userInfo?[AVAudioSessionRouteChangeReasonKey] as? UInt
             MainActor.assumeIsolated {
@@ -353,19 +343,29 @@ final class CallAudio {
     }
 
     private func restartEngine() {
-        guard running else { return }
+        guard running, !interrupted else { return }
+        removeInputTap()
+        engine.mainMixerNode.removeTap(onBus: 0)
+        if let desired = router.plan?.voiceProcessing, desired != requestedVoiceProcessing {
+            // The I/O unit can only switch processing while stopped. Its
+            // players can lose queued speech, so let the synthesizer replay
+            // the current reply on the new route.
+            finishSpeech(false, gen: speechGen)
+            speechPlayer.stop()
+            engine.stop()
+            configureVoiceProcessing(desired)
+        }
         var tapped = !usesMicrophone
         if usesMicrophone {
-            engine.inputNode.removeTap(onBus: 0)
             let format = engine.inputNode.outputFormat(forBus: 0)
             // Mid-switch (AirPods coming or going) the input can report no
             // format for a moment: then the tap goes back on a moment later.
             if format.sampleRate > 0, format.channelCount > 0 {
                 Self.tap(engine.inputNode, format: format, into: gate)
+                inputTapped = true
                 tapped = true
             }
         }
-        engine.mainMixerNode.removeTap(onBus: 0)
         Self.meter(engine.mainMixerNode, into: outLevel)
         if !engine.isRunning { try? engine.start() }
         Diag.log("audio.engine.restart", ["running": engine.isRunning, "speech": speechDone != nil,
@@ -389,6 +389,42 @@ final class CallAudio {
             restartTries = 0
         }
         onRestart?()
+    }
+
+    private func scheduleRestart() {
+        guard running, !restartScheduled else { return }
+        restartScheduled = true
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            restartScheduled = false
+            restartEngine()
+        }
+    }
+
+    private func removeInputTap() {
+        guard inputTapped else { return }
+        engine.inputNode.removeTap(onBus: 0)
+        inputTapped = false
+    }
+
+    private func configureVoiceProcessing(_ enabled: Bool) {
+        guard usesMicrophone else { return }
+        requestedVoiceProcessing = enabled
+        let input = engine.inputNode
+        do {
+            if input.isVoiceProcessingEnabled != enabled {
+                try input.setVoiceProcessingEnabled(enabled)
+            }
+            if enabled {
+                input.voiceProcessingOtherAudioDuckingConfiguration =
+                    .init(enableAdvancedDucking: false, duckingLevel: .min)
+            }
+            Diag.log("audio.voice_processing", ["on": enabled])
+        } catch {
+            Diag.log("audio.voice_processing", Diag.error(error, ["requested": enabled]))
+        }
+        echoCancelled = input.isVoiceProcessingEnabled
+        gate.keepPreroll(echoCancelled)
     }
 
     /// After a restart that didn't bring the microphone back (no input
@@ -832,8 +868,9 @@ final class SpeechMouth: Mouth {
         Diag.log("tts.start", text: text)
         // Through the call's engine, so the orb can follow the voice; if the
         // synthesizer renders nothing, it speaks it itself as before.
-        if await !audio.speak(utterance(text), with: synth) {
-            print("switchboard: speech not rendered; the synthesizer speaks it")
+        if await !audio.speak(utterance(text), with: synth), !cut {
+            synth.stopSpeaking(at: .immediate)
+            print("switchboard: engine playback didn't finish; the synthesizer speaks it")
             Diag.log("tts.fallback", ["ms": Diag.shared.elapsed("tts")])
             let u = utterance(text)
             let id = ObjectIdentifier(u)

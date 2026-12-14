@@ -164,9 +164,11 @@ final class AudioRouter {
     /// our own override): only what drifted from the plan is put back, and
     /// an unchanged route touches nothing, so our own changes can't loop.
     func routeChanged(_ reason: AVAudioSession.RouteChangeReason) {
-        guard plan != nil else { return }
+        guard let plan else { return }
         let device = reason == .newDeviceAvailable || reason == .oldDeviceUnavailable
-        let next = apply(decide(), trigger: Diag.name(reason), force: device)
+        var desired = decide()
+        if !device { desired.voiceProcessing = plan.voiceProcessing }
+        let next = apply(desired, trigger: Diag.name(reason), force: device)
         if device { onDeviceChange?(next) }
     }
 
@@ -176,17 +178,10 @@ final class AudioRouter {
 
     @discardableResult
     private func apply(_ next: AudioPlan, trigger: String, force: Bool) -> AudioPlan {
-        var next = next
         // Only a microphone that is there can be asked for (none listed, as
         // in the Simulator: the system's choice stands, and isn't retried).
         let wanted = next.preferredInput.flatMap { session.availableInputPorts.contains($0) ? $0 : nil }
         let drifted = wanted != nil && wanted != session.preferredInputPort
-        if let started = plan, next.voiceProcessing != started.voiceProcessing {
-            // Voice processing is set when the engine starts; a device that
-            // comes or goes mid-call doesn't toggle it (docs/voice-call.md).
-            Diag.log("audio.voice_processing.kept", ["planned": next.voiceProcessing, "kept": started.voiceProcessing])
-            next.voiceProcessing = started.voiceProcessing
-        }
         let changed = next != plan
         plan = next
         guard force || drifted || changed else { return next }

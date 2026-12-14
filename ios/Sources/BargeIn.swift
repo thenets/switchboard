@@ -243,13 +243,15 @@ final class BargeIn {
 }
 
 extension BargeIn {
-    /// The watcher for a call on the phone's microphone, or nil when the
-    /// audio has no echo cancellation (then the phone would cut itself off).
+    /// A microphone call can gain or lose echo cancellation as its route changes.
     static func watch(_ call: CallController, audio: CallAudio, language: String) -> BargeIn? {
-        guard audio.echoCancelled else { return nil }
+        guard audio.usesMicrophone, audio.router.echoCancel else { return nil }
         let gate = audio.gate
         let b = BargeIn(call: call, level: { gate.level.latest },
-                        ready: { [weak audio] in audio?.playingThroughEngine ?? false },
+                        ready: { [weak audio] in
+                            guard let audio else { return false }
+                            return audio.echoCancelled && audio.playingThroughEngine
+                        },
                         probe: { MicProbe(gate: gate, language: language) })
         b.start()
         return b

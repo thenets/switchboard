@@ -655,9 +655,11 @@ for the new ports, sets the preferred input, and restarts the engine
 The session stays active and the call isn't restarted. Any other reason
 (the category, voice processing reconfiguring the route, our own changes)
 only puts back a preferred input that drifted from the plan; an unchanged
-route touches nothing, so the router's own changes can't loop. Voice
-processing is set when the engine starts and isn't toggled mid-call: a
-change the new ports would want is logged as `audio.voice_processing.kept`.
+route touches nothing, so the router's own changes can't loop. When a device
+change requires different voice processing, the app stops the engine, applies
+the new setting, and restarts capture with the new format. If a reply was
+playing, the synthesizer replays it on the new route. Barge-in is available
+whenever the active route supports echo cancellation.
 `restartEngine` (the "Connecting" fix) never touches the session, so it
 can't lose the route; `recover` (after an interruption) applies the whole
 configuration again instead of only reactivating the session.

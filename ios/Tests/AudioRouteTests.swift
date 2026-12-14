@@ -201,17 +201,35 @@ final class AudioRouteTests: XCTestCase {
         XCTAssertEqual(restarts, 0)
     }
 
-    /// Voice processing is chosen when the call starts: headphones without a
-    /// microphone connected later don't turn it off under the running engine.
     @MainActor
-    func testVoiceProcessingIsKeptAcrossADeviceChange() throws {
+    func testVoiceProcessingFollowsOutputOnlyBluetoothAcrossDeviceChanges() throws {
         let s = FakeAudioSession()
         let router = AudioRouter(session: s, echoCancel: true)
+        var restarts: [Bool] = []
+        router.onDeviceChange = { restarts.append($0.voiceProcessing) }
         XCTAssertTrue(try router.start().voiceProcessing)
         s.earbuds = .a2dpOnly
         router.routeChanged(.newDeviceAvailable)
         XCTAssertEqual(router.plan?.output, "bluetooth_a2dp")
-        XCTAssertEqual(router.plan?.voiceProcessing, true)
+        XCTAssertEqual(router.plan?.voiceProcessing, false)
+        router.routeChanged(.routeConfigurationChange)
+        XCTAssertEqual(restarts, [false])
+        s.earbuds = nil
+        router.routeChanged(.oldDeviceUnavailable)
+        XCTAssertEqual(router.plan?.output, "speaker")
+        XCTAssertEqual(restarts, [false, true])
         XCTAssertFalse(s.calls.contains("override:speaker"))
+    }
+
+    @MainActor
+    func testAudioRecoveryRechecksVoiceProcessingAfterRouteChanged() throws {
+        let s = FakeAudioSession()
+        let router = AudioRouter(session: s, echoCancel: true)
+        s.earbuds = .a2dpOnly
+        XCTAssertFalse(try router.start().voiceProcessing)
+        s.earbuds = .hfp
+        let recovered = try router.configure(activate: true, trigger: "recover")
+        XCTAssertEqual(recovered.preferredInput, .bluetoothHFP)
+        XCTAssertTrue(recovered.voiceProcessing)
     }
 }
