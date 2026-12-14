@@ -5,6 +5,7 @@ import UIKit
 struct Route: Hashable {
     let id: String
     var terminal = false
+    var request: String? = nil
 }
 
 // MARK: - Terminal text
@@ -289,6 +290,9 @@ enum CardPreview: Equatable, Sendable {
             return .prose(items(native: NativeSample.transcript()))
         }
         if ChatDemo.floating && worker.id.hasPrefix("demo-") { return ChatDemo.floatPreview(worker.id) }
+        if let incident = worker.manualIncident {
+            return .prose([PreviewItem(kind: .summary, text: incident.summary)])
+        }
         if !worker.pendingPermissions.isEmpty {
             return .prose(worker.pendingPermissions.map { PreviewItem(kind: .summary, text: $0.text) })
         }
@@ -342,6 +346,7 @@ enum NeedsYou {
     static func title(_ w: AgentSession) -> String {
         switch w.status {
         case "waiting": w.pendingPermissions.count > 1 ? "Needs you (\(w.pendingPermissions.count))" : "Needs you"
+        case _ where w.manualIncident != nil: "Needs you"
         case "busy", "running", "starting": "Working"
         case "idle", "done": "Your turn"
         default: w.status.capitalized
@@ -350,13 +355,18 @@ enum NeedsYou {
 
     static func action(_ w: AgentSession) -> String {
         switch w.status {
+        case _ where w.manualIncident != nil: "Open terminal"
         case "waiting": "Answer"
         case "busy", "running", "starting": "Watch \(w.agent)"
         default: "Reply to \(w.agent)"
         }
     }
 
-    static func isWorking(_ w: AgentSession) -> Bool { ["busy", "running", "starting"].contains(w.status) }
+    static func isWaiting(_ w: AgentSession) -> Bool { w.status == "waiting" || w.manualIncident != nil }
+
+    static func isWorking(_ w: AgentSession) -> Bool {
+        !isWaiting(w) && ["busy", "running", "starting"].contains(w.status)
+    }
 
     /// Since when it works (the server's `active_at` turns over when the
     /// status changes): the run time's start.
@@ -484,7 +494,7 @@ struct FloatingSessions: View {
             } openSession: {
                 held = false
                 quietly { enlarged = nil }
-                open(Route(id: w.id))
+                open(w.inputIncident?.route ?? Route(id: w.id))
             } stop: {
                 stopAsk = w
             }
@@ -500,14 +510,14 @@ struct FloatingSessions: View {
         }
     }
 
-    private var waitingCount: Int { workers.filter { $0.status == "waiting" }.count }
+    private var waitingCount: Int { workers.filter(NeedsYou.isWaiting).count }
 
     private func worker(_ id: String) -> AgentSession? { workers.first { $0.id == id } }
 
     private func refresh() {
         // Mid-shuffle the order must hold still; catch up afterwards.
         if shuffle != nil { refreshLater = true; return }
-        picker.update(workers.map { .init(id: $0.id, waiting: $0.status == "waiting") }, now: Date())
+        picker.update(workers.map { .init(id: $0.id, waiting: NeedsYou.isWaiting($0)) }, now: Date())
         if let n = firstPick, picker.count > n {
             picker.select(index: n)
             firstPick = nil
@@ -660,7 +670,7 @@ struct FloatingSessions: View {
             .onTapGesture {
                 // The finger that held it to enlarge it lifts here too.
                 if held { held = false; return }
-                open(Route(id: w.id))
+                open(w.inputIncident?.route ?? Route(id: w.id))
             }
             .accessibilityAction(named: "Enlarge") { quietly { enlarged = w } }
             // Faint: black ≈15–20 %, radius ≈8, y ≈3 (chat.md §3.12).
@@ -680,7 +690,7 @@ struct FloatingSessions: View {
                 }
                 .padding(.horizontal, 21 - 22)
             }
-            let others = front.status == "waiting" ? 0 : waitingCount
+            let others = NeedsYou.isWaiting(front) ? 0 : waitingCount
             if others > 0 {
                 Text("\(others)")
                     .font(Typography.caption.font.weight(.semibold)).monospacedDigit()
@@ -814,7 +824,7 @@ struct NeedsYouCard: View {
     /// The modal's card over the small one: 258 / 144.
     static let largeScale: CGFloat = 258.0 / 144
     private var scale: CGFloat { large ? Self.largeScale : 1 }
-    private var waiting: Bool { worker.status == "waiting" }
+    private var waiting: Bool { NeedsYou.isWaiting(worker) }
     private var radius: CGFloat { large ? 32 : Theme.radiusFloating }
 
     var body: some View {
@@ -1145,7 +1155,7 @@ struct NeedsYouModal: View {
                     .foregroundStyle(Theme.textOnSheetTitle)
                     .frame(maxWidth: Self.size.width)
                     Group {
-                        if worker.status == "waiting" { Text(NeedsYou.action(worker)) } else { NeedsYou.statusLine(worker) }
+                        if NeedsYou.isWaiting(worker) { Text(NeedsYou.action(worker)) } else { NeedsYou.statusLine(worker) }
                     }
                     .font(Typography.caption.font)
                     .foregroundStyle(Theme.textOnSheetTitle.opacity(0.85))

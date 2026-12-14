@@ -193,6 +193,9 @@ type Server struct {
 	subs  map[chan Event]struct{}
 	// dirty marks a registry change that emitted no event.
 	dirty bool
+	// Save watchdog evidence before advancing the native journal's raw cursor.
+	watchdogDirty  bool
+	watchdogEvents []Event // publish these only after the incident is durable
 
 	// Terminal sizes leased by a phone (size.go). resizeMu serialises the
 	// leases and the tmux calls; take it before mu, never inside it.
@@ -314,9 +317,9 @@ func New(cfg Config) (*Server, error) {
 		exists, exited, code := cfg.Host.Status(sess.Terminal)
 		switch {
 		case !exists:
-			s.endSession(sess, SessLost, "", TaskLost, "terminal gone while the server was away")
+			s.endObservedSession(sess, SessLost, "", TaskLost, "terminal gone while the server was away")
 		case exited:
-			s.endSession(sess, SessExited, code, TaskFailed, "agent exited while the server was away")
+			s.endObservedSession(sess, SessExited, code, TaskFailed, "agent exited while the server was away")
 		default:
 			// A phone's size lease died with the old server.
 			_ = cfg.Host.Restore(sess.Terminal)
@@ -1185,6 +1188,7 @@ func (s *Server) answerPrompt(ref string, allow bool, expect, request string) (s
 	terminal, promptName, h := sess.Terminal, sess.Prompt, s.hostFor(sess)
 	// Re-read the screen before anything else is answered.
 	sess.Status, sess.Prompt, sess.PromptTxt = SessStarting, "", ""
+	s.watchdogOwnerInputLocked(sess)
 	s.emit(Event{Type: "session.answered", Session: sess.ID, Status: verb, Text: promptName})
 	s.saveLocked()
 	s.mu.Unlock()
@@ -1259,7 +1263,9 @@ func (s *Server) Interrupt(ref string) error {
 		return s.interruptStructuredLocked(sess)
 	}
 	terminal, keys, h := sess.Terminal, s.cfg.Agents[sess.Agent].Keys.Interrupt, s.hostFor(sess)
+	s.watchdogOwnerInputLocked(sess)
 	s.emit(Event{Type: "session.interrupted", Session: sess.ID})
+	s.saveLocked()
 	s.mu.Unlock()
 	return h.Keys(terminal, keys...)
 }
@@ -1284,6 +1290,7 @@ func (s *Server) Stop(ref string) error {
 	} else if s.recoverableLocked(sess) {
 		// An explicit stop while waiting for Docker or a machine cancels recovery.
 		sess.Status = SessExited
+		s.watchdogCancelRecoveryLocked(sess)
 		s.emit(Event{Type: "session.status", Session: sess.ID, Status: SessExited, Text: "recovery cancelled"})
 	}
 	s.saveLocked()
@@ -1368,7 +1375,7 @@ func (s *Server) Tasks(sessionRef string) ([]Task, error) {
 	var out []Task
 	for i := len(s.reg.Tasks) - 1; i >= 0; i-- {
 		if t := s.reg.Tasks[i]; id == "" || t.Session == id {
-			out = append(out, *t)
+			out = append(out, s.watchdogTaskLocked(t))
 		}
 	}
 	return out, nil
@@ -1380,7 +1387,7 @@ func (s *Server) Task(id string) (Task, error) {
 	defer s.mu.Unlock()
 	for _, t := range s.reg.Tasks {
 		if t.ID == id {
-			return *t, nil
+			return s.watchdogTaskLocked(t), nil
 		}
 	}
 	return Task{}, fmt.Errorf("no task %q", id)
@@ -1492,7 +1499,12 @@ func (s *Server) Tick() {
 	for _, sess := range s.reg.Sessions {
 		if sess.live() && !sess.PendingStart && !sess.Launching && sess.Mode != ModeProject {
 			if !s.machineOnline(sess.Machine) {
+				s.watchdogScreenUnavailableLocked(sess)
 				s.markWaitingLocked(sess) // stale: its tasks wait, nothing is judged
+				if s.dirty {
+					s.saveLocked()
+					s.dirty = false
+				}
 				continue
 			}
 			live = append(live, sess)
@@ -1522,6 +1534,14 @@ func (s *Server) Tick() {
 			// that can't be read now (the machine just went) is no news.
 			var err error
 			if screen, err = h.Capture(terminal); err != nil {
+				s.mu.Lock()
+				if sess.live() && !sess.structured() {
+					s.watchdogScreenUnavailableLocked(sess)
+					if s.watchdogDirty {
+						s.saveLocked()
+					}
+				}
+				s.mu.Unlock()
 				continue
 			}
 		} else {
@@ -1538,12 +1558,13 @@ func (s *Server) Tick() {
 		switch {
 		case !sess.live(): // stopped meanwhile
 		case !exists:
-			s.endSession(sess, SessLost, "", TaskLost, "terminal disappeared")
+			s.endObservedSession(sess, SessLost, "", TaskLost, "terminal disappeared")
 		case exited:
-			s.endSession(sess, SessExited, code, TaskFailed, "agent exited")
+			s.endObservedSession(sess, SessExited, code, TaskFailed, "agent exited")
 		case sess.structured():
 			s.readOutboxLocked(sess)
 			s.pumpLocked(sess)
+			s.watchdogPermissionsLocked(sess)
 			s.observeStructuredLocked(sess)
 		default:
 			s.readOutboxLocked(sess)
@@ -1633,9 +1654,17 @@ func (s *Server) observeLocked(sess *Session, screen string) *dispatch {
 	def := s.cfg.Agents[sess.Agent]
 	// Just resized: the agent may be mid-redraw. Judge nothing for now.
 	if time.Since(s.resizedAt[sess.ID]) < resizeSettle {
+		s.watchdogScreenUnavailableLocked(sess)
 		return nil
 	}
 	r := def.Classify(screen)
+	s.watchdogTerminalLocked(sess, screen, r)
+	if r.Prompt != nil {
+		_, manual := watchdogTerminalPrompt(r, watchdogScreenLines(screen))
+		if manual { // credential input uses the terminal, never the approval keys
+			r = agent.Reading{State: agent.Busy}
+		}
+	}
 
 	status := sess.Status
 	switch r.State {
@@ -1656,6 +1685,9 @@ func (s *Server) observeLocked(sess *Session, screen string) *dispatch {
 		sess.Prompt, sess.PromptTxt = "", ""
 		if r.Prompt != nil {
 			sess.Prompt, sess.PromptTxt = r.Prompt.Name, agent.Tail(screen, 15)
+			if s.watchdogWorker(sess) {
+				sess.PromptTxt = watchdogRedactTerminalPrompt(sess.PromptTxt)
+			}
 			s.emit(Event{Type: "session.prompt", Session: sess.ID, Status: r.Prompt.Name, Text: sess.PromptTxt})
 		}
 		s.emit(Event{Type: "session.status", Session: sess.ID, Status: status})
@@ -1740,6 +1772,10 @@ func (s *Server) observeLocked(sess *Session, screen string) *dispatch {
 			// Assume busy until the screen says otherwise, so the next queued
 			// task is not delivered on top of this one.
 			sess.Status = SessBusy
+			if s.watchdogWorker(sess) && screen != "" {
+				s.watchdogTerminalRunsLocked(sess, s.watchdogFor(sess), t, watchdogScreenLines(screen), false)
+				sess.watchdogScreen = true
+			}
 			s.emit(Event{Type: "task.status", Session: sess.ID, Task: t.ID, Status: TaskRunning})
 			return &dispatch{task: t.ID, terminal: sess.Terminal, text: text, submit: def.Keys.Submit, host: s.hostFor(sess), machine: sess.Machine, primed: primed}
 		}
@@ -1790,6 +1826,7 @@ func (s *Server) finishLocked(t *Task, status, reply, note string) {
 	}
 	s.emit(Event{Type: "task." + status, Session: t.Session, Task: t.ID, Status: status, Text: text})
 	s.taskEndedLocked(t)
+	s.watchdogTaskEndedLocked(t)
 	if sess, err := s.findLocked(t.Session); err == nil {
 		sess.ActiveAt = now
 		if t.ProjectJob == nil {
@@ -1855,6 +1892,10 @@ func (s *Server) emit(e Event) {
 	}
 	s.reg.Seq++
 	e.Seq, e.Time = s.reg.Seq, time.Now()
+	s.publishLocked(e)
+}
+
+func (s *Server) publishLocked(e Event) {
 	s.writeEventLocked(e) // events.jsonl, rotated at its cap (retention.go)
 	for ch := range s.subs {
 		select {
@@ -1869,9 +1910,19 @@ func (s *Server) emit(e Event) {
 }
 
 func (s *Server) saveLocked() {
+	seq := s.reg.Seq
+	s.reg.Seq += int64(len(s.watchdogEvents))
 	if err := s.reg.save(s.cfg.registryPath()); err != nil {
+		s.reg.Seq = seq
 		fmt.Fprintln(os.Stderr, "switchboard: saving registry:", err)
+		return
 	}
+	for i, event := range s.watchdogEvents {
+		event.Seq, event.Time = seq+int64(i)+1, s.now()
+		s.publishLocked(event)
+	}
+	s.watchdogEvents = nil
+	s.watchdogDirty = false
 }
 
 // agentList is used by the API.

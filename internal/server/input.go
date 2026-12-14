@@ -58,8 +58,18 @@ func (s *Server) Input(ref, text, key string) error {
 		}
 	}
 	if key != "" {
-		return h.Keys(term, key)
+		if err := h.Keys(term, key); err != nil {
+			return err
+		}
 	}
+	s.mu.Lock()
+	if sess, err := s.findLocked(ref); err == nil && sess.Terminal == term && sess.live() {
+		s.watchdogOwnerInputLocked(sess)
+		if s.dirty {
+			s.saveLocked()
+		}
+	}
+	s.mu.Unlock()
 	return nil
 }
 

@@ -165,6 +165,8 @@ func (f *fold) codexItem(m map[string]any, done bool) {
 			if done {
 				output := str(m, "aggregatedOutput")
 				it["output"] = map[string]any{"text": capStr(output, maxOutput), "truncated": len(output) > maxOutput}
+				status := str(m, "status")
+				it["_process_completed"] = status == "completed" || status == "failed" && m["exitCode"] != nil
 				if m["exitCode"] != nil {
 					it["exit"] = num(m, "exitCode")
 				}

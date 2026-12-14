@@ -32,6 +32,7 @@ struct ChatTask: Decodable, Identifiable, Hashable, Sendable {
     /// lists, diffs; docs/voice-call.md, "Pacing"): shown under the reply,
     /// never read aloud.
     var details: String? = nil
+    var incidents: [WorkerIncident]? = nil
 
     /// The reply as the card shows it: the spoken line, then any details
     /// in a code block.
@@ -87,16 +88,18 @@ enum ChatLine: Identifiable, Equatable {
     case answer(id: String, text: String, open: Bool)
     case status(id: String, text: String, busy: Bool)
     case chips(id: String, session: String, start: Bool)
+    case incident(WorkerIncident)
 
     var id: String {
         switch self {
         case .day(let d): "day-\(d)"
+        case .incident(let incident): incident.id
         case .tag(let id, _, _), .label(let id, _), .user(let id, _, _), .sent(let id, _, _, _, _), .needs(let id, _, _),
              .card(let id, _, _), .answer(let id, _, _), .status(let id, _, _), .chips(let id, _, _): id
         }
     }
 
-    enum Kind { case day, tag, label, user, sent, needs, card, answer, status, chips }
+    enum Kind { case day, tag, label, user, sent, needs, card, answer, status, chips, incident }
     var kind: Kind {
         switch self {
         case .day: .day
@@ -109,6 +112,7 @@ enum ChatLine: Identifiable, Equatable {
         case .answer: .answer
         case .status: .status
         case .chips: .chips
+        case .incident: .incident
         }
     }
 
@@ -210,7 +214,7 @@ enum ChatBuilder {
     }
 
     /// A channel's chat: what was sent, where it went, what came back.
-    static func channel(tasks: [ChatTask], sessions: [String: AgentSession]) -> [ChatLine] {
+    static func channel(tasks: [ChatTask], sessions: [String: AgentSession], channel: String? = nil) -> [ChatLine] {
         var out: [ChatLine] = []
         var lastDay: String?
         for t in tasks {
@@ -234,13 +238,22 @@ enum ChatBuilder {
                                  detail: SentDetail(text: t.text, date: t.date, folder: s?.folder ?? "")))
             }
             appendAnswer(t, sessions: sessions, into: &out)
+            for incident in t.incidents ?? [] where incident.kind != "permission" {
+                out.append(.incident(incident))
+            }
+        }
+        if let channel {
+            let unassigned = sessions.values.filter { $0.channel == channel }
+                .flatMap { $0.incidents ?? [] }.filter { $0.task == nil }
+            out.append(contentsOf: unassigned.sorted { $0.id < $1.id }.map(ChatLine.incident))
         }
         return out
     }
 
     private static func appendAnswer(_ t: ChatTask, sessions: [String: AgentSession], into out: inout [ChatLine]) {
         let s = sessions[t.session]
-        let waiting = t.open && (t.status == "waiting" || s?.status == "waiting")
+        let manualInput = t.incidents?.contains { $0.manual_input == true } == true
+        let waiting = t.open && !manualInput && (t.status == "waiting" || s?.status == "waiting")
         if waiting {
             out.append(.needs(id: "n-\(t.id)", title: s?.label ?? t.session, session: t.session.isEmpty ? nil : t.session))
         }
@@ -649,12 +662,15 @@ struct ChatScreen: View {
                 Text(text).typeStyle(Typography.callout).foregroundStyle(Theme.textSecondary)
             }
             .padding(.leading, Theme.space4)
+        case .incident(let incident):
+            WorkerIncidentRow(incident: incident)
         case .chips(_, let session, let start):
             if let worker = sessions.byID[session], !worker.pendingPermissions.isEmpty {
                 ForEach(worker.pendingPermissions) { permission in
-                    PromptCard(session: worker, busy: answering, permission: permission) {
+                    PromptCard(session: worker, busy: answering, permission: permission, showReminder: channel != nil) {
                         await answer(session, $0, prompt: nil, request: permission.request)
                     }
+                    .accessibilityIdentifier("approval-\(permission.request)")
                 }
             } else {
                 QuickReplies(options: start ? [("Start it", true), ("Not yet", false)] : [("Allow", true), ("Deny", false)],
@@ -783,7 +799,7 @@ struct ChatScreen: View {
                 pendingChannels = []
             } else if let channel {
                 let tasks = try await api.chatChannelTasks(channel.id)
-                lines = ChatBuilder.channel(tasks: tasks, sessions: byID)
+                lines = ChatBuilder.channel(tasks: tasks, sessions: byID, channel: channel.id)
                 sessions = ChatSessions(byID: byID)
                 workers = all.filter { $0.isLive && $0.channel == channel.id && $0.launching != true
                     && !($0.status == "waiting" && $0.prompt == "start") }

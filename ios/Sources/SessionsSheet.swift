@@ -411,6 +411,7 @@ extension View {
 struct SessionPage: View {
     let api: API
     let sessionID: String
+    let request: String?
 
     @Environment(\.dismiss) private var dismiss
     @Environment(\.closeCover) private var closeCover
@@ -455,9 +456,10 @@ struct SessionPage: View {
     @State private var demoNew = false
     #endif
 
-    init(api: API, sessionID: String) {
+    init(api: API, sessionID: String, request: String? = nil) {
         self.api = api
         self.sessionID = sessionID
+        self.request = request
         // Open on what the card (or an earlier visit) already has: the page
         // is full at once, already at the bottom (session-native.md §11).
         if !NativeSample.enabled, let seen = NativeCache.entries[sessionID] {
@@ -477,7 +479,13 @@ struct SessionPage: View {
     var body: some View {
         VStack(spacing: 0) {
             header
-            if let replacement = session?.replaced_by {
+            if let incidents = session?.incidents?.filter({ $0.kind != "permission" }), !incidents.isEmpty {
+                ForEach(incidents) { incident in
+                    WorkerIncidentRow(incident: incident, showLink: incident.route != Route(id: sessionID))
+                        .padding(.horizontal, Theme.marginScreen)
+                        .padding(.vertical, Theme.space4)
+                }
+            } else if let replacement = session?.replaced_by {
                 Button("Open replacement session") { openRoute(Route(id: replacement)) }
                     .foregroundStyle(Theme.accentBright)
                     .padding(.vertical, 8)
@@ -772,7 +780,9 @@ struct SessionPage: View {
     private var bottom: some View {
         VStack(spacing: 0) {
             if let session, session.status == "waiting", !session.id.hasPrefix("sample-") {
-                PromptCards(session: session, busy: answering) { allow, request in await answer(allow, request: request) }
+                PromptCards(session: session, busy: answering, request: request) { allow, request in
+                    await answer(allow, request: request)
+                }
             }
             if let error = error ?? voice.problem {
                 Text(error)

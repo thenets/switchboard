@@ -484,6 +484,7 @@ func (s *Server) Prune(now time.Time) (PruneResult, error) {
 		delete(s.folders, sess.ID)
 		delete(s.lastScreen, sess.ID)
 		delete(s.resizedAt, sess.ID)
+		delete(s.reg.Watchdog, sess.ID)
 	}
 	dropTask := map[*Task]bool{}
 	for _, t := range plan.Tasks {

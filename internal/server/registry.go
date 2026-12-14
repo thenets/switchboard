@@ -128,8 +128,11 @@ type Session struct {
 	answering   map[string]string // request -> relay command awaiting confirmation
 	// PromptReq and PromptSess: the harness's permission request the
 	// session waits on, and the harness session that asked.
-	PromptReq  string `json:"prompt_request,omitempty"`
-	PromptSess string `json:"prompt_session,omitempty"`
+	PromptReq      string           `json:"prompt_request,omitempty"`
+	PromptSess     string           `json:"prompt_session,omitempty"`
+	Incidents      []WorkerIncident `json:"incidents,omitempty"` // API snapshots only
+	watchdogRaw    int64            // raw cursor waiting for a watchdog checkpoint
+	watchdogScreen bool             // current terminal screen has been observed
 }
 
 func (s *Session) live() bool { return s.Status != SessExited && s.Status != SessLost }
@@ -195,7 +198,8 @@ type Task struct {
 	Spoken string `json:"spoken,omitempty"`
 	// Final is a structured session's exact last answer for the task (its
 	// turn's last assistant text), whatever was spoken.
-	Final string `json:"final,omitempty"`
+	Final     string           `json:"final,omitempty"`
+	Incidents []WorkerIncident `json:"incidents,omitempty"` // API snapshots only
 
 	sawBusy    bool      // the session was seen working on it
 	resubmits  int       // times its submit key was pressed again
@@ -255,7 +259,8 @@ type registry struct {
 	Enrollments []*ActionRequest `json:"enrollments,omitempty"`
 	// Requests are the main session's action requests waiting for Luiz.
 
-	Requests []*ActionRequest `json:"requests,omitempty"`
+	Requests []*ActionRequest           `json:"requests,omitempty"`
+	Watchdog map[string]*workerWatchdog `json:"watchdog,omitempty"`
 
 	// extras are the fields a newer binary wrote that this one does not
 	// know; every save writes them back (fsutil.Extras).

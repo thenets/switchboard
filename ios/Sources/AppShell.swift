@@ -306,7 +306,7 @@ struct AppShell: View {
                     if r.terminal {
                         voiceRow(TerminalView(api: api, sessionID: r.id), shown: voiceActive)
                     } else {
-                        voiceRow(SessionPage(api: api, sessionID: r.id), shown: voiceActive)
+                        voiceRow(SessionPage(api: api, sessionID: r.id, request: r.request), shown: voiceActive)
                     }
                 }
         }
@@ -452,7 +452,13 @@ struct AppShell: View {
     /// Sessions: a page like Tasks under the same top bar and over the
     /// same tab bar; a row opens its session's page sliding up.
     private var sessionsTab: some View {
-        SessionsTab(api: api) { s in slidePage = PageID(id: s.id) }
+        SessionsTab(api: api) { s in
+            if let incident = s.inputIncident {
+                open(incident.route)
+            } else {
+                slidePage = PageID(id: s.id)
+            }
+        }
     }
 
     private var chatScreen: some View {
@@ -491,9 +497,9 @@ struct AppShell: View {
             // the session's id): the page zooms out of it. Elsewhere, and
             // from message Details (`openPageSliding`), it slides up.
             if tab == .chat && path.isEmpty && access == nil {
-                page = PageID(id: r.id, zoom: true)
+                page = PageID(id: r.id, zoom: true, request: r.request)
             } else {
-                slidePage = PageID(id: r.id)
+                slidePage = PageID(id: r.id, request: r.request)
             }
         }
     }
@@ -502,7 +508,7 @@ struct AppShell: View {
 
     /// The session page's content, with the voice row above its own top bar.
     private func sessionPage(_ p: PageID) -> some View {
-        voiceRow(SessionPage(api: api, sessionID: p.id), shown: voiceActive)
+        voiceRow(SessionPage(api: api, sessionID: p.id, request: p.request), shown: voiceActive)
             .environment(\.openRoute) { open($0) }
             .environment(voice)
             .environment(\.voiceInComposer, false)
@@ -642,4 +648,5 @@ extension EnvironmentValues {
 struct PageID: Identifiable, Hashable {
     let id: String
     var zoom = false
+    var request: String? = nil
 }

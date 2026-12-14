@@ -22,6 +22,13 @@ func TestCodexStream(t *testing.T) {
 	if tr.Get("p-9").Str("answer") != "reject" || tr.Get("c-c").Int("exit") != 2 || tr.Get("c-c").Str("status") != "failed" {
 		t.Fatalf("items %+v", tr.List())
 	}
+	if tr.Get("c-c")["_permission_rejected"] != true {
+		t.Fatal("the failed item did not retain its linked permission rejection")
+	}
+	event(`{"method":"item/completed","params":{"threadId":"th","item":{"id":"declined","type":"commandExecution","command":"check","status":"declined","exitCode":2}}}`)
+	if tr.Get("c-declined")["_process_completed"] != false {
+		t.Fatal("the declined command counted as completed")
+	}
 	for _, status := range []string{"interrupted", "failed"} {
 		sig = event(`{"method":"turn/completed","params":{"threadId":"th","turn":{"id":"` + status + `","status":"` + status + `"}}}`)
 		if len(sig) != 1 || sig[0].Outcome != status || tr.State.Busy {

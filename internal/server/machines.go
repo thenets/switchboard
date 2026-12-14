@@ -71,6 +71,7 @@ func (s *Server) machineOnline(machine string) bool {
 
 // decorate fills in a session copy's stale mark for the API.
 func (s *Server) decorate(sess *Session) {
+	sess.Incidents = s.watchdogIncidentsLocked(sess)
 	if sess.Mode == "" {
 		sess.Mode = ModeTerminal // from before modes existed
 	}
@@ -201,8 +202,10 @@ func (s *Server) MachineRecords(machine, terminal string, recs []node.Record) ui
 					if !r.Time.IsZero() {
 						sess.ActiveAt, sess.Updated = r.Time, r.Time
 					}
-				} else {
+				} else if r.Reason == node.ReasonStopped {
 					s.endSession(sess, SessExited, r.Code, TaskFailed, why)
+				} else {
+					s.endObservedSession(sess, SessExited, r.Code, TaskFailed, why)
 				}
 			}
 		case node.KindLost:
@@ -227,7 +230,7 @@ func (s *Server) MachineGone(machine string, terminals []string) {
 		}
 		sess.NodeDone = true
 		if sess.live() {
-			s.endSession(sess, SessLost, "", TaskLost, "its record on "+machine+" is gone")
+			s.endObservedSession(sess, SessLost, "", TaskLost, "its record on "+machine+" is gone")
 		}
 	}
 	s.saveLocked()

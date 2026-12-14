@@ -531,7 +531,7 @@ func (s *Server) PlanMessages(id string) ([]Task, error) {
 	out := []Task{}
 	for _, t := range s.reg.Tasks {
 		if t.Plan == id {
-			out = append(out, *t)
+			out = append(out, s.watchdogTaskLocked(t))
 		}
 	}
 	return out, nil

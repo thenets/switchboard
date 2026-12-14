@@ -42,11 +42,16 @@ final class ServerLine: Line {
     /// The IDs whose replies belong to the channel or task conversation.
     private var mine: Set<String> = []
     private var channelReplies: Set<String> = []
-    private var channelSends: [UUID: Task<AgentTask, Error>] = [:]
+    private var conversationSends: [UUID: Task<String, Error>] = [:]
+    private var planReplies: Set<String> = []
+    private let sendPlan: @MainActor (String, String) async throws -> String
 
-    init(api: API, target: CallTarget) {
+    init(api: API, target: CallTarget, sendPlan: (@MainActor (String, String) async throws -> String)? = nil) {
         self.api = api
         self.target = target
+        self.sendPlan = sendPlan ?? { plan, text in
+            try await api.sendPlanMessage(plan, text: text, voice: true, conversation: true).id
+        }
     }
 
     convenience init(api: API, mainID: String) {
@@ -64,18 +69,14 @@ final class ServerLine: Line {
                 id = sent.id
                 if !sent.session.isEmpty { target = .main(sent.session) }
             case let .channel(channel):
-                let key = UUID()
-                let request = Task {
-                    try await api.sendChannel(channel, text: text, voice: true, conversation: true,
-                                              interrupted: interrupted)
+                id = try await sendInConversation {
+                    try await self.api.sendChannel(channel, text: text, voice: true, conversation: true,
+                                              interrupted: interrupted).id
                 }
-                channelSends[key] = request
-                defer { channelSends.removeValue(forKey: key) }
-                id = try await request.value.id
-                mine.insert(id)
             case let .task(plan, _):
-                id = try await api.sendPlanMessage(plan, text: text, voice: true, conversation: true).id
-                mine.insert(id)
+                id = try await sendInConversation {
+                    try await self.sendPlan(plan, text)
+                }
             }
             Diag.shared.sent(task: id)
             var fields = target.diagnostics
@@ -87,6 +88,25 @@ final class ServerLine: Line {
         } catch {
             Diag.log("turn.send_failed", Diag.error(error, ["interrupted": interrupted, "ms": Diag.shared.elapsed("send")]), text: text)
             throw error
+        }
+    }
+
+    private func sendInConversation(_ send: @escaping @MainActor () async throws -> String) async throws -> String {
+        let key = UUID()
+        let request = Task { try await send() }
+        conversationSends[key] = request
+        defer { conversationSends.removeValue(forKey: key) }
+        let id = try await request.value
+        mine.insert(id)
+        return id
+    }
+
+    private func registerSent(_ id: String) async {
+        for request in conversationSends.values {
+            if (try? await request.value) == id {
+                mine.insert(id)
+                return
+            }
         }
     }
 
@@ -199,7 +219,7 @@ final class ServerLine: Line {
             for t in tasks where t.status == "queued" || t.status == "running" {
                 cont.yield(.taskOpened(task: t.id))
             }
-            for t in replied where !history!.contains(t.id) {
+            for t in replied where !history!.contains(t.id) && planReplies.insert(t.id).inserted {
                 cont.yield(.reply(task: t.id, text: (t.spoken ?? "").isEmpty ? t.reply! : t.spoken!))
             }
             cont.yield(.connected(true))
@@ -230,12 +250,7 @@ final class ServerLine: Line {
             // Resolve the submitted task ID before giving that reply to the call.
             if let id = e.task, !mine.contains(id), e.channel == channel,
                !Self.taskEvents(e, mine: [id]).isEmpty {
-                for request in channelSends.values {
-                    if (try? await request.value.id) == id {
-                        mine.insert(id)
-                        break
-                    }
-                }
+                await registerSent(id)
             }
             guard let id = e.task, mine.contains(id) else { return [] }
             if e.type == "speak", !(e.text ?? "").isEmpty { channelReplies.insert(id) }
@@ -247,7 +262,7 @@ final class ServerLine: Line {
             }
             return Self.taskEvents(e, mine: mine)
         case .task:
-            return Self.taskEvents(e, mine: mine)
+            return await planEvents(e)
         case .main:
             break
         }
@@ -268,6 +283,20 @@ final class ServerLine: Line {
             return [.startResolved(session: session)]
         }
         return []
+    }
+
+    func planEvents(_ event: ServerEvent) async -> [LineEvent] {
+        guard case let .task(plan, channel) = target, let id = event.task else { return [] }
+        if !mine.contains(id), event.plan == plan, event.channel == channel,
+           !Self.taskEvents(event, mine: [id]).isEmpty {
+            // A server-side status reply can precede the POST response.
+            await registerSent(id)
+        }
+        let events = Self.taskEvents(event, mine: mine)
+        return events.filter { event in
+            guard case let .reply(task, _) = event else { return true }
+            return planReplies.insert(task).inserted
+        }
     }
 
     static func channelTaskEvents(_ task: AgentTask) -> [LineEvent] {

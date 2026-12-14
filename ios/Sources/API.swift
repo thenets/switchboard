@@ -11,6 +11,22 @@ struct WorkerPermission: Decodable, Identifiable, Hashable, Sendable {
     var id: String { request }
 }
 
+struct WorkerIncident: Decodable, Identifiable, Hashable, Sendable {
+    let id: String
+    let kind: String
+    let summary: String
+    let session: String
+    var task: String? = nil
+    var request: String? = nil
+    var manual_input: Bool? = nil
+    var replacement: String? = nil
+
+    var requiresInput: Bool { kind == "permission" || kind == "terminal_input" }
+    var route: Route {
+        Route(id: replacement ?? session, terminal: manual_input == true, request: request)
+    }
+}
+
 struct AgentSession: Decodable, Identifiable, Hashable, Sendable {
     let id: String
     let name: String?
@@ -20,6 +36,21 @@ struct AgentSession: Decodable, Identifiable, Hashable, Sendable {
     let prompt: String?
     let prompt_text: String?
     var permissions: [WorkerPermission]? = nil
+    var incidents: [WorkerIncident]? = nil
+    var inputIncident: WorkerIncident? {
+        incidents?.first { incident in
+            if let request = incident.request {
+                return pendingPermissions.contains { $0.id == request }
+            }
+            return incident.requiresInput
+        }
+    }
+    var manualIncident: WorkerIncident? { incidents?.first { $0.manual_input == true } }
+
+    func reminder(for request: String) -> WorkerIncident? {
+        guard pendingPermissions.contains(where: { $0.id == request }) else { return nil }
+        return incidents?.first { $0.kind == "permission" && $0.request == request }
+    }
     var pendingPermissions: [WorkerPermission] {
         status == "waiting" ? permissions ?? [] : []
     }
@@ -110,6 +141,7 @@ enum Ago {
 
 struct AgentTask: Decodable, Identifiable, Hashable, Sendable {
     let id: String
+    var incidents: [WorkerIncident]? = nil
     let session: String
     let text: String
     let status: String

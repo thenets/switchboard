@@ -392,6 +392,18 @@ func (s *Server) sendChannelSpoken(ref, text, mode, why string, caller auth.Call
 		return Task{}, err
 	}
 	s.mu.Lock()
+	if conversation && caller.Role == auth.Owner {
+		profile := s.profileLocked()
+		if ch, err := s.findChannelLocked(ref); err == nil && !ch.Archived && !ch.Pending &&
+			IsStatusQuestion(text, profile.Name, profile.CallMe, ch.Name) {
+			if line := s.watchdogChannelStatusLocked(ch.ID, plan); line != "" {
+				task := s.voiceStatusReplyLocked("", ch.ID, plan, text, line)
+				s.saveLocked()
+				s.mu.Unlock()
+				return task, nil
+			}
+		}
+	}
 	key := s.vocabKeyLocked("", ref)
 	swapped := s.vocabSwapLocked(key, text) // known mishearings (vocab.go)
 	var in *CleanupInput
@@ -703,7 +715,7 @@ func (s *Server) ChannelTasks(ref string) ([]Task, error) {
 	for i := len(s.reg.Tasks) - 1; i >= 0; i-- {
 		t := s.reg.Tasks[i]
 		if t.Channel != "" && (id == "" || t.Channel == id) {
-			out = append(out, *t)
+			out = append(out, s.watchdogTaskLocked(t))
 		}
 	}
 	return out, nil

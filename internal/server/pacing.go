@@ -539,7 +539,7 @@ func (s *Server) jobStepLocked(target string, step func(name string) JobStep) {
 
 // jobObserveLocked reads the steps out of every event. s.mu held (emit).
 func (s *Server) jobObserveLocked(e Event) {
-	if len(s.jobs) == 0 || strings.HasPrefix(e.Type, "voice.") {
+	if len(s.jobs) == 0 || strings.HasPrefix(e.Type, "voice.") || e.Data["status_reply"] == true {
 		return
 	}
 	// The job's own task closing without a spoken result (failed, or no
@@ -928,24 +928,34 @@ func IsStatusQuestion(text string, names ...string) bool {
 	return cores > 0
 }
 
-// voiceStatus answers "how's it going?" in a conversation while a job is
-// open: from the latest step, at once, never pasted to the main session.
-// consumed is false when the words aren't one, nothing is open, or pacing
-// is off; the message then goes on as usual.
+// voiceStatus answers only an explicit status question. A relevant worker
+// incident takes precedence over the conversational job's progress.
 func (s *Server) voiceStatus(ref, text string) (Task, bool) {
 	s.mu.Lock()
 	p := s.profileLocked()
-	sess := s.liveMainLocked(ref)
-	if sess == nil || !s.pacingOnLocked() || !IsStatusQuestion(text, p.Name, p.CallMe) {
+	sess, err := s.findLocked(ref)
+	if err != nil || !IsStatusQuestion(text, p.Name, p.CallMe) {
 		s.mu.Unlock()
 		return Task{}, false
 	}
 	j := s.latestJobLocked(sess.ID)
-	if j == nil {
+	line := s.watchdogMainStatusLocked(j)
+	if s.watchdogWorker(sess) {
+		if incidents := s.watchdogIncidentsLocked(sess); len(incidents) != 0 {
+			line = incidents[0].Summary
+		}
+	}
+	if line != "" {
+		t := s.voiceStatusReplyLocked(sess.ID, sess.Channel, "", text, line)
+		s.saveLocked()
+		s.mu.Unlock()
+		return t, true
+	}
+	if j == nil || !s.pacingOnLocked() || s.liveMainLocked(ref) == nil {
 		s.mu.Unlock()
 		return Task{}, false
 	}
-	mainID, step, request := sess.ID, j.Step, j.Text
+	mainID, step, request, jobID := sess.ID, j.Step, j.Text, j.Task
 	s.mu.Unlock()
 
 	start := s.now()
@@ -954,18 +964,28 @@ func (s *Server) voiceStatus(ref, text string) (Task, bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	now := s.now()
-	heard := strings.TrimSpace(text)
-	t := &Task{ID: newID("t"), Session: mainID, Text: heard, Status: TaskRunning, Created: now, Started: &now, Voice: true}
+	t := &Task{ID: newID("t"), Session: mainID, Text: strings.TrimSpace(text), Status: TaskRunning, Created: now, Started: &now, Voice: true}
 	s.reg.Tasks = append(s.reg.Tasks, t)
 	s.emit(Event{Type: "speak", Session: mainID, Task: t.ID, Text: line})
 	s.finishLocked(t, TaskDone, line, "")
-	if j := s.jobOfLocked(j.Task); j != nil {
+	if j := s.jobOfLocked(jobID); j != nil {
 		j.pace.Spoke(now, step) // it counts as the update
 	}
-	s.dlog("srv.voice.status", map[string]any{"task": t.ID, "job": j.Task, "kind": step.Kind, "source": source,
-		"ms": now.Sub(start).Milliseconds()})
+	s.dlog("srv.voice.status", map[string]any{"task": t.ID, "job": jobID, "kind": step.Kind, "source": source,
+		"ms": s.now().Sub(start).Milliseconds()})
 	s.saveLocked()
 	return *t, true
+}
+
+func (s *Server) voiceStatusReplyLocked(session, channel, plan, text, line string) Task {
+	now := s.now()
+	t := &Task{ID: newID("t"), Session: session, Channel: channel, Plan: plan, Text: strings.TrimSpace(text),
+		Status: TaskDone, Reply: line, Created: now, Ended: &now, Voice: true}
+	s.reg.Tasks = append(s.reg.Tasks, t)
+	data := map[string]any{"status_reply": true}
+	s.emit(Event{Type: "speak", Session: session, Channel: channel, Plan: plan, Task: t.ID, Text: line, Data: data})
+	s.emit(Event{Type: "task.done", Session: session, Channel: channel, Plan: plan, Task: t.ID, Status: TaskDone, Text: line, Data: data})
+	return *t
 }
 
 func (s *Server) ackTimeout() time.Duration {
