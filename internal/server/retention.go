@@ -214,6 +214,7 @@ func (s *Server) writeEventLocked(e Event) {
 // opened under the lock, so a rotation meanwhile changes nothing read.
 func (s *Server) replayEvents(after int64, send func(Event) bool) (last int64, gap bool) {
 	s.mu.Lock()
+	upper := s.reg.Seq
 	var files []*os.File
 	for _, p := range fsutil.RotatedFiles(s.cfg.eventsPath(), eventsKeep) {
 		if f, err := os.Open(p); err == nil {
@@ -232,7 +233,7 @@ func (s *Server) replayEvents(after int64, send func(Event) bool) (last int64, g
 		sc.Buffer(make([]byte, 64*1024), 16*mib)
 		for sc.Scan() {
 			var e Event
-			if json.Unmarshal(sc.Bytes(), &e) != nil || e.Seq <= last {
+			if json.Unmarshal(sc.Bytes(), &e) != nil || e.Seq <= last || e.Seq > upper {
 				continue
 			}
 			if first {
@@ -360,6 +361,7 @@ func planPrune(reg *registry, agents map[string]*agent.Def, stateDir string, day
 	}
 	for _, t := range reg.Tasks {
 		switch {
+		case t.MainClaimed && !t.MainCompleted:
 		case gone[t.Session]:
 			plan.Tasks = append(plan.Tasks, t)
 		case t.Session != "" && known[t.Session]:

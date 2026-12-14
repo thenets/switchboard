@@ -315,7 +315,7 @@ func (s *Server) AnswerChannel(ref string, allow bool) (Channel, error) {
 	defer s.mu.Unlock()
 	ch.Dir, ch.Branch = work.Dir, work.Branch
 	ch.Pending = false
-	s.emit(Event{Type: "channel.created", Channel: ch.ID, Text: ch.Name})
+	s.emit(Event{Type: "channel.created", Channel: ch.ID, Text: ch.Name, Status: "allow"})
 	s.saveLocked()
 	return *ch, nil
 }
@@ -450,7 +450,7 @@ func (s *Server) sendChannel(ref, text, mode, why string, caller auth.Caller, sp
 	t := &Task{ID: newID("t"), Channel: ch.ID, Text: text, Status: TaskQueued, Created: time.Now(),
 		Origin: OriginLuiz, Fresh: mode == "fresh", Route: strings.TrimSpace(why)}
 	if caller.Role == auth.Main {
-		t.Origin = OriginMain
+		t.Origin, t.MainTurn, t.MainOp = OriginMain, caller.MainTurn, caller.MainOp
 		s.jobHandoffLocked(ch.ID, ch.Name) // a voice job follows it (pacing.go)
 	}
 	if mode == PolicyContinue {
@@ -1082,20 +1082,22 @@ func (s *Server) channelStatusLocked(ch *Channel) (string, string) {
 		return ChanBusy, clip(queued.Text, summaryMax)
 	}
 	if last != nil {
-		text := last.Reply
-		if last.ProjectJob != nil {
-			text = last.projectSummary()
-		}
-		if text == "" {
-			text = last.Note
-		}
 		st := ChanDone
 		if last.Status != TaskDone {
 			st = ChanFailed
 		}
-		return st, clip(text, summaryMax)
+		return st, channelTaskSummary(last)
 	}
 	return ChanIdle, ""
+}
+
+// Channel users and Main's retained summaries use the same projection.
+func channelTaskSummary(t *Task) string {
+	text := t.Reply
+	if t.ProjectJob != nil {
+		text = t.projectSummary()
+	}
+	return mainLine(firstNonEmpty(text, t.Note), summaryMax)
 }
 
 // syncChannelStatusLocked emits channel.status for each channel whose

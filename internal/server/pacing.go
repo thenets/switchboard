@@ -945,6 +945,9 @@ func (s *Server) voiceStatus(ref, text string) (Task, bool) {
 			line = incidents[0].Summary
 		}
 	}
+	if line == "" && j == nil && s.pacingOnLocked() && s.liveMainLocked(ref) != nil {
+		line = s.recoveredMainStatusLocked(p.Language)
+	}
 	if line != "" {
 		t := s.voiceStatusReplyLocked(sess.ID, sess.Channel, "", text, line)
 		s.saveLocked()
@@ -975,6 +978,59 @@ func (s *Server) voiceStatus(ref, text string) (Task, bool) {
 		"ms": s.now().Sub(start).Milliseconds()})
 	s.saveLocked()
 	return *t, true
+}
+
+// Report the live worker state when an in-memory voice job did not survive.
+func (s *Server) recoveredMainStatusLocked(language string) string {
+	var active *Task
+	for _, task := range s.reg.Tasks {
+		if !task.open() || !s.mainResultAllowedLocked(task) {
+			continue
+		}
+		if active == nil || task.Created.After(active.Created) {
+			active = task
+		}
+	}
+	if active != nil {
+		name := active.Session
+		if sess, err := s.findLocked(active.Session); err == nil {
+			name = label(sess)
+		}
+		if active.Channel != "" {
+			name = active.Channel
+			if ch, err := s.findChannelLocked(active.Channel); err == nil {
+				name = ch.Name
+			}
+		}
+		step := JobStep{Who: mainLine(name, 80), Kind: StepStart}
+		switch active.Status {
+		case TaskWaiting:
+			step.Kind = StepPrompt
+		case TaskQueued:
+			if portuguese(language) {
+				return "O trabalho em " + step.Who + " está na fila."
+			}
+			return "The work for " + step.Who + " is queued."
+		}
+		return templateProgress(step, language)
+	}
+	for _, result := range s.mainNoticesLocked() {
+		if !strings.HasPrefix(result.ID, "result:") {
+			continue
+		}
+		name, kind := firstNonEmpty(result.Channel, result.Session), StepDone
+		if ch, err := s.findChannelLocked(result.Channel); err == nil {
+			name = ch.Name
+		}
+		if sess, err := s.findLocked(result.Session); err == nil {
+			name = label(sess)
+		}
+		if result.Status != TaskDone {
+			kind = StepFailed
+		}
+		return templateProgress(JobStep{Who: mainLine(firstNonEmpty(name, result.Task), 80), Kind: kind}, language)
+	}
+	return ""
 }
 
 func (s *Server) voiceStatusReplyLocked(session, channel, plan, text, line string) Task {

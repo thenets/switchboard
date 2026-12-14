@@ -34,7 +34,7 @@ copy bin/sh
 mkdir "$root/app/node_modules"
 docker cp "$cid:/app/node_modules/." "$root/app/node_modules"
 rm -rf "$root/app/node_modules/.bin"
-cp containers/main/main.mjs containers/main/args.mjs containers/main/package.json "$root/app"
+cp containers/main/main.mjs containers/main/args.mjs containers/main/working-state.mjs containers/main/package.json "$root/app"
 touch "$root/usr/local/bin/switchboard"
 printf '%s\n' 'root:x:0:0:root:/root:/bin/sh' 'node:x:1000:1000:node:/home/node:/bin/sh' > "$root/etc/passwd"
 printf '%s\n' 'root:x:0:' 'node:x:1000:' > "$root/etc/group"

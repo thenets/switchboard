@@ -136,6 +136,12 @@ func (c *Client) Do(method, path string, in, out any) error {
 	if c.Token != "" {
 		req.Header.Set("Authorization", "Bearer "+c.Token)
 	}
+	if method != http.MethodGet {
+		if operation := os.Getenv("SWITCHBOARD_MAIN_OPERATION"); operation != "" {
+			req.Header.Set("Switchboard-Main-Operation", operation)
+			req.Header.Set("Switchboard-Main-Turn", os.Getenv("SWITCHBOARD_MAIN_TURN"))
+		}
+	}
 	resp, err := c.HTTP.Do(req)
 	if err != nil {
 		return c.connErr(err)
@@ -188,7 +194,20 @@ func (c *Client) eventHTTP() *http.Client {
 // Events keeps one read-only WebSocket, resuming after the last event
 // delivered to fn. The client timeout applies to the handshake only.
 func (c *Client) Events(ctx context.Context, session string, fn func([]byte)) error {
+	return c.events(ctx, session, false, fn)
+}
+
+// LiveMainEvents receives scoped live hints. Durable results have their own
+// acknowledged replay protocol.
+func (c *Client) LiveMainEvents(ctx context.Context, fn func([]byte)) error {
+	return c.events(ctx, "", true, fn)
+}
+
+func (c *Client) events(ctx context.Context, session string, liveMain bool, fn func([]byte)) error {
 	q := url.Values{}
+	if liveMain {
+		q.Set("main_live", "true")
+	}
 	if session != "" {
 		q.Set("session", session)
 	}
@@ -233,7 +252,9 @@ func (c *Client) Events(ctx context.Context, session string, fn func([]byte)) er
 					continue
 				}
 				fn(data)
-				q.Set("after", strconv.FormatInt(e.Seq, 10))
+				if !liveMain {
+					q.Set("after", strconv.FormatInt(e.Seq, 10))
+				}
 				delay = time.Second
 			}
 			ws.CloseNow()

@@ -87,8 +87,9 @@ type Session struct {
 	StopAsked *time.Time `json:"stop_asked,omitempty"`
 	StopWhy   string     `json:"stop_why,omitempty"`
 	// MainDevice is the main session's token (auth device), revoked at its end.
-	MainDevice  string `json:"main_device,omitempty"`
-	MainBackend string `json:"main_backend,omitempty"`
+	MainDevice   string `json:"main_device,omitempty"`
+	MainBackend  string `json:"main_backend,omitempty"`
+	MainProtocol int    `json:"main_protocol,omitempty"`
 	// Channel is the channel this session works for ("" = main's own).
 	Channel string `json:"channel,omitempty"`
 	// Launching: the dispatcher is starting it (docker can take a while). It
@@ -139,6 +140,14 @@ func (s *Session) live() bool { return s.Status != SessExited && s.Status != Ses
 
 // Task is one message sent to a session and the answer it got.
 type Task struct {
+	MainTurn          string      `json:"main_turn,omitempty"` // owner task that authorized a dispatch
+	MainOp            string      `json:"main_op,omitempty"`
+	MainClaimed       bool        `json:"main_claimed,omitempty"`
+	MainCompleted     bool        `json:"main_completed,omitempty"`
+	MainResultSeq     int64       `json:"main_result_seq,omitempty"`
+	MainHandled       bool        `json:"main_handled,omitempty"`
+	MainReplyTo       string      `json:"main_reply_to,omitempty"`
+	OwnerDevice       string      `json:"owner_device,omitempty"`
 	ResentAs          string      `json:"resent_as,omitempty"`
 	ProjectJob        *projectJob `json:"project_job,omitempty"`
 	ErrorCode         string      `json:"error_code,omitempty"`
@@ -258,6 +267,8 @@ type registry struct {
 	// Enrollments have already been approved and wait for a valid pair.
 	Enrollments []*ActionRequest `json:"enrollments,omitempty"`
 	// Requests are the main session's action requests waiting for Luiz.
+
+	MainState *mainContinuity `json:"main_state,omitempty"`
 
 	Requests []*ActionRequest           `json:"requests,omitempty"`
 	Watchdog map[string]*workerWatchdog `json:"watchdog,omitempty"`

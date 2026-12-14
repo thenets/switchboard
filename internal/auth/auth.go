@@ -46,10 +46,11 @@ const (
 
 // Caller is the authenticated identity of one request.
 type Caller struct {
-	Role    Role
-	Device  string // device id (owner, main)
-	Name    string
-	Session string // agent: the only session it may speak for
+	Role             Role
+	Device           string // device id (owner, main)
+	Name             string
+	Session          string // agent: the only session it may speak for
+	MainTurn, MainOp string // validated by the server for a Main dispatch
 }
 
 // Device is one paired client.

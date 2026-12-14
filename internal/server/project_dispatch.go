@@ -293,6 +293,10 @@ func openVerifiedProject(path string) (*os.Root, error) {
 func (s *Server) projectJobForCaller(id string, device string, owner bool) (Task, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	return s.projectJobForCallerLocked(id, device, owner)
+}
+
+func (s *Server) projectJobForCallerLocked(id, device string, owner bool) (Task, error) {
 	t := s.findTaskLocked(id)
 	if t == nil || t.ProjectJob == nil || (!owner && t.ProjectJob.Actor != device) {
 		return Task{}, errors.New("no such project action")

@@ -60,11 +60,23 @@ func (s *Server) Handler() http.Handler {
 					fail(w, http.StatusForbidden, errForbidden)
 					return
 				}
+				if c.Role == auth.Main && r.Header.Get(mainOpHeader) != "" {
+					c, err = s.bindMainDispatch(c, r)
+					if err != nil {
+						fail(w, http.StatusConflict, err)
+						return
+					}
+				}
 				r = r.WithContext(context.WithValue(r.Context(), callerKey{}, c))
 			}
-			fn(w, r)
+			if op := callerOf(r).MainOp; op != "" {
+				s.serveMainDispatch(w, r, op, fn)
+			} else {
+				fn(w, r)
+			}
 		}))
 	}
+	s.mainHistoryRoutes(handle)
 	// The recognizer's word lists (vocab.go, docs/vocab.md): Luiz's phone
 	// and CLI only.
 	handle("GET /project-permissions/rules", owner, func(w http.ResponseWriter, r *http.Request) {
@@ -325,21 +337,18 @@ func (s *Server) Handler() http.Handler {
 			reply(w, t, err)
 			return
 		}
-		send := s.Send
-		if in.Voice && callerOf(r).Role == auth.Owner {
-			send = s.SendSpoken
-			if in.Conversation {
-				send = s.SendConversation
-				if in.Interrupted {
-					send = s.SendInterrupting
-				}
-			}
-		}
-		if callerOf(r).Role == auth.Main {
-			send = func(ref, text string) (Task, error) { return s.SendFrom(ref, text, OriginMain) }
-		}
 		started := time.Now()
-		t, err := send(r.PathValue("id"), in.Text)
+		c := callerOf(r)
+		var t Task
+		var err error
+		switch {
+		case c.Role == auth.Main:
+			t, err = s.send(r.PathValue("id"), in.Text, nil, OriginMain, c)
+		case in.Voice:
+			t, err = s.sendSpoken(r.PathValue("id"), in.Text, in.Conversation, in.Conversation && in.Interrupted, c)
+		default:
+			t, err = s.send(r.PathValue("id"), in.Text, nil, OriginLuiz, c)
+		}
 		if err == nil && callerOf(r).Role == auth.Owner {
 			s.vocabLearn(r.PathValue("id"), "", in.Text, in.Voice, in.Heard, t.Status)
 		}
@@ -1077,6 +1086,7 @@ func allowed(role auth.Role, need right) bool {
 func (s *Server) serveEvents(w http.ResponseWriter, r *http.Request) {
 	session := r.URL.Query().Get("session")
 	main := callerOf(r).Role != auth.Owner
+	liveMain := main && r.URL.Query().Get("main_live") == "true"
 	ch, cancel := s.Subscribe()
 	defer cancel()
 	who, since := callerOf(r).Name, time.Now()
@@ -1130,6 +1140,17 @@ func (s *Server) serveEvents(w http.ResponseWriter, r *http.Request) {
 		}
 		if main && !forMain(e) {
 			return false
+		}
+		if liveMain && (strings.HasPrefix(e.Type, "task.") || e.Type == "speak") {
+			return false
+		}
+		if main && strings.HasPrefix(e.Type, "task.") {
+			switch e.Type {
+			case "task.done", "task.failed", "task.lost":
+				e.Text = mainLine(e.Text, 240)
+			default:
+				e.Text = ""
+			}
 		}
 		data, _ := json.Marshal(e)
 		return !write(string(data)) || last

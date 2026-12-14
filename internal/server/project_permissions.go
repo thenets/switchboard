@@ -56,11 +56,12 @@ type ProjectRule struct {
 }
 
 type projectJob struct {
-	Action  ProjectAction `json:"action"`
-	Worker  string        `json:"worker"`
-	Actor   string        `json:"actor,omitempty"`
-	Content []byte        `json:"-"`
-	Before  []byte        `json:"-"`
+	Action      ProjectAction `json:"action"`
+	Worker      string        `json:"worker"`
+	Actor       string        `json:"actor,omitempty"`
+	DispatchKey string        `json:"dispatch_key,omitempty"`
+	Content     []byte        `json:"-"`
+	Before      []byte        `json:"-"`
 }
 
 type projectApproval struct {
@@ -390,7 +391,7 @@ func (s *Server) queueProjectJob(ref string, channel bool, a ProjectAction, c au
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	t := &Task{ID: newID("t"), Origin: OriginMain, Status: TaskQueued, Created: s.now()}
+	t := &Task{ID: newID("t"), Origin: OriginMain, Status: TaskQueued, Created: s.now(), MainTurn: c.MainTurn, MainOp: c.MainOp}
 	if c.Role == auth.Owner {
 		t.Origin = OriginLuiz
 	}
@@ -419,6 +420,25 @@ func (s *Server) queueProjectJob(ref string, channel bool, a ProjectAction, c au
 			return Task{}, err
 		}
 		return Task{}, errors.New("unsupported action or protected input")
+	}
+	if c.MainTurn != "" {
+		// Names and IDs reach the same destination. Key the stored intent
+		// after destination resolution, including all validated arguments.
+		identity, err := json.Marshal(struct {
+			Worker string
+			Action ProjectAction
+		}{worker, a})
+		if err != nil {
+			return Task{}, err
+		}
+		sum := sha256.Sum256(identity)
+		t.ProjectJob.DispatchKey = hex.EncodeToString(sum[:])
+		for _, prior := range s.reg.Tasks {
+			if prior.MainTurn == c.MainTurn && prior.ProjectJob != nil &&
+				prior.ProjectJob.DispatchKey == t.ProjectJob.DispatchKey {
+				return *prior, nil
+			}
+		}
 	}
 	t.ProjectJob.Content, t.ProjectJob.Before = []byte(a.Content), []byte(a.Before)
 	a.Content, a.Before = "", ""

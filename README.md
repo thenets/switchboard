@@ -7,6 +7,7 @@ CLI, and a main session (Claude) drives the workers for him.
 
 Design and plans live in OpenLinear, project "Switchboard" (TN-468 to TN-479).
 How the server talks to sessions: [docs/contract.md](docs/contract.md).
+Main working state, history search and memory: [docs/main-state.md](docs/main-state.md).
 
 ## Install
 

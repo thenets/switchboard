@@ -766,6 +766,7 @@ struct AccessSheet: View {
     @State private var online: Bool?
     @State private var showFolders = false
     @State private var showProjectPermissions = false
+    @State private var showMainMemory = false
     @State private var creating = false
     // Machines (sessions.md §6d): nil until the server answers.
     @State private var machines: [Machine]?
@@ -836,6 +837,13 @@ struct AccessSheet: View {
                     }
                     .buttonStyle(.plain)
                     .accessibilityIdentifier("access-project-permissions")
+                    separator
+                    Button { showMainMemory = true } label: {
+                        row("Main memory", detail: "Review saved preferences",
+                            systemImage: "text.bubble", chevron: "chevron.right")
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityIdentifier("access-main-memory")
                     ForEach(granted, id: \.self) { k in
                         separator
                         row(k.title, detail: k.grantedDetail, systemImage: k.systemImage)
@@ -880,6 +888,9 @@ struct AccessSheet: View {
         }
         .sheet(isPresented: $showProjectPermissions) {
             ProjectPermissionsSheet(api: api)
+        }
+        .sheet(isPresented: $showMainMemory) {
+            MainMemorySheet(api: api)
         }
         .sheet(isPresented: $creating) {
             NewChannelSheet(api: api, taken: channels.map(\.name), sample: samples) { _ in

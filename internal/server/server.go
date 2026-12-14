@@ -192,7 +192,8 @@ type Server struct {
 	reg   *registry
 	subs  map[chan Event]struct{}
 	// dirty marks a registry change that emitted no event.
-	dirty bool
+	dirty             bool
+	mainReplayChecked bool // reconciled retained Main reply receipts in this process
 	// Save watchdog evidence before advancing the native journal's raw cursor.
 	watchdogDirty  bool
 	watchdogEvents []Event // publish these only after the incident is durable
@@ -861,11 +862,13 @@ func (s *Server) mainSpec(sess *Session, spec *host.RunSpec, control, pin string
 
 // Send queues a message for a session. The watcher delivers it when the
 // session is idle.
-func (s *Server) Send(ref, text string) (Task, error) { return s.send(ref, text, nil, OriginLuiz) }
+func (s *Server) Send(ref, text string) (Task, error) {
+	return s.send(ref, text, nil, OriginLuiz, auth.Caller{})
+}
 
 // SendFrom records provenance in the same transaction as enqueueing.
 func (s *Server) SendFrom(ref, text, origin string) (Task, error) {
-	return s.send(ref, text, nil, origin)
+	return s.send(ref, text, nil, origin, auth.Caller{})
 }
 
 // SendSpoken is Send for words Luiz said: the cleanup fixes misheard words
@@ -889,7 +892,7 @@ func (s *Server) SendInterrupting(ref, text string) (Task, error) {
 	return s.sendSpoken(ref, text, true, true)
 }
 
-func (s *Server) sendSpoken(ref, text string, conversation, interrupted bool) (Task, error) {
+func (s *Server) sendSpoken(ref, text string, conversation, interrupted bool, callers ...auth.Caller) (Task, error) {
 	text = strings.TrimSpace(text)
 	if text == "" {
 		return Task{}, errors.New("empty message")
@@ -938,14 +941,18 @@ func (s *Server) sendSpoken(ref, text string, conversation, interrupted bool) (T
 	if in != nil {
 		cleaned = s.cleanVoice(in)
 	}
-	t, err := s.send(ref, cleaned, &spoken{raw: text, interrupted: interrupted, conversation: conversation, id: ackID}, OriginLuiz)
+	var caller auth.Caller
+	if len(callers) > 0 {
+		caller = callers[0]
+	}
+	t, err := s.send(ref, cleaned, &spoken{raw: text, interrupted: interrupted, conversation: conversation, id: ackID}, OriginLuiz, caller)
 	if err == nil {
 		s.vocabSpoken(key, text, swapped, cleaned)
 	}
 	return t, err
 }
 
-func (s *Server) send(ref, text string, sp *spoken, origin string) (Task, error) {
+func (s *Server) send(ref, text string, sp *spoken, origin string, caller auth.Caller) (Task, error) {
 	if strings.TrimSpace(text) == "" {
 		return Task{}, errors.New("empty message")
 	}
@@ -975,7 +982,7 @@ func (s *Server) send(ref, text string, sp *spoken, origin string) (Task, error)
 	if sp != nil && sp.id != "" {
 		id = sp.id
 	}
-	t := &Task{ID: id, Session: sess.ID, Text: text, Status: TaskQueued, Created: time.Now(), Ack: s.acks[id], Origin: origin}
+	t := &Task{ID: id, Session: sess.ID, Text: text, Status: TaskQueued, Created: time.Now(), Ack: s.acks[id], Origin: origin, MainTurn: caller.MainTurn, MainOp: caller.MainOp, OwnerDevice: caller.Device}
 	if origin == OriginMain {
 		s.jobHandoffLocked(sess.ID, label(sess))
 	}
@@ -1753,6 +1760,9 @@ func (s *Server) observeLocked(sess *Session, screen string) *dispatch {
 			t.Status, t.Started, t.lastSubmit = TaskRunning, &now, now
 			sess.ActiveAt = now
 			text := s.channelInstructionsLocked(t) + s.planContextLocked(t) + pasteText(t)
+			if def.IsMain() && sess.MainProtocol == mainStateVersion && t.Origin == OriginLuiz && t.OwnerDevice != "" {
+				text = "[switchboard owner turn " + t.ID + "]\n" + text
+			}
 			primed := false
 			if strings.HasPrefix(t.Note, "waiting for ") {
 				t.Note = ""
@@ -1824,6 +1834,7 @@ func (s *Server) finishLocked(t *Task, status, reply, note string) {
 	if text == "" {
 		text = note
 	}
+	s.recordMainResultLocked(t, s.reg.Seq+1)
 	s.emit(Event{Type: "task." + status, Session: t.Session, Task: t.ID, Status: status, Text: text})
 	s.taskEndedLocked(t)
 	s.watchdogTaskEndedLocked(t)
@@ -1892,6 +1903,7 @@ func (s *Server) emit(e Event) {
 	}
 	s.reg.Seq++
 	e.Seq, e.Time = s.reg.Seq, time.Now()
+	s.recordMainDecisionLocked(e)
 	s.publishLocked(e)
 }
 

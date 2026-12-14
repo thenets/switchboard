@@ -169,6 +169,12 @@ Main session:
                                            sounds, their language (default English);
                                            an empty value clears a field
 
+  history search [FILTERS] -- KEYWORD      look up retained local conversation text
+  history source ID                        open an authorized retained source
+  memory list                              review confirmed decisions and inferred preferences
+  memory delete ID                         delete an inferred preference
+  memory confirm SCOPE TOPIC TEXT           record a confirmed owner decision
+
 Work:
   send SESSION TEXT... [--no-wait] [--timeout DUR]
                                            send a message, print the spoken reply
@@ -368,6 +374,12 @@ func main() {
 		err = cmdVocab(args)
 	case "profile":
 		err = cmdProfile(args)
+	case "history":
+		err = cmdHistory(args)
+	case "memory":
+		err = cmdMainMemory(args)
+	case "main-runtime":
+		err = cmdMainRuntime(args)
 	case "settings":
 		err = cmdSettings(args)
 	case "chat":
@@ -1190,6 +1202,9 @@ func cmdEvents(args []string) error {
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
 	defer stop()
+	if session == "--main-live" {
+		return api().LiveMainEvents(ctx, func(b []byte) { fmt.Println(string(b)) })
+	}
 	return api().Events(ctx, session, func(b []byte) { fmt.Println(string(b)) })
 }
 

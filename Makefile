@@ -51,7 +51,7 @@ ci: fmt-check
 # main-test: the main session's tool arguments (containers/main/args.mjs),
 # with node's own test runner (no npm install needed).
 main-test:
-	node --test containers/main/args.test.mjs
+	node --test containers/main/*.test.mjs
 
 installer-test:
 	sh tools/install-test.sh
@@ -141,7 +141,7 @@ CLAUDE_IMAGE ?= switchboard-claude:$(CLAUDE_VERSION)-relay3
 CODEX_VERSION ?= 0.177.4
 CODEX_IMAGE ?= switchboard-codex:$(CODEX_VERSION)-relay1
 # The main session; internal/agent/agents/main.toml names the tag.
-MAIN_IMAGE ?= switchboard-main:5
+MAIN_IMAGE ?= switchboard-main:6
 .PHONY: agent-images claude-image agent-images-push print-images print-release-repo
 agent-images: sb-relay
 	docker build -t $(CODEX_IMAGE) --build-arg CODEX_VERSION=$(CODEX_VERSION) containers/codex
