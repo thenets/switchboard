@@ -505,7 +505,9 @@ struct ChatScreen: View {
                                  anchorTop: channel == nil ? Self.floatTopMain : Self.floatTopChannel)
             }
             Composer(api: api, sessionID: channel == nil ? mainID : nil, channelID: channel?.id,
-                     placeholder: channel == nil ? "Message Switchboard" : "Message") {
+                     placeholder: channel == nil ? "Message Switchboard" : "Message",
+                     call: channel.map { .to(.channel($0.id)) } ?? .main,
+                     callCaption: channel.map { "Talking to #\($0.name)" }) {
                 await load()
             }
         }

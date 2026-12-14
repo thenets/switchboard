@@ -202,6 +202,57 @@ func TestChannelQueueRunsOneTaskAtATime(t *testing.T) {
 	}
 }
 
+func TestChannelVoiceTurnStaysInItsChannel(t *testing.T) {
+	h := newFakeHost()
+	s := newChannelServer(t, h)
+	store, err := auth.Open(filepath.Join(t.TempDir(), "auth.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.cfg.Auth = store
+	token, _, err := store.Issue("iPhone", auth.Owner)
+	if err != nil {
+		t.Fatal(err)
+	}
+	destination, err := s.CreateChannel("destination", t.TempDir(), "", "fake", luiz)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.CreateChannel("other-project", t.TempDir(), "", "fake", luiz); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.StartSession("fake", t.TempDir(), "other-worker", luiz); err != nil {
+		t.Fatal(err)
+	}
+	request := httptest.NewRequest(http.MethodPost, "/channels/"+destination.ID+"/tasks",
+		strings.NewReader(`{"text":"build this application","voice":true,"conversation":true,"interrupted":true}`))
+	request.Header.Set("Authorization", "Bearer "+token)
+	response := httptest.NewRecorder()
+	s.Handler().ServeHTTP(response, request)
+	var queued Task
+	if response.Code != http.StatusOK || json.Unmarshal(response.Body.Bytes(), &queued) != nil {
+		t.Fatalf("send: %d %s", response.Code, response.Body.String())
+	}
+	if queued.Channel != destination.ID || !queued.Voice || !queued.Conversation || !queued.Interrupted || queued.Session != "" {
+		t.Fatalf("queued turn: %+v", queued)
+	}
+	tick(s)
+	worker := channelSession(t, s, destination.ID)
+	h.set(worker.Terminal, "> ")
+	tick(s)
+	if got := mustTask(t, s, queued.ID); got.Session != worker.ID || got.Status != TaskRunning {
+		t.Fatalf("turn is not running on %q: %+v", worker.ID, got)
+	}
+	if err := s.StopChannel(destination.ID); err != nil {
+		t.Fatal(err)
+	}
+	tick(s)
+	tasks, err := s.Tasks("")
+	if err != nil || len(tasks) != 1 || tasks[0].Session != worker.ID || tasks[0].Status != TaskFailed {
+		t.Fatalf("stopped channel turn: %+v, %v", tasks, err)
+	}
+}
+
 func TestFreshTaskReplacesAnIdleSessionButWaitsForABusyOne(t *testing.T) {
 	h := newFakeHost()
 	s := newChannelServer(t, h)

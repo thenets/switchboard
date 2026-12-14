@@ -1,17 +1,24 @@
 import Foundation
 
-/// Who a live conversation is with: the main session, or one task's
-/// conversation in its channel (TN-502; turns go to POST /plans/{id}/messages
-/// with conversation:true, and the channel's replies to them are read aloud).
+/// The destination of every turn in a live conversation.
 enum CallTarget: Hashable, Sendable {
     case main(String)
+    case channel(String)
     case task(plan: String, channel: String)
 
     /// The word list the ear listens with (docs/vocab.md).
     var vocab: VocabTarget {
         switch self {
         case let .main(id): .session(id)
-        case let .task(_, channel): .channel(channel)
+        case let .channel(channel), let .task(_, channel): .channel(channel)
+        }
+    }
+
+    var diagnostics: [String: any Sendable] {
+        switch self {
+        case let .main(session): ["route": "main", "session": session]
+        case let .channel(channel): ["route": "channel", "channel": channel]
+        case let .task(plan, channel): ["route": "task", "channel": channel, "plan": plan]
         }
     }
 }
@@ -25,16 +32,17 @@ enum CallTarget: Hashable, Sendable {
 final class ServerLine: Line {
     let api: API
     private(set) var target: CallTarget
-    /// The main session's id ("" in a task's conversation).
+    /// The main session's id when the call targets Everything.
     var mainID: String {
         if case let .main(id) = target { return id }
         return ""
     }
     /// Replies that existed before the call: history, never read aloud.
     private var history: Set<String>?
-    /// A task's conversation: its messages (the channel's events about them
-    /// carry the message, not the task).
+    /// The IDs whose replies belong to the channel or task conversation.
     private var mine: Set<String> = []
+    private var channelReplies: Set<String> = []
+    private var channelSends: [UUID: Task<AgentTask, Error>] = [:]
 
     init(api: API, target: CallTarget) {
         self.api = api
@@ -55,12 +63,26 @@ final class ServerLine: Line {
                                                   interrupted: interrupted)
                 id = sent.id
                 if !sent.session.isEmpty { target = .main(sent.session) }
+            case let .channel(channel):
+                let key = UUID()
+                let request = Task {
+                    try await api.sendChannel(channel, text: text, voice: true, conversation: true,
+                                              interrupted: interrupted)
+                }
+                channelSends[key] = request
+                defer { channelSends.removeValue(forKey: key) }
+                id = try await request.value.id
+                mine.insert(id)
             case let .task(plan, _):
                 id = try await api.sendPlanMessage(plan, text: text, voice: true, conversation: true).id
                 mine.insert(id)
             }
             Diag.shared.sent(task: id)
-            Diag.log("turn.sent", ["task": id, "interrupted": interrupted, "ms": Diag.shared.elapsed("send")], text: text)
+            var fields = target.diagnostics
+            fields["task"] = id
+            fields["interrupted"] = interrupted
+            fields["ms"] = Diag.shared.elapsed("send")
+            Diag.log("turn.sent", fields, text: text)
             return id
         } catch {
             Diag.log("turn.send_failed", Diag.error(error, ["interrupted": interrupted, "ms": Diag.shared.elapsed("send")]), text: text)
@@ -76,7 +98,8 @@ final class ServerLine: Line {
     private func permissions(_ sessions: [AgentSession]) -> LineEvent {
         switch target {
         case .main: return .permissions(sessions.filter { !$0.pendingPermissions.isEmpty })
-        case let .task(_, channel): return .permissions(sessions.filter { $0.channel == channel && !$0.pendingPermissions.isEmpty })
+        case let .channel(channel), let .task(_, channel):
+            return .permissions(sessions.filter { $0.channel == channel && !$0.pendingPermissions.isEmpty })
         }
     }
 
@@ -115,6 +138,7 @@ final class ServerLine: Line {
     }
 
     private func resync(_ cont: AsyncStream<LineEvent>.Continuation) async {
+        if case let .channel(channel) = target { return await resyncChannel(channel, cont) }
         if case let .task(plan, _) = target { return await resyncTask(plan, cont) }
         do {
             let sessions = try await api.sessions()
@@ -142,6 +166,19 @@ final class ServerLine: Line {
         } catch {
             print("switchboard: resync: \(error.localizedDescription)")
             Diag.log("line.resync_failed", Diag.error(error))
+        }
+    }
+
+    private func resyncChannel(_ channel: String, _ cont: AsyncStream<LineEvent>.Continuation) async {
+        do {
+            let tasks = try await api.channelTasks(channel)
+            for task in tasks where mine.contains(task.id) {
+                for event in Self.channelTaskEvents(task) { cont.yield(event) }
+            }
+            if let sessions = try? await api.sessions() { cont.yield(permissions(sessions)) }
+            cont.yield(.connected(true))
+        } catch {
+            Diag.log("line.resync_failed", Diag.error(error, target.diagnostics))
         }
     }
 
@@ -177,8 +214,32 @@ final class ServerLine: Line {
            let sessions = try? await api.sessions() {
             return [permissions(sessions)]
         }
-        if case .task = target {
+        switch target {
+        case let .channel(channel):
+            // A fast worker can reply on the event stream before the POST returns.
+            // Resolve the submitted task ID before giving that reply to the call.
+            if let id = e.task, !mine.contains(id), e.channel == channel,
+               !Self.taskEvents(e, mine: [id]).isEmpty {
+                for request in channelSends.values {
+                    if (try? await request.value.id) == id {
+                        mine.insert(id)
+                        break
+                    }
+                }
+            }
+            guard let id = e.task, mine.contains(id) else { return [] }
+            if e.type == "speak", !(e.text ?? "").isEmpty { channelReplies.insert(id) }
+            // A structured worker can finish with an answer without emitting `speak`.
+            // The task record distinguishes an answer from a completion note.
+            if e.type == "task.done", !channelReplies.contains(id),
+               let task: AgentTask = try? await api.call("GET", "/tasks/\(id)"), task.channel == channel {
+                return Self.channelTaskEvents(task)
+            }
             return Self.taskEvents(e, mine: mine)
+        case .task:
+            return Self.taskEvents(e, mine: mine)
+        case .main:
+            break
         }
         if e.session == mainID {
             if e.type == "session.replaced", let replacement = e.text { target = .main(replacement) }
@@ -197,6 +258,21 @@ final class ServerLine: Line {
             return [.startResolved(session: session)]
         }
         return []
+    }
+
+    static func channelTaskEvents(_ task: AgentTask) -> [LineEvent] {
+        switch task.status {
+        case "queued", "running", "waiting":
+            return [.taskOpened(task: task.id)]
+        case "done", "failed", "lost":
+            if let reply = task.said, !reply.isEmpty {
+                return [.reply(task: task.id, text: reply),
+                        .taskClosed(task: task.id, status: task.status, note: task.note ?? "", spoken: true)]
+            }
+            return [.taskClosed(task: task.id, status: task.status, note: task.note ?? "", spoken: false)]
+        default:
+            return []
+        }
     }
 
     /// An event of the main session itself, as the call sees it.

@@ -55,6 +55,17 @@ what the video didn't show).
       in. Nothing appears above the bar afterwards (no "Conversation
       ended" row, no 👍 / 👎).
 
+## Voice conversation in a channel
+
+- [ ] Open a test channel and start a call. The channel stays selected and
+  the composer shows “Talking to #channel”. Speak a short message and check
+  that the turn and reply appear in that channel.
+- [ ] During the call, open Everything or another channel. The voice row
+  returns to the original channel when tapped. Send another turn while
+  browsing and check that it also reaches the original channel.
+- [ ] Stop the test channel’s worker during a turn. Check that the call
+  reports the failure and that Everything and other workers receive no turn.
+
 ## Barge-in (talking over a reply)
 
 Only the iPhone can show this: the Simulator has no echo canceller or

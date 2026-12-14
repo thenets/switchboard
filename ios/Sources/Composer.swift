@@ -129,9 +129,9 @@ struct OnLightDisc: ButtonStyle {
 
 /// Who a composer's live conversation is with.
 enum ComposerCall: Equatable {
-    /// The main session (Everything, a channel's chat).
+    /// The main session (Everything).
     case main
-    /// Someone else: a task's conversation (TN-502).
+    /// A channel or a task's conversation.
     case to(CallTarget)
     /// No conversation from here.
     case off
@@ -149,6 +149,7 @@ struct Composer: View {
     var deliver: ((_ text: String, _ voice: Bool, _ heard: String?) async throws -> Void)? = nil
     /// Who the round button talks to.
     var call: ComposerCall = .main
+    var callCaption: String? = nil
     /// Called after something was sent, to refresh the conversation.
     let onSent: () async -> Void
 
@@ -200,7 +201,7 @@ struct Composer: View {
                     .padding(.horizontal, 8).padding(.bottom, 8)
             }
             if conversation {
-                VoiceOrb(mood: orbMood, heard: heardWords, loudness: orbLoudness)
+                VoiceOrb(mood: orbMood, heard: heardWords, loudness: orbLoudness, destination: callCaption)
                     .transition(VoiceOrb.exit)
             }
             ComposerGlassContainer {
@@ -281,9 +282,11 @@ struct Composer: View {
     /// The conversation going now shows in this composer: in the main chat,
     /// or where it was started with someone else (a task's page).
     private var talkingHere: Bool {
-        if voiceHere { return true }
-        if case let .to(target) = call { return voiceMode.target == target }
-        return false
+        switch call {
+        case .main: return voiceHere
+        case let .to(target): return voiceMode.target == target
+        case .off: return false
+        }
     }
     private var orbMood: OrbMood {
         #if DEBUG
@@ -310,9 +313,7 @@ struct Composer: View {
     private var empty: Bool { draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
     /// Text on its own line above the buttons.
     private var expanded: Bool { dictating || !draft.isEmpty }
-    /// Voice conversations are with the main session: from Everything and
-    /// from a channel's composer (composer.md §1, 133–144 s), not from a
-    /// worker session's.
+    /// A call starts only when there is no other active conversation.
     private var canTalk: Bool {
         // Not while one is on elsewhere (the voice row shows it): the
         // button would do nothing.
@@ -667,7 +668,7 @@ struct Composer: View {
         if case let .to(target) = call {
             voice.stopSpeaking()
             focused = false
-            await voiceMode.start(api: api, target: target, language: voice.language)
+            await voiceMode.start(api: api, target: target, language: voice.language, destination: callCaption)
             return
         }
         if mainID == nil { await resolve() }

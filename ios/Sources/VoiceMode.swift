@@ -54,12 +54,13 @@ final class VoiceMode {
 
     /// Who the conversation going now is with.
     private(set) var target: CallTarget?
+    private(set) var destination: String?
 
     func start(api: API, mainID: String, language: String) async {
         await start(api: api, target: .main(mainID), language: language)
     }
 
-    func start(api: API, target: CallTarget, language: String) async {
+    func start(api: API, target: CallTarget, language: String, destination: String? = nil) async {
         if let call, call.phase != .ended {
             Diag.log("voice.start_ignored", ["reason": "already_running", "phase": "\(call.phase)"])
             return
@@ -74,7 +75,10 @@ final class VoiceMode {
         startCancelled = false
         defer { starting = false }
         problem = nil
-        Diag.shared.beginConversation(["language": language, "barge_in": BargeIn.isOn()])
+        var fields = target.diagnostics
+        fields["language"] = language
+        fields["barge_in"] = BargeIn.isOn()
+        Diag.shared.beginConversation(fields)
         let parts: Parts
         switch await assemble(api, target, language) {
         case let .failure(p):
@@ -102,6 +106,7 @@ final class VoiceMode {
         self.audio = audio
         self.call = call
         self.target = target
+        self.destination = destination
         if let audio { bargeIn = BargeIn.watch(call, audio: audio, language: language) }
         measuresInput = audio.map { $0.usesMicrophone || parts.files > 0 } ?? false
         startedAt = Date()
@@ -121,15 +126,19 @@ final class VoiceMode {
             p.hasPrefix("/") ? URL(fileURLWithPath: String(p))
                 : URL(fileURLWithPath: NSHomeDirectory()).appendingPathComponent(String(p))
         }
-        let script = env["SB_CALL_SAY"].map { $0.split(separator: "|").map(String.init) }
-        let audio = CallAudio(files: files, microphone: script == nil, echoCancel: BargeIn.isOn())
+        let line = ServerLine(api: api, target: target)
+        if let script = env["SB_CALL_SAY"] {
+            let turns = script.split(separator: "|").map(String.init)
+            return .success(Parts(ear: ScriptEar(turns), mouth: SilentMouth(), line: line, audio: nil))
+        }
+        let audio = CallAudio(files: files, microphone: true, echoCancel: BargeIn.isOn())
         do {
             if audio.usesMicrophone {
                 let voice = Voice()
                 guard await voice.authorize() else {
                     return .failure(StartProblem(message: voice.problem ?? "No microphone."))
                 }
-            } else if script == nil, await !Voice.speechAuthorized() {
+            } else if await !Voice.speechAuthorized() {
                 return .failure(StartProblem(message: "Speech recognition is off for Switchboard (Settings → Privacy → Speech Recognition)."))
             }
             try audio.start()
@@ -138,17 +147,9 @@ final class VoiceMode {
         }
         let mouth = SpeechMouth(audio: audio)
         mouth.warmUp()
-        let ear: Ear
-        if let script {
-            ear = ScriptEar(script)
-        } else {
-            let mic = MicEar(audio: audio, language: language)
-            // The main session's (or the task's channel's) word list, from the cache, at each listen.
-            mic.hints = { VocabCache.shared.beginListen(target.vocab, source: api) }
-            ear = mic
-        }
-        return .success(Parts(ear: ear, mouth: mouth, line: ServerLine(api: api, target: target),
-                              audio: audio, files: files.count))
+        let ear = MicEar(audio: audio, language: language)
+        ear.hints = { VocabCache.shared.beginListen(target.vocab, source: api) }
+        return .success(Parts(ear: ear, mouth: mouth, line: line, audio: audio, files: files.count))
     }
 
     /// What the screen should say is wrong, if anything.
@@ -179,6 +180,7 @@ final class VoiceMode {
         audio = nil
         call = nil
         target = nil
+        destination = nil
         startedAt = nil
         UIApplication.shared.isIdleTimerDisabled = false
         return lasted
@@ -224,6 +226,7 @@ struct VoiceOrb: View {
     /// The real audio level, 0...1 (VoiceMode.level): the microphone while
     /// listening, the playback while speaking.
     var loudness: (@MainActor (Date) -> Double?)? = nil
+    var destination: String? = nil
 
     /// The mark's side, and the frame it sits in above the bar.
     static let markSize: CGFloat = 52
@@ -252,11 +255,17 @@ struct VoiceOrb: View {
                 .foregroundStyle(Theme.brandPaper)
                 .contentTransition(.opacity)
                 .animation(Motion.fade, value: mood)
+            if let destination {
+                Text(destination)
+                    .typeStyle(Typography.footnote)
+                    .foregroundStyle(Theme.textSecondary)
+            }
         }
-        .frame(height: Self.height)
+        .frame(minHeight: Self.height)
         .frame(maxWidth: .infinity)
         .accessibilityElement()
         .accessibilityLabel(Self.label(mood))
+        .accessibilityValue(destination ?? "")
         .accessibilityIdentifier("voiceOrb")
     }
 

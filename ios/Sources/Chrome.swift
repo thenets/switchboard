@@ -527,7 +527,8 @@ struct VoiceRowSlot: View {
     var label: LocalizedStringKey = "Voice mode is active"
 
     var body: some View {
-        VoiceRow(label: label, muted: voice.call?.muted ?? false,
+        VoiceRow(label: voice.destination.map { LocalizedStringKey($0) } ?? label,
+                 muted: voice.call?.muted ?? false,
                  state: voice.call.map { MarkState(phase: $0.phase) } ?? .idle,
                  level: { voice.level(at: $0) },
                  onOpen: onOpen,

@@ -124,12 +124,12 @@ Accessibility → Spoken Content → Voices; the speaker menu turns
 it off and picks English or Português). It talks to the server over the local network, over TLS, after
 pairing once (below); the gear menu shows the pairing and unpairs.
 
-**Voice call** (the phone button on the main session): a hands-free
-conversation. Speak; a pause sends it; the main session's answer is read
-aloud; then it listens again by itself, until you say "end call" or tap the
-red button. Worker starts it asks for are approved or denied by saying
-"approve" or "deny". It keeps going with the screen locked. Design and
-details: `docs/voice-call.md`; tests: `make ios-test`.
+**Voice call** (the round voice button in chat): a hands-free conversation
+with Everything, a channel, or a task. A pause sends your turn to the chat
+where you started the call. Switchboard reads the reply aloud, then listens
+again until you say “end call” or tap ×. Say “approve” or “deny” to answer a
+permission prompt. The call keeps going with the screen locked. See
+`docs/voice-call.md` for details and run `make ios-test` for the unit tests.
 
 Speech recognition does not work in the simulator (it cannot load a
 recognizer); test voice on a device. `SB_VOICE_FILE=<audio file>` in the

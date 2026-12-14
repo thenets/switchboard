@@ -515,7 +515,7 @@ func (s *Server) SendPlanMessage(id, text string, voice, conversation bool, call
 	ch := p.Channel
 	s.mu.Unlock()
 	if voice {
-		return s.sendChannelSpoken(ch, text, PolicyContinue, "", caller, id, conversation)
+		return s.sendChannelSpoken(ch, text, PolicyContinue, "", caller, id, conversation, false)
 	}
 	return s.sendChannel(ch, text, PolicyContinue, "", caller, nil, id)
 }

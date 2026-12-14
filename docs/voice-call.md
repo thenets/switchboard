@@ -5,6 +5,11 @@ like a phone call. Luiz speaks; the main session works and answers aloud;
 the app then listens again by itself, so he can reply without touching
 anything. The call goes on until he ends it.
 
+From a channel chat, the call stays in that channel and shows “Talking to
+#channel”. Each turn goes to `POST /channels/{id}/tasks` and only replies to
+turns from that call are read aloud. If the channel fails, the turn stays in
+the channel. A call started from a task page uses that task’s conversation.
+
 ## What exists today
 
 - `Voice.swift`: on-device speech recognition (`SFSpeechRecognizer`) with
@@ -709,9 +714,9 @@ The `audio.route` events show each route the system actually took.
   drifted.
 - Echo cancellation and earbuds can only be checked on the iPhone:
   `docs/manual-checklist/composer.md`, "Barge-in" and "Earbuds".
-- `SB_OPEN=<main> SB_CALL=1 SB_CALL_SAY="first|second|End call."`: a real
-  call against the server and the main session, with scripted turns instead
-  of recognition (speech recognition doesn't work in the iOS 27 Simulator).
+- `SB_CALL_SAY="first|second|end call"`: the composer starts a silent test
+  call with scripted turns against the paired server. The test uses neither
+  the microphone nor audio playback.
 - `SB_CALL_FILES=tmp/q1.aiff,…`: recorded questions fed through the real
   gate and recognizer at real-time pace (on the iPhone; copy them with
   `xcrun devicectl device copy to --domain-type appDataContainer`).

@@ -356,13 +356,13 @@ func (s *Server) SendChannel(ref, text, mode, why string, caller auth.Caller) (T
 // misheard words first (cleanup.go), outside the lock, with the channel's
 // conversation as context, and the task keeps what was heard.
 func (s *Server) SendChannelSpoken(ref, text, mode, why string, caller auth.Caller) (Task, error) {
-	return s.sendChannelSpoken(ref, text, mode, why, caller, "", false)
+	return s.sendChannelSpoken(ref, text, mode, why, caller, "", false, false)
 }
 
 // sendChannelSpoken: plan, when set, makes the message part of that
 // task's conversation (plantools.go); conversation marks a turn of a voice
 // conversation.
-func (s *Server) sendChannelSpoken(ref, text, mode, why string, caller auth.Caller, plan string, conversation bool) (Task, error) {
+func (s *Server) sendChannelSpoken(ref, text, mode, why string, caller auth.Caller, plan string, conversation, interrupted bool) (Task, error) {
 	text = strings.TrimSpace(text)
 	if err := checkChannelSend(text, mode); err != nil {
 		return Task{}, err
@@ -379,7 +379,7 @@ func (s *Server) sendChannelSpoken(ref, text, mode, why string, caller auth.Call
 	if in != nil {
 		cleaned = s.cleanVoice(in)
 	}
-	t, err := s.sendChannel(ref, cleaned, mode, why, caller, &spoken{raw: text, conversation: conversation}, plan)
+	t, err := s.sendChannel(ref, cleaned, mode, why, caller, &spoken{raw: text, conversation: conversation, interrupted: interrupted}, plan)
 	if err == nil {
 		s.vocabSpoken(key, text, swapped, cleaned)
 	}

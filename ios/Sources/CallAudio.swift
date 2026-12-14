@@ -888,11 +888,27 @@ final class SynthDelegate: NSObject, AVSpeechSynthesizerDelegate, @unchecked Sen
     }
 }
 
-// MARK: - scripted ear (tests)
+// MARK: - scripted calls (tests)
+
+/// Simulates the speaking phase without opening an audio device.
+@MainActor
+final class SilentMouth: Mouth {
+    private var playback: Task<Void, Never>?
+
+    func say(_ text: String) async {
+        let playback = Task<Void, Never> { try? await Task.sleep(for: .seconds(1)) }
+        self.playback = playback
+        await playback.value
+        self.playback = nil
+    }
+
+    func stop() { playback?.cancel() }
+    func cue(_ cue: Cue) async {}
+}
 
 /// SB_CALL_SAY="first|second|end call": says these turns, one per listen,
-/// with no microphone or recognizer (the Simulator has no working speech
-/// recognition). Everything else in the call is real.
+/// without using a microphone or speaker. The call still sends its turns
+/// to the paired test server.
 @MainActor
 final class ScriptEar: Ear {
     private var lines: [String]

@@ -492,9 +492,9 @@ func (s *Server) Handler() http.Handler {
 	})
 	handle("POST /channels/{id}/tasks", drive, func(w http.ResponseWriter, r *http.Request) {
 		var in struct {
-			Text, Mode, Why string
-			Voice           bool   // dictated: cleaned first (owner only)
-			Heard           string // the dictation before hand fixes (vocab.go)
+			Text, Mode, Why                  string
+			Voice, Conversation, Interrupted bool   // dictated: cleaned first (owner only)
+			Heard                            string // the dictation before hand fixes (vocab.go)
 		}
 		if !decode(w, r, &in) {
 			return
@@ -507,11 +507,21 @@ func (s *Server) Handler() http.Handler {
 		}
 		sendChannel := s.SendChannel
 		if in.Voice && callerOf(r).Role == auth.Owner {
-			sendChannel = s.SendChannelSpoken
+			sendChannel = func(ref, text, mode, why string, caller auth.Caller) (Task, error) {
+				return s.sendChannelSpoken(ref, text, mode, why, caller, "", in.Conversation, in.Conversation && in.Interrupted)
+			}
 		}
 		t, err := sendChannel(r.PathValue("id"), in.Text, in.Mode, in.Why, callerOf(r))
 		if err == nil && callerOf(r).Role == auth.Owner {
 			s.vocabLearn("", r.PathValue("id"), in.Text, in.Voice, in.Heard, t.Status)
+		}
+		if in.Voice {
+			fields := map[string]any{"channel": r.PathValue("id"), "task": t.ID, "conversation": t.Conversation,
+				"interrupted": t.Interrupted, "client": callerOf(r).Name}
+			if err != nil {
+				fields["err"] = err.Error()
+			}
+			s.dlog("srv.channel.msg.in", diag.With(fields, "text", in.Text))
 		}
 		if callerOf(r).Role != auth.Owner {
 			t = Task{ID: t.ID, Channel: t.Channel, Status: t.Status, Origin: t.Origin, Created: t.Created}

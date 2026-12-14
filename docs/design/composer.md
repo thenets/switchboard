@@ -249,7 +249,7 @@ y 100 and the strip at 148–252. The cards follow at 268 and 392.
 |---|---|
 | Bar | x 16…386, y 781…831 (`sizeComposer`, 52; read 50–52), no tab bar under it; 43 pt from the screen's bottom |
 | Material | `glassField` (#1F1F1F over `bg`, with a #252525 top band and a #2B2B2B rim): lighter than in Everything because the backdrop is `bg`, not black |
-| Contents | + (centre x 42), "Message <agent>" (x 66.7, `textPlaceholder` #898983), mic in the **trailing** slot (centre x 359.8). No voice button: voice conversations are only with the main session |
+| Contents | + (centre x 42), "Message <agent>" (x 66.7, `textPlaceholder` #898983), mic in the **trailing** slot (centre x 359.8). Worker session pages omit the voice button. |
 | Keyboard | same as 2.2: x 8…394, y 486…538 (`marginKeyboard` 8), mic centre x 367.8, caret at x 56.8 |
 
 ### 3.8 Minimized variant (channel chat, 139–141 s)
@@ -745,11 +745,10 @@ says why.
 - **Ended row.** A chosen 👍 / 👎 is the filled symbol in `iconPrimary`;
   unchosen ones stay `iconSecondary`. × dismisses it with the reverse of
   its entrance (down 19 pt and fade, `motion.fade`).
-- **Channels.** The voice button shows in a channel's composer too (§1,
-  133–144 s). Starting a conversation opens Everything, where the main
-  session receives and answers spoken turns. Browsing a channel during the
-  call shows the voice row with “Return to conversation” above the top bar.
-  The channel keeps its own history and receives typed messages.
+- **Channels.** The voice button in a channel’s composer starts a call with
+  that channel. Spoken turns appear alongside typed messages in its chat.
+  The orb shows “Talking to #channel”. When browsing elsewhere, the voice row
+  returns to the call’s chat.
 - **Add to chat.** The strip shows a small spinner and "Loading…"
   (`subhead`, `textSecondary`) for 600 ms, then fades to sample photos
   (`motion.fade`) at mixed aspect ratios (3:4, 4:3, 1:1, 9:16) 1 pt apart,

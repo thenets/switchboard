@@ -38,6 +38,27 @@ final class ChatTests: XCTestCase {
         XCTAssertEqual(ChatVoice(channelID: "dedotp", target: .task(plan: "p", channel: "dedotp")), .idle)
     }
 
+    func testChannelCallStaysWithOriginatingChat() {
+        let target = CallTarget.channel("dedotp")
+        XCTAssertEqual(target.vocab, .channel("dedotp"))
+        XCTAssertEqual(ChatVoice(channelID: "dedotp", target: target), .inChannel)
+        XCTAssertEqual(ChatVoice(channelID: "atreonova", target: target), .inAnotherChannel)
+        XCTAssertEqual(ChatVoice(channelID: nil, target: target), .inAnotherChannel)
+        XCTAssertNil(ChatVoice(channelID: "dedotp", target: target).transcriptID)
+    }
+
+    @MainActor
+    func testChannelCallReadsACompletedAnswerAndKeepsNotesSilent() {
+        let answer = AgentTask(id: "t1", session: "s1", text: "Build it", status: "done", reply: "Built.", note: nil)
+        XCTAssertEqual(ServerLine.channelTaskEvents(answer), [
+            .reply(task: "t1", text: "Built."), .taskClosed(task: "t1", status: "done", note: "", spoken: true)
+        ])
+        let note = AgentTask(id: "t2", session: "s1", text: "Build it", status: "done", reply: nil, note: "Stopped.")
+        XCTAssertEqual(ServerLine.channelTaskEvents(note), [
+            .taskClosed(task: "t2", status: "done", note: "Stopped.", spoken: false)
+        ])
+    }
+
     // MARK: gaps (chat.md §3.10)
 
     func testGapsFollowTheMeasurements() {

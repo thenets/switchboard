@@ -9,11 +9,16 @@ import SwiftUI
 enum ChatVoice: Equatable {
     case idle
     case inMain(String)
+    case inChannel
+    case inAnotherChannel
     case returnToMain
 
     init(channelID: String?, target: CallTarget?) {
-        guard case let .main(id) = target else { self = .idle; return }
-        self = channelID == nil ? .inMain(id) : .returnToMain
+        switch target {
+        case let .main(id): self = channelID == nil ? .inMain(id) : .returnToMain
+        case let .channel(id): self = channelID == id ? .inChannel : .inAnotherChannel
+        default: self = .idle
+        }
     }
 
     var transcriptID: String? {
@@ -37,6 +42,7 @@ struct AppShell: View {
     @State private var tab: DuetTab
     /// nil: Everything (the main channel).
     @State private var channel: Channel?
+    @State private var callChannel: Channel?
     /// The channel came from a "#channel ›" tag: the top bar shows ‹.
     @State private var fromTag = false
     @State private var showSidebar: Bool
@@ -100,11 +106,23 @@ struct AppShell: View {
     }
 
     private var onMainChat: Bool {
-        tab == .chat && path.isEmpty && chatVoice != .returnToMain
+        tab == .chat && path.isEmpty && chatVoice != .returnToMain && chatVoice != .inAnotherChannel
     }
 
     private func voiceRow<V: View>(_ v: V, shown: Bool) -> some View {
-        v.voiceRow(voice, shown: shown, onOpen: backToMainChat, onEnd: endVoice)
+        v.voiceRow(voice, shown: shown, onOpen: openVoiceChat, onEnd: endVoice)
+    }
+
+    private func openVoiceChat() {
+        if case let .channel(id) = voice.target {
+            if let callChannel, callChannel.id == id {
+                showChannelChat(callChannel)
+            } else {
+                Task { await show(channel: id) }
+            }
+        } else {
+            backToMainChat()
+        }
     }
 
     private func endVoice() {
@@ -138,6 +156,11 @@ struct AppShell: View {
         .environment(voice)
         // Only a new call changes selection. Browsing during a call stays put.
         .onChange(of: voice.target) {
+            if case let .channel(id) = voice.target, channel?.id == id {
+                callChannel = channel
+            } else {
+                callChannel = nil
+            }
             if chatVoice == .returnToMain { backToMainChat() }
         }
         .task {
@@ -326,7 +349,7 @@ struct AppShell: View {
             .overlay(alignment: .top) {
                 VStack(spacing: 0) {
                     if rowShown {
-                        VoiceRowSlot(voice: voice, onOpen: backToMainChat, onEnd: endVoice,
+                        VoiceRowSlot(voice: voice, onOpen: openVoiceChat, onEnd: endVoice,
                                      label: tab == .chat ? "Return to conversation" : "Voice mode is active")
                     }
                     topBar
@@ -436,13 +459,17 @@ struct AppShell: View {
         ChatScreen(api: api, channel: channel, callSessionID: chatVoice.transcriptID)
             // A late channel refresh must never replace Everything's transcript.
             .id(channel?.id)
-            .environment(\.voiceInComposer, chatVoice != .returnToMain)
+            .environment(\.voiceInComposer, chatVoice != .returnToMain && chatVoice != .inAnotherChannel)
     }
 
     /// A channel's chat (from a "#channel ›" tag): back to the chat tab,
     /// everything pushed closed, ‹ in the top bar.
     private func show(channel id: String) async {
         guard let c = try? await api.channels().first(where: { $0.id == id }) else { return }
+        showChannelChat(c)
+    }
+
+    private func showChannelChat(_ c: Channel) {
         page = nil
         slidePage = nil
         path = NavigationPath()
