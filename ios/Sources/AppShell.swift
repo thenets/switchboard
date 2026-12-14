@@ -572,16 +572,16 @@ private struct NoTopEdgeEffect: ViewModifier {
 }
 
 extension View {
-    /// A tab page's scroll view: its content runs up under the top bar
+    /// When enabled, scroll content runs up under the top bar
     /// (hidden there by `scrimTop`) but is cut at the view's bottom edge, so
     /// no row shows under the composer or the tab bar (TN-498:
     /// `.scrollClipDisabled()` alone let rows below the visible area draw
     /// there). The mask reaches far above and to the sides, not below.
-    func scrollsUnderTopBarOnly() -> some View {
-        scrollClipDisabled()
+    func scrollsUnderTopBarOnly(_ enabled: Bool = true) -> some View {
+        scrollClipDisabled(enabled)
             .mask {
                 Rectangle()
-                    .padding(.top, -4000)
+                    .padding(.top, enabled ? -4000 : 0)
                     .padding(.horizontal, -400)
             }
     }

@@ -12,6 +12,30 @@ final class ChatAnswersUITests: XCTestCase {
         XCTAssertTrue(app.staticTexts["opencode · Default: Claude Code"].waitForExistence(timeout: 15))
     }
 
+    func testPendingApprovalsOpenFromChatHeader() {
+        let app = XCUIApplication()
+        app.launchEnvironment = ["SB_OFFLINE": "1", "SB_MAIN_DEMO": "approvals"]
+        app.launch()
+
+        let indicator = app.buttons["chatPendingApprovals"]
+        XCTAssertTrue(indicator.waitForExistence(timeout: 15))
+        XCTAssertEqual(indicator.label, "2 approvals pending")
+        app.swipeDown()
+        XCTAssertTrue(indicator.isHittable)
+        shot(app, "chat-pending-approvals")
+
+        indicator.tap()
+        let navigation = app.navigationBars["Pending approvals"]
+        XCTAssertTrue(navigation.waitForExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts["Enroll lab for SSH?"].firstMatch.exists)
+        XCTAssertTrue(app.staticTexts["Archive #docs?"].firstMatch.exists)
+        XCTAssertTrue(app.buttons["quickReply-Enroll account"].firstMatch.exists)
+        shot(app, "chat-pending-approval-sheet")
+        navigation.buttons["Done"].tap()
+        XCTAssertTrue(navigation.waitForNonExistence(timeout: 5))
+        XCTAssertTrue(indicator.waitForExistence(timeout: 5))
+    }
+
     func testFoldedAnswerOpensOnTap() throws {
         let app = XCUIApplication()
         app.launchEnvironment = ["SB_OFFLINE": "1", "SB_MAIN_DEMO": "newer"]
@@ -20,6 +44,7 @@ final class ChatAnswersUITests: XCTestCase {
         let vita = app.descendants(matching: .any)["answer-a-v"].firstMatch
         let atreo = app.descendants(matching: .any)["answer-a-a"].firstMatch
         XCTAssertTrue(vita.waitForExistence(timeout: 15), "no #vita answer")
+        XCTAssertFalse(app.buttons["chatPendingApprovals"].exists)
         XCTAssertTrue(app.staticTexts["Claude Agent SDK · Default: Codex CLI · gpt-test"].exists)
         XCTAssertEqual(vita.value as? String, "folded")
         XCTAssertEqual(atreo.value as? String, "folded")

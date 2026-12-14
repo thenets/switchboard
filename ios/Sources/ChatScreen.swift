@@ -431,6 +431,7 @@ struct ChatScreen: View {
     @State private var loaded = false
     @State private var error: String?
     @State private var answering = false
+    @State private var showingApprovals = false
     #if DEBUG
     @State private var arrivals = 0
     #endif
@@ -450,6 +451,15 @@ struct ChatScreen: View {
         return Theme.bubbleUser(for: Color(sidebarHex: SidebarStore.look(channel).color))
     }
 
+    private var pendingCount: Int { asks.count + stops.count + actions.count + pendingChannels.count }
+
+    private var showsApprovalIndicator: Bool { channel == nil && pendingCount > 0 }
+
+    private var floatingTop: CGFloat? {
+        if showsApprovalIndicator { return nil }
+        return channel == nil ? Self.floatTopMain : Self.floatTopChannel
+    }
+
     var body: some View {
         VStack(spacing: 0) {
             HarnessCaption(api: api, channel: channel?.id,
@@ -458,6 +468,10 @@ struct ChatScreen: View {
                 .frame(maxWidth: .infinity)
                 .background(Theme.bg)
                 .zIndex(1)
+            if showsApprovalIndicator {
+                pendingIndicator
+                    .zIndex(1)
+            }
             #if DEBUG
             if channel == nil, ChatDemo.answersStage == "arrivals" {
                 Button("Receive message") {
@@ -467,7 +481,7 @@ struct ChatScreen: View {
                 .zIndex(1)
             }
             #endif
-            ChatScroll {
+            ChatScroll(scrollsUnderHeader: !showsApprovalIndicator) {
                 VStack(alignment: .leading, spacing: 0) {
                     if callSessionID == nil && loaded && lines.isEmpty && asks.isEmpty
                         && stops.isEmpty && actions.isEmpty && pendingChannels.isEmpty {
@@ -481,18 +495,7 @@ struct ChatScreen: View {
                         row(line, at: i)
                             .padding(.top, line.gap(after: i > 0 ? lines[i - 1].kind : nil))
                     }
-                    ForEach(asks) { s in
-                        askRows(s).padding(.top, Theme.gapMessages)
-                    }
-                    ForEach(stops) { s in
-                        stopAskRows(s).padding(.top, Theme.gapMessages)
-                    }
-                    ForEach(actions) { r in
-                        actionAskRows(r).padding(.top, Theme.gapMessages)
-                    }
-                    ForEach(pendingChannels) { c in
-                        channelAskRows(c).padding(.top, Theme.gapMessages)
-                    }
+                    approvalRows
                     if let error {
                         Text(error).typeStyle(Typography.footnote).foregroundStyle(Theme.destructive)
                             .padding(.top, Theme.space12)
@@ -501,8 +504,7 @@ struct ChatScreen: View {
                 .padding(.horizontal, Theme.marginScreen)
             }
             .overlay {
-                FloatingSessions(api: api, workers: workers,
-                                 anchorTop: channel == nil ? Self.floatTopMain : Self.floatTopChannel)
+                FloatingSessions(api: api, workers: workers, anchorTop: floatingTop)
             }
             Composer(api: api, sessionID: channel == nil ? mainID : nil, channelID: channel?.id,
                      placeholder: channel == nil ? "Message Switchboard" : "Message",
@@ -536,12 +538,81 @@ struct ChatScreen: View {
                 }
             }
         }
+        .sheet(isPresented: $showingApprovals) {
+            NavigationStack {
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 0) {
+                        approvalRows
+                        if let error {
+                            Text(error)
+                                .typeStyle(Typography.footnote)
+                                .foregroundStyle(Theme.destructive)
+                                .padding(.top, Theme.space12)
+                        }
+                    }
+                    .padding(.horizontal, Theme.marginScreen)
+                    .padding(.bottom, Theme.space24)
+                }
+                .background(Theme.bg)
+                .navigationTitle("Pending approvals")
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbar {
+                    ToolbarItem(placement: .confirmationAction) {
+                        Button("Done") { showingApprovals = false }
+                    }
+                }
+            }
+        }
+        .onChange(of: pendingCount) { _, count in
+            if count == 0 { showingApprovals = false }
+        }
         .task(id: callSessionID) {
             await poll(every: 1.5) { await load() }
         }
     }
 
     // MARK: rows
+
+    private var pendingIndicator: some View {
+        Button { showingApprovals = true } label: {
+            HStack(spacing: Theme.space8) {
+                Image(systemName: "exclamationmark.circle.fill")
+                    .foregroundStyle(Theme.accentNeedsHigh)
+                    .accessibilityHidden(true)
+                Text(pendingCount == 1 ? "1 approval pending" : "\(pendingCount) approvals pending")
+                    .typeStyle(Typography.calloutEmphasis)
+                Spacer(minLength: Theme.space8)
+                Image(systemName: "chevron.right")
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(Theme.textSecondary)
+                    .accessibilityHidden(true)
+            }
+            .foregroundStyle(Theme.textPrimary)
+            .padding(.horizontal, Theme.space12)
+            .padding(.vertical, Theme.space8)
+            .frame(minHeight: 44)
+            .background(Theme.cardGrouped, in: RoundedRectangle(cornerRadius: Theme.space12))
+        }
+        .buttonStyle(.plain)
+        .accessibilityIdentifier("chatPendingApprovals")
+        .padding(.horizontal, Theme.marginScreen)
+        .padding(.vertical, Theme.space4)
+    }
+
+    @ViewBuilder private var approvalRows: some View {
+        ForEach(asks) { s in
+            askRows(s).padding(.top, Theme.gapMessages)
+        }
+        ForEach(stops) { s in
+            stopAskRows(s).padding(.top, Theme.gapMessages)
+        }
+        ForEach(actions) { r in
+            actionAskRows(r).padding(.top, Theme.gapMessages)
+        }
+        ForEach(pendingChannels) { c in
+            channelAskRows(c).padding(.top, Theme.gapMessages)
+        }
+    }
 
     @ViewBuilder private func row(_ line: ChatLine, at i: Int) -> some View {
         switch line {
@@ -685,7 +756,12 @@ struct ChatScreen: View {
             // SB_MAIN_DEMO (screenshots, UI tests): the 08:15 call's main
             // chat from sample tasks; nothing is asked of the server.
             #if DEBUG
-            lines = stage == "arrivals" ? ChatDemo.arrivals(arrivals) : ChatDemo.answers(stage)
+            if stage == "approvals" {
+                lines = ChatDemo.answers("long")
+                actions = ChatDemo.pendingApprovals
+            } else {
+                lines = stage == "arrivals" ? ChatDemo.arrivals(arrivals) : ChatDemo.answers(stage)
+            }
             #else
             lines = ChatDemo.answers(stage)
             #endif
@@ -720,7 +796,15 @@ struct ChatScreen: View {
                 let sessionID = callSessionID ?? main?.id
                 mainID = sessionID
                 sessions = ChatSessions(byID: byID)
-                guard let sessionID else { lines = []; stops = []; actions = []; loaded = true; return }
+                guard let sessionID else {
+                    lines = []
+                    stops = []
+                    if let requests = try? await api.actionRequests() {
+                        actions = ActionRequests.pending(requests)
+                    }
+                    loaded = true
+                    return
+                }
                 async let t = api.chatTasks(session: sessionID)
                 async let r = api.chatChannelTasks("all")
                 async let c = api.channels()
@@ -729,6 +813,9 @@ struct ChatScreen: View {
                 let chans = (try? await c) ?? []
                 let names = Dictionary(chans.map { ($0.id, $0.name) }, uniquingKeysWith: { a, _ in a })
                 pendingChannels = chans.filter { $0.isPending && !$0.isArchived }
+                if let requests = try? await q {
+                    actions = ActionRequests.pending(requests)
+                }
                 lines = ChatBuilder.main(tasks: try await t, routed: routed, channels: names, sessions: byID)
                 // Only main's own workers float here: a channel's float on its page.
                 workers = all.filter { $0.isLive && $0.agent != "main" && $0.channel == nil
@@ -736,7 +823,6 @@ struct ChatScreen: View {
                 asks = all.filter { $0.id != sessionID && $0.status == "waiting" && $0.prompt == "start" }
                 if let main = byID[sessionID], main.status == "waiting" { asks.append(main) }
                 stops = StopRequests.pending(all)
-                actions = ActionRequests.pending((try? await q) ?? [])
             }
             if ChatDemo.floating {
                 workers = ChatDemo.floatWorkers + workers
@@ -755,10 +841,11 @@ struct ChatScreen: View {
         defer { answering = false }
         do {
             try await api.answerRequest(id, allow: allow)
+            actions.removeAll { $0.id == id }
             await load()
         } catch {
-            self.error = error.localizedDescription
             await load()
+            self.error = error.localizedDescription
         }
     }
 
@@ -905,6 +992,7 @@ private struct SentRowView: View {
 struct ChatScroll<Content: View>: View {
     var enabled = true
     var topInset: CGFloat = 0
+    var scrollsUnderHeader = true
     @ViewBuilder let content: Content
     @State private var follow = ChatScrollFollow()
 
@@ -946,7 +1034,7 @@ struct ChatScroll<Content: View>: View {
                     proxy.scrollTo("bottom", anchor: .bottom)
                 }
             }
-            .scrollsUnderTopBarOnly()
+            .scrollsUnderTopBarOnly(scrollsUnderHeader)
             .overlay(alignment: .bottomTrailing) {
                 if enabled && !follow.following {
                     ScrollToLatest {
@@ -1500,6 +1588,15 @@ extension ChatDemo {
     }()
 
     #if DEBUG
+    static let pendingApprovals = [
+        ActionRequest(id: "enroll-example", kind: "machine.enroll", target: "lab",
+                      label: "lab", title: "Enroll lab for SSH?", detail: "Account dev@lab, port 22",
+                      why: nil, asked: nil),
+        ActionRequest(id: "archive-example", kind: "channel.archive", target: "docs",
+                      label: "#docs", title: "Archive #docs?", detail: nil,
+                      why: nil, asked: nil)
+    ]
+
     static func arrivals(_ count: Int) -> [ChatLine] {
         var rows = answers("long")
         if count > 0 {
