@@ -513,12 +513,12 @@ func TestCertificateTransport(t *testing.T) {
 	s := SSH{Name: "lab", Host: "example.com", Port: 22, User: "owner", Key: "/g/id_ed25519", Certificate: "/g/id_ed25519-cert.pub", Generation: "one", KnownHosts: "/kh", ControlDir: "/cm"}
 	for _, args := range [][]string{s.Args("true"), s.sftpArgs()} {
 		a := strings.Join(args, " ")
-		for _, v := range []string{"IdentityAgent=none", "PreferredAuthentications=publickey", "PubkeyAcceptedAlgorithms=ssh-ed25519-cert-v01@openssh.com", "IdentityFile=/g/id_ed25519", "CertificateFile=/g/id_ed25519-cert.pub", "StrictHostKeyChecking=yes", "IdentitiesOnly=yes", "HostKeyAlias=switchboard-lab"} {
+		for _, v := range []string{"IdentityAgent=none", "PreferredAuthentications=publickey", "PubkeyAcceptedAlgorithms=ssh-ed25519-cert-v01@openssh.com", "IdentityFile=/g/id_ed25519", "StrictHostKeyChecking=yes", "IdentitiesOnly=yes", "HostKeyAlias=switchboard-lab"} {
 			if !strings.Contains(" "+a+" ", " "+v+" ") {
 				t.Error(v, a)
 			}
 		}
-		if strings.Count(a, "IdentityFile=") != 1 || strings.Count(a, "PubkeyAcceptedAlgorithms=") != 1 {
+		if strings.Contains(a, "CertificateFile=") || strings.Count(a, "IdentityFile=") != 1 || strings.Count(a, "PubkeyAcceptedAlgorithms=") != 1 {
 			t.Fatal(a)
 		}
 	}
@@ -526,6 +526,10 @@ func TestCertificateTransport(t *testing.T) {
 	s.Generation = "two"
 	if first == strings.Join(s.Args("true"), " ") {
 		t.Fatal("shared socket")
+	}
+	s.ControlDir = "/" + strings.Repeat("x", 80)
+	if args := strings.Join(s.Args("true"), " "); !strings.Contains(args, "ControlMaster=no -o ControlPath=none") {
+		t.Fatal("attempted to use an overlong control socket")
 	}
 }
 

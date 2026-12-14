@@ -62,10 +62,12 @@ func (s SSH) opts() []string {
 	socket := s.Name
 	if s.Generation != "" {
 		sum := sha256.Sum256([]byte(s.Name + "/" + s.Generation))
-		socket = fmt.Sprintf("%x", sum[:16])
+		socket = fmt.Sprintf("%x", sum[:10])
 	}
 	master, path, persist := "auto", filepath.Join(s.ControlDir, socket), "60"
-	if s.independent {
+	// OpenSSH binds a temporary path with a random suffix before renaming
+	// it to ControlPath. Leave room for that suffix in Darwin's sockaddr_un.
+	if s.independent || len(path)+17 >= 104 {
 		master, path, persist = "no", "none", "no"
 	}
 	return []string{
@@ -77,8 +79,10 @@ func (s SSH) opts() []string {
 		"-o", "PermitLocalCommand=no",
 		"-o", "ProxyCommand=none",
 		"-o", "IdentitiesOnly=yes",
+		// Load the sibling certificate through IdentityFile. Listing the
+		// certificate separately can orphan its private key when the raw
+		// public-key algorithm is excluded below.
 		"-o", "IdentityFile=" + s.Key,
-		"-o", "CertificateFile=" + s.Certificate,
 		"-o", "IdentityAgent=none",
 		"-o", "PreferredAuthentications=publickey",
 		"-o", "PubkeyAcceptedAlgorithms=ssh-ed25519-cert-v01@openssh.com",
@@ -131,7 +135,7 @@ func (s SSH) cmd(ctx context.Context, remote string) *exec.Cmd {
 
 // No agent or interactive authentication on machine connections.
 func (s SSH) valid() error {
-	if s.check == nil || s.Key == "" || s.Certificate == "" || s.Generation == "" {
+	if s.check == nil || s.Key == "" || s.Certificate != s.Key+"-cert.pub" || s.Generation == "" {
 		return errors.New("missing SSH certificate generation")
 	}
 	return s.check()

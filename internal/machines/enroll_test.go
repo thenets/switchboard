@@ -99,7 +99,7 @@ func TestManagerEnrollment(t *testing.T) {
 [ -z "${SSH_AUTH_SOCK:-}" ]
 case "$*" in *StrictHostKeyChecking=yes*HostKeyAlias=switchboard-lab* ) ;; *) exit 2;; esac
 case "$*" in
- *CertificateFile=*)
+ *PubkeyAcceptedAlgorithms=ssh-ed25519-cert-v01@openssh.com*)
   case "$*" in *"switchboard-"*" remove") for arg do last=$arg;done;exec /bin/sh -c "$last";; esac
   case "$*" in *PubkeyAcceptedAlgorithms=ssh-ed25519-cert-v01@openssh.com*ControlMaster=no*ControlPath=none*) ;; *) exit 3;; esac
   [ "$MODE" != refused ] || exit 4

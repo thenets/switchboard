@@ -120,8 +120,9 @@ Use the same options for SSH and SFTP in `internal/machines/transport.go`.
 Keep `-F /dev/null`, `BatchMode=yes`, `IdentitiesOnly=yes`, strict checking,
 `HostKeyAlias=switchboard-<name>`, `UserKnownHostsFile=<state>/machines/known_hosts`,
 `GlobalKnownHostsFile=/dev/null`, `UpdateHostKeys=no` and the existing
-forwarding, proxy and local-command restrictions. Set `IdentityFile` and
-`CertificateFile` to the active pair, `IdentityAgent=none`,
+forwarding, proxy and local-command restrictions. Set `IdentityFile` to the
+active private key. OpenSSH loads the adjacent `-cert.pub` file with that key.
+Set `IdentityAgent=none`,
 `PreferredAuthentications=publickey` and
 `PubkeyAcceptedAlgorithms=ssh-ed25519-cert-v01@openssh.com`. Drop agent and
 askpass environment variables. Never authorize the bare session key.
@@ -225,7 +226,7 @@ Require a valid phone certificate before changing the target.
 
 ### From the main session
 
-Add a main-session command such as
+The main session's request_machine_enrollment tool calls the command
 `switchboard machines add lab-sandbox --host lab-sandbox --user luiz --request`.
 It files a new `machine.enroll` action through `internal/server/actions.go`.
 The main session can request enrollment only. The server performs SSH with
@@ -300,6 +301,11 @@ Never use real machines, the user's SSH files or an inherited agent.
    denial and replay, pin mismatch, independent certificate login, SFTP,
    node probe, duplicate enrollment, rollback and failed cleanup. Verify
    refusal of a bare key, wrong principal, expired cert and removed CA.
+   For the key-bootstrap smoke test, build `sb-machine:test` using
+   `test/machines/Dockerfile.machine` and run `make sb-node VERSION=dev`.
+   Set `SWITCHBOARD_TEST_SSHD_IMAGE=sb-machine:test` and set
+   `SWITCHBOARD_TEST_NODE_DIR` to the absolute path to `share/switchboard/sb-node`.
+   Run `go test ./internal/machines -run TestEnrollmentAgainstDisposableSSHD`.
 4. **Expiry and recovery.** Advance a fake clock with an open master,
    attached worker and scheduled dependency chain. Test restart during
    the hold, duplicate renewal events, approval preservation, pause,

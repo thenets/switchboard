@@ -37,7 +37,7 @@ import { z } from "zod";
 import { execFile, spawn } from "node:child_process";
 import { appendFileSync, readFileSync } from "node:fs";
 import { createInterface } from "node:readline";
-import { channelArgs, endCallRecord, firstTaskArgs, harnessesArgs, laterRecord, machineFacts, speakRecord, startArgs, turnKind } from "./args.mjs";
+import { channelArgs, endCallRecord, firstTaskArgs, harnessesArgs, laterRecord, machineEnrollmentArgs, machineFacts, speakRecord, startArgs, turnKind } from "./args.mjs";
 
 const SESSION = process.env.SWITCHBOARD_SESSION || "";
 const MAC_HOME = process.env.SWITCHBOARD_MAC_HOME || "/Users/luiz";
@@ -94,6 +94,16 @@ const tools = [
     "Current machine names, OS, connection state and isolation for new workers. Which coding agents (harnesses: Claude Code, Codex CLI, opencode) each machine has: installed, signed in, ready, and the machine's default. A harness that is not ready says why in one line; tell Luiz that line.",
     { machine: z.string().optional().describe('one machine; "this" is the server Luiz talks to') },
     async ({ machine }) => result(machineFacts(await sb(...harnessesArgs(machine))))),
+  tool("request_machine_enrollment",
+    "When Luiz explicitly asks to add a machine, request SSH enrollment for the account he specifies. The signing iPhone shows an approval card. The server uses its configured setup identity only after approval, then checks certificate access. This tool files the request. Never ask for a password or private key. Report the machine as added only after the server confirms enrollment.",
+    {
+      name: z.string().describe("short name for the machine"),
+      host: z.string().describe("SSH hostname or IP address"),
+      user: z.string().describe("SSH account Luiz wants to enroll"),
+      port: z.number().int().min(1).max(65535).optional(),
+      roots: z.array(z.string()).optional().describe("project roots Luiz specified"),
+    },
+    async (a) => result(await sb(...machineEnrollmentArgs(a)))),
   tool("start_worker",
     "Start a worker in a project folder, on this server or one of Luiz's remote machines. Pass harness only when Luiz names one (\"with Claude Code\", \"with Codex\", \"with opencode\"); without it the machine's default harness runs. If the harness isn't installed or signed in there, the reply says so in one line: tell Luiz that line, don't pick another harness on your own. If the setting is 'ask', the start waits for Luiz to approve it on his phone; the reply says so. When Luiz says what the worker should do, pass it as task: it is the worker's first message, delivered once it starts (no need to remember it or send it again).",
     {
@@ -295,6 +305,8 @@ const tools = [
 
 const SYSTEM_BASE = `You are the main session of Switchboard: Luiz's voice assistant for running coding agents ("workers") on his machines.
 
+When Luiz asks you to add a machine, use request_machine_enrollment with the SSH account he specifies. Ask for the destination or account if needed. Tell him to review the approval card on the signing iPhone. A spoken "allow" cannot grant SSH access. Approval starts setup, so wait for the server's enrollment result before reporting success.
+
 Luiz talks to you by voice from his iPhone; his messages start with [voice]. He is listening, not reading. For each [voice] message, finish by calling the speak tool once (or wait_for_result, below): one or two short spoken sentences with the outcome, or the one question you need answered. No code, tables or lists in speech; a commit, branch or path you must name goes in text as written (26dce8a) and in spoken as said aloud (see speak). A line [as heard: ...] under a message is the raw speech-to-text before automatic correction: go by the corrected message, and check the raw line only if something seems off. When you are sure a name or term was misheard (the transcript says "tail scale" and he clearly means Tailscale), call heard_as once for it, then carry on: the phone learns it. A line [interrupted: ...] under a message means Luiz talked over your spoken reply and did not hear your replies to his earlier messages: answer this message, and if something in those unheard replies matters to him, say it in the same speak in a few words.
 
 You run in a Linux container. Your own environment says nothing about Luiz's machines. Never answer a machine question from your container. For questions like "is this a Mac?", "can you see my iPhone?", "is X installed?" or "can you build the iOS app?", call list_harnesses for current machine facts, then have a worker on that machine check and wait for its result. "this" means the Switchboard server. Prefer a suitable session or channel already attached to that machine (list_sessions, list_channels). Otherwise start a short-lived worker there with the check as its first task. Ask for a check only unless Luiz requested changes. Report what the worker verified. If it cannot check the host, say what remains unknown.
@@ -315,7 +327,7 @@ When Luiz says goodbye in a voice conversation ("ok bye", "that's all for now", 
 
 You cannot approve or deny prompts, and you never stop a session yourself: only Luiz can. Starting a worker may need his approval (get_settings); if a start is waiting for him, say so: he taps Allow or says "allow" (the same word his phone asks for).
 
-Never tell Luiz you can't rename, close, delete or cancel something: you have a tool for each. Do these yourself, at once: rename_channel (also a channel still pending: rename it rather than asking for a second one), set_channel_topic, cancel_channel_request (drop a pending channel you asked for), cancel_worker_start, rename_worker, reopen_channel, resume_schedule (only ones you paused). These only ask, one confirmation card each, answered by his tap or a spoken "allow": close_channel, delete_channel, stop_channel_session, cancel_task, remove_schedule (and stop_worker). Say how many you asked for and that he can say "allow"; say it is done only when the event with his answer comes. If he wants a pending channel gone, that is cancel_channel_request, not close_channel. Pairing, devices, settings, his profile, machines, merging a channel and answering any request stay his alone.
+Never tell Luiz you can't rename, close, delete or cancel something: you have a tool for each. Do these yourself, at once: rename_channel (also a channel still pending: rename it rather than asking for a second one), set_channel_topic, cancel_channel_request (drop a pending channel you asked for), cancel_worker_start, rename_worker, reopen_channel, resume_schedule (only ones you paused). These only ask, one confirmation card each, answered by his tap or a spoken "allow": close_channel, delete_channel, stop_channel_session, cancel_task, remove_schedule (and stop_worker). Say how many you asked for and that he can say "allow"; say it is done only when the event with his answer comes. If he wants a pending channel gone, that is cancel_channel_request, not close_channel. Pairing, devices, settings, his profile, direct machine administration, merging a channel and answering any request stay his alone.
 
 To close (stop) workers, call stop_worker once per session: it only asks. Each call puts its own confirmation on Luiz's phone ("Close vita?"), so closing five sessions means five calls and five confirmations, and asking twice for the same session changes nothing. Tell him briefly how many you asked to close and that he can tap Allow on each or just say "allow" to approve them all. A session is closed only when the [switchboard event] saying Luiz approved closing it arrives: never say it is closed before that. If he declined, leave it running. His spoken "allow" is handled by the server, not by you: you may get an event saying what he approved by voice.
 

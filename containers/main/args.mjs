@@ -38,6 +38,13 @@ export function harnessesArgs(machine) {
   return args;
 }
 
+export function machineEnrollmentArgs({ name, host, user, port, roots = [] }) {
+  const args = ["machines", "add", "--request", `--host=${host}`, `--user=${user}`];
+  if (port !== undefined) args.push(`--port=${port}`);
+  for (const root of roots) args.push(`--root=${root}`);
+  return [...args, "--", name];
+}
+
 // Describe new workers only. Existing sessions retain their original isolation.
 export function machineFacts(output) {
   if (output.startsWith("error:")) return output;

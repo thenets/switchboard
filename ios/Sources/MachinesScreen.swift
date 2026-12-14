@@ -162,6 +162,7 @@ struct MachineSeparator: View {
 /// Every machine, its state, agents and warnings; + adds one.
 struct MachinesPage: View {
     @Environment(\.scenePhase) private var scenePhase
+    @Environment(SSHRenewal.self) private var ssh: SSHRenewal?
     let api: API
     @Environment(\.dismiss) private var dismiss
     @State private var model: MachinesModel
@@ -201,8 +202,12 @@ struct MachinesPage: View {
             }
         }
         .sheet(isPresented: $adding) {
-            MachineAddSheet(model: model) { name in
-                path = [name]
+            if ssh?.supportsMachineEnrollment == true {
+                MachineEnrollmentGuide(canEnrollPhone: ssh?.canEnroll == true)
+            } else {
+                MachineAddSheet(model: model) { name in
+                    path = [name]
+                }
             }
         }
         .accessibilityIdentifier("machinesPage")
@@ -302,6 +307,32 @@ struct MachinesPage: View {
         .padding(.horizontal, Theme.groupPadH)
         .frame(minHeight: 72)
         .contentShape(Rectangle())
+    }
+}
+
+private struct MachineEnrollmentGuide: View {
+    @Environment(\.dismiss) private var dismiss
+    let canEnrollPhone: Bool
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack {
+                Text("Add a machine").typeStyle(Typography.headline)
+                Spacer()
+                Button("Done") { dismiss() }
+            }
+            if canEnrollPhone {
+                Text("Enroll a signing iPhone in Access → Machine SSH first.")
+            }
+            Text("Ask the main session to enroll the machine, then review the approval card on the signing iPhone.")
+            Text("To use an existing key or password yourself, run `switchboard machines add --help` on the Mac server.")
+                .textSelection(.enabled)
+        }
+        .padding(Theme.marginScreen)
+        .foregroundStyle(Theme.textPrimary)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .presentationDetents([.medium])
+        .presentationBackground(Theme.bg)
     }
 }
 

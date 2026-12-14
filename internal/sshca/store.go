@@ -1,6 +1,7 @@
 package sshca
 
 import (
+	"bytes"
 	"context"
 	"crypto/ecdsa"
 	"crypto/ed25519"
@@ -148,9 +149,15 @@ func Open(state string, now func() time.Time, paired func(string) bool) (*Store,
 		if s.intact(a) {
 			line, _ = os.ReadFile(pair.Certificate)
 		}
-		expiry, e := verify(string(line), a.Request, s.binding.Point, now(), false)
+		payload := bytes.TrimSuffix(line, []byte("\n"))
+		expiry, e := verify(string(payload), a.Request, s.binding.Point, now(), false)
 		if e != nil || !expiry.Equal(a.Expiry) || a.Server != s.binding.Server {
 			if e := s.retire(); e != nil {
+				return nil, e
+			}
+		} else if len(payload) == len(line) {
+			// Existing receipts cover the phone's payload, which did not end in a newline.
+			if e := fsutil.WriteFileAtomic(pair.Certificate, append(payload, '\n')); e != nil {
 				return nil, e
 			}
 		}
@@ -268,7 +275,7 @@ func (s *Store) intact(a *generation) bool {
 		return false
 	}
 	cert, e := os.ReadFile(p.Certificate)
-	return e == nil && sha256.Sum256(cert) == a.Receipt
+	return e == nil && sha256.Sum256(bytes.TrimSuffix(cert, []byte("\n"))) == a.Receipt
 }
 
 func (s *Store) save(next manifest) error {
@@ -435,7 +442,8 @@ func (s *Store) Finish(device, id, line string) (Status, error) {
 	if !secure(filepath.Join(s.dir, id), os.ModeDir|0700) {
 		return Status{}, invalid
 	}
-	if e = fsutil.WriteFileAtomic(s.paths(id).Certificate, []byte(line)); e != nil {
+	// OpenSSH reads public certificates as newline-terminated records.
+	if e = fsutil.WriteFileAtomic(s.paths(id).Certificate, []byte(line+"\n")); e != nil {
 		return Status{}, e
 	}
 	p.Expiry = expiry

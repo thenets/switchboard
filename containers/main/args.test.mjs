@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { channelArgs, endCallRecord, firstTaskArgs, harnessesArgs, laterRecord, speakRecord, startArgs, turnKind } from "./args.mjs";
+import { channelArgs, endCallRecord, firstTaskArgs, harnessesArgs, laterRecord, machineEnrollmentArgs, speakRecord, startArgs, turnKind } from "./args.mjs";
 
 test("start_worker without a harness leaves it to the machine's default", () => {
   assert.deepEqual(startArgs({ folder: "/p/api", name: "api" }),
@@ -26,6 +26,15 @@ test("create_channel passes the harness only when named", () => {
 test("list_harnesses", () => {
   assert.deepEqual(harnessesArgs(), ["harnesses", "--json"]);
   assert.deepEqual(harnessesArgs("this"), ["harnesses", "--json", "--machine", "this"]);
+});
+
+test("main can only file a machine enrollment request, with literal values", () => {
+  assert.deepEqual(machineEnrollmentArgs({ name: "lab", host: "lab.local", user: "dev" }),
+    ["machines", "add", "--request", "--host=lab.local", "--user=dev", "--", "lab"]);
+  assert.deepEqual(machineEnrollmentArgs({
+    name: "--enroll", host: "--password", user: "dev", port: 2222, roots: ["/work/with space"], key: "/ignored",
+  }), ["machines", "add", "--request", "--host=--password", "--user=dev", "--port=2222",
+    "--root=/work/with space", "--", "--enroll"]);
 });
 
 // TN-492: what each turn is, and what speak and wait_for_result write.

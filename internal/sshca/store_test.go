@@ -117,6 +117,21 @@ func TestLifecycle(t *testing.T) {
 			t.Fatal(path, e)
 		}
 	}
+	assertCertificateFile := func() {
+		t.Helper()
+		if data, err := os.ReadFile(pair.Certificate); err != nil || string(data) != good+"\n" {
+			t.Fatalf("certificate file must be newline-terminated: %v", err)
+		}
+	}
+	assertCertificateFile()
+	if err := os.WriteFile(pair.Certificate, []byte(good), 0600); err != nil {
+		t.Fatal(err)
+	}
+	s = open()
+	assertCertificateFile()
+	if _, err := s.Finish("phone", r.ID, good); err != nil {
+		t.Fatal("the original upload receipt must still work after migration", err)
+	}
 	pending, _ := s.Begin("phone")
 	now = now.Add(5 * time.Minute)
 	if _, e = s.Finish("phone", pending.ID, sign(t, k, pending, now.Unix(), principal)); e == nil {

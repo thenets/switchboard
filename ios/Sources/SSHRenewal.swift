@@ -40,6 +40,7 @@ struct SSHOpenGate {
     private(set) var message: String?
     private(set) var confirmation: String?
     var busy: Bool { job != nil }
+    var supportsMachineEnrollment: Bool { status != nil }
     var canEnroll: Bool { status?.device == "" }
     var expiry: Date? { status?.expires_at.flatMap { ISO8601DateFormatter().date(from: $0) } }
 
