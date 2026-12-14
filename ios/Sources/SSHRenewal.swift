@@ -43,8 +43,7 @@ struct SSHOpenGate {
     private var context: LAContext?
     private var epoch = 0
     private var status: SSHStatus?
-    private(set) var prompt: String?
-    private(set) var message: String?
+    private(set) var errorMessage: String?
     private(set) var confirmation: SSHConfirmation?
     var busy: Bool { job != nil }
     var supportsMachineEnrollment: Bool { status != nil }
@@ -59,7 +58,6 @@ struct SSHOpenGate {
 
     func stop() {
         epoch += 1
-        prompt = nil
         job?.cancel()
         job = nil
         context?.invalidate()
@@ -68,8 +66,10 @@ struct SSHOpenGate {
 
     private func foreground() throws {
         try Task.checkCancellation()
-        guard UIApplication.shared.applicationState == .active else { throw SSHSigningKey.Failure.cancelled }
+        guard UIApplication.shared.applicationState == .active else { throw CancellationError() }
     }
+
+    func dismissError() { errorMessage = nil }
 
     func start(_ api: API, _ pairing: Pairing, enroll: Bool = false) {
         guard job == nil, pairing.device != "offline" else { return }
@@ -77,18 +77,21 @@ struct SSHOpenGate {
         job = Task {
             defer {
                 if epoch == current {
-                    prompt = nil
                     context?.invalidate()
                     context = nil
                     job = nil
                 }
             }
-            message = nil
+            errorMessage = nil
             do {
                 try foreground()
                 try await refresh(api, pairing, enroll: enroll)
+            } catch is CancellationError {
+                // Leaving the app cancels renewal.
+            } catch let error as LAError where [.userCancel, .appCancel, .systemCancel].contains(error.code) {
+                // Dismissing Face ID leaves the current certificate in place.
             } catch {
-                if !Task.isCancelled { message = error.localizedDescription }
+                if epoch == current, !Task.isCancelled { errorMessage = error.localizedDescription }
             }
         }
     }
@@ -97,7 +100,12 @@ struct SSHOpenGate {
         let storage = "ssh.ca." + pairing.pin
         let defaults = UserDefaults.standard
         let saved = defaults.data(forKey: storage).flatMap { try? JSONDecoder().decode(SSHBinding.self, from: $0) }
-        let current: SSHStatus = try await api.call("GET", "/ssh/status")
+        let current: SSHStatus
+        do {
+            current = try await api.call("GET", "/ssh/status")
+        } catch let error as APIError where error.status == 404 && saved == nil && !enroll {
+            return // Older servers can still be used without SSH enrollment.
+        }
         try foreground()
         status = current
         if current.device.isEmpty {
@@ -120,10 +128,7 @@ struct SSHOpenGate {
             return
         }
         confirmation = nil
-        guard current.device == pairing.device else {
-            message = "Another device signs for this server."
-            return
-        }
+        guard current.device == pairing.device else { return }
         guard let pin = saved,
               pin.device == pairing.device, pin.server_id == current.server_id,
               pin.ca_fingerprint == current.ca_fingerprint else { throw SSHSigningKey.Failure.unavailable }
@@ -142,9 +147,6 @@ struct SSHOpenGate {
         let server = URL(string: pairing.url)?.host ?? pairing.url
         let fp = SSHCertificate.keyFingerprint(request.public_key)
         let reason = "Allow \(server) SSH access to all enrolled accounts for 24 hours. Key \(fp)"
-        // Face ID may shorten the system subtitle. Keep the full request
-        // visible behind it until authentication completes.
-        prompt = reason
         let auth = LAContext()
         context = auth
         let key = try await SSHSigningKey.authorize(pin: pairing.pin, expected: pin.point, context: auth, reason: reason)
@@ -153,7 +155,6 @@ struct SSHOpenGate {
             try await Task.sleep(for: .milliseconds(50))
         }
         try foreground()
-        prompt = nil
         guard Date() < deadline else { throw APIError(message: "SSH renewal request expired.") }
         defaults.set(String(request.serial), forKey: counter)
         let certificate = try SSHCertificate.issue(server: pin.server_id, serial: request.serial,

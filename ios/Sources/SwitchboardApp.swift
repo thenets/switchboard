@@ -53,12 +53,18 @@ struct RootView: View {
                 }
                 .environment(ssh)
                 .overlay(alignment: .bottom) {
-                    if let prompt = ssh.prompt {
-                        Text(prompt)
-                            .font(.callout)
-                            .padding()
-                            .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 16))
-                            .padding()
+                    if let error = ssh.errorMessage {
+                        HStack(spacing: Theme.space12) {
+                            Label(error, systemImage: "exclamationmark.circle")
+                                .font(.callout)
+                            Button("Dismiss SSH error", systemImage: "xmark") { ssh.dismissError() }
+                                .labelStyle(.iconOnly)
+                                .padding(Theme.space4)
+                        }
+                        .padding()
+                        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 16))
+                        .padding()
+                        .accessibilityIdentifier("sshRenewalError")
                     }
                 }
                 .onChange(of: phase, initial: true) { _, value in

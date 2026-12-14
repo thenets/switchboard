@@ -437,7 +437,7 @@ private struct MachineSSHCard: View {
                         .typeStyle(Typography.footnote)
                         .foregroundStyle(Theme.textSecondary)
                 }
-                if let message = renewal.message, renewal.canEnroll || renewal.isSigningPhone(pairing) {
+                if let message = renewal.errorMessage {
                     Text(message)
                         .typeStyle(Typography.footnote)
                         .foregroundStyle(Theme.destructive)
