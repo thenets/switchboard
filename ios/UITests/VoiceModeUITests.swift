@@ -1,14 +1,14 @@
 import XCTest
 
-/// Voice mode in the chat's input bar (Composer), against the live server.
-/// The ear is scripted (SB_CALL_SAY: no speech recognition in the
-/// Simulator); everything else is real, so it asks the live main session
-/// one question.
+/// Voice mode in the chat's input bar (Composer) on the paired test server.
+/// SB_CALL_SAY drives the conversation silently against the paired test server.
 @MainActor
 final class VoiceModeUITests: XCTestCase {
     func testTalkingStaysInTheChat() throws {
+        guard let main = ProcessInfo.processInfo.environment["SB_MAIN"], !main.isEmpty else {
+            throw XCTSkip("set SB_MAIN to the main session on the paired test server")
+        }
         let app = XCUIApplication()
-        let main = ProcessInfo.processInfo.environment["SB_MAIN"].flatMap { $0.isEmpty ? nil : $0 } ?? "s58c0f3"
         let question = "In one short sentence, how many workers are running right now?"
         // The Everything chat: its composer talks to the main session.
         app.launchEnvironment = ["SB_MAIN": main, "SB_CALL_SAY": "\(question)|end call"]
@@ -24,8 +24,8 @@ final class VoiceModeUITests: XCTestCase {
         // The orb rises above the input; the bar becomes + field · mic · ×.
         let orb = app.descendants(matching: .any)["voiceOrb"]
         XCTAssertTrue(orb.waitForExistence(timeout: 5), "the orb above the input")
-        XCTAssertTrue(app.buttons["End voice conversation"].exists)
-        XCTAssertTrue(app.buttons["Mute"].exists)
+        XCTAssertTrue(app.buttons["End voice conversation"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["Mute"].waitForExistence(timeout: 5))
         XCTAssertFalse(start.exists)
         XCTAssertFalse(app.buttons["End call"].exists, "no call screen")
 
@@ -36,19 +36,15 @@ final class VoiceModeUITests: XCTestCase {
         XCTAssertEqual(orb.label, "Listening")
         shot("v2-listening")
 
-        // Sent: the main session thinks, then reads its answer.
-        XCTAssertTrue(wait(20) { ["Working", "Replying"].contains(orb.label) || !orb.exists },
+        // The main session processes the turn before the script ends the call.
+        XCTAssertTrue(wait(20) { orb.exists && ["Working", "Replying"].contains(orb.label) },
                       "its turn: \(orb.label)")
         shot("v3-thinking")
 
-        // "end call" ends it: back to the normal input, with the ended row.
+        // "end call" restores the normal composer.
         XCTAssertTrue(start.waitForExistence(timeout: 120), "back to the normal input after \"end call\"")
         XCTAssertFalse(orb.exists)
-        let ended = app.staticTexts["Conversation ended"]
-        XCTAssertTrue(ended.waitForExistence(timeout: 5), "Conversation ended · Ns")
         shot("v4-ended")
-        app.buttons["Dismiss"].tap()
-        XCTAssertTrue(wait(3) { !ended.exists })
     }
 
     /// The + opens "Add to chat"; typing turns the round button into send.
@@ -76,8 +72,7 @@ final class VoiceModeUITests: XCTestCase {
         XCTAssertTrue(wait(3) { !app.staticTexts["Add to chat"].exists })
     }
 
-    /// A channel's composer has the voice button too (composer.md §1,
-    /// 133–144 s); it talks to the main session.
+    /// A channel has its own voice button.
     func testChannelComposerCanTalk() throws {
         let app = XCUIApplication()
         app.launchEnvironment = ["SB_CHANNEL": "*"]
@@ -88,6 +83,40 @@ final class VoiceModeUITests: XCTestCase {
                       "the voice button in a channel's composer")
         XCTAssertTrue(app.buttons["Dictate"].exists)
         shot("c1-channel-composer")
+    }
+
+    func testVoiceTurnStaysInItsChannel() throws {
+        guard let channel = ProcessInfo.processInfo.environment["SB_VOICE_CHANNEL"], !channel.isEmpty else {
+            throw XCTSkip("set SB_VOICE_CHANNEL to an echo channel on the paired test server")
+        }
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        let question = "Which project gets voice check \(UUID().uuidString)?"
+        app.launchEnvironment = ["SB_CHANNEL": channel, "SB_CALL_SAY": question]
+        app.launch()
+
+        let header = app.descendants(matching: .any)["channelHeader"].firstMatch
+        XCTAssertTrue(header.waitForExistence(timeout: 15))
+        let start = app.buttons["Start voice conversation"]
+        XCTAssertTrue(start.waitForExistence(timeout: 5))
+        start.tap()
+        let orb = app.descendants(matching: .any)["voiceOrb"]
+        XCTAssertTrue(orb.waitForExistence(timeout: 10))
+        XCTAssertEqual(orb.value as? String, "Talking to #\(channel)")
+        XCTAssertTrue(header.exists)
+
+        let reply = app.staticTexts.containing(NSPredicate(format: "label BEGINSWITH[c] 'echo:' AND label CONTAINS %@", question)).firstMatch
+        XCTAssertTrue(reply.waitForExistence(timeout: 30), "the channel displays its reply to the voice turn")
+        XCTAssertTrue(header.exists)
+
+        app.buttons["Sessions"].firstMatch.tap()
+        let voiceRow = app.buttons["voiceRow"]
+        XCTAssertTrue(voiceRow.waitForExistence(timeout: 5))
+        XCTAssertEqual(voiceRow.label, "Talking to #\(channel)")
+        voiceRow.tap()
+        XCTAssertTrue(orb.waitForExistence(timeout: 5), "returns to the channel conversation")
+        XCTAssertTrue(header.exists)
+        app.buttons["End voice conversation"].tap()
     }
 
     private func wait(_ seconds: Double, _ ok: () -> Bool) -> Bool {

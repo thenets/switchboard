@@ -97,8 +97,12 @@ final class FloatingUITests: XCTestCase {
     /// The worker terminal page: fits the screen, scrolls, takes typing.
     /// Types into scratch's input box and deletes it again (no Enter).
     func testTerminalScrollsAndTakesTyping() throws {
+        let env = ProcessInfo.processInfo.environment
+        guard let worker = [env["SB_WORKER"], env["SB_SCRATCH"]].compactMap({ $0 }).first(where: { !$0.isEmpty }) else {
+            throw XCTSkip("set SB_WORKER to a live scratch terminal on the paired test server")
+        }
+        continueAfterFailure = false
         let app = XCUIApplication()
-        let worker = ProcessInfo.processInfo.environment["SB_WORKER"].flatMap { $0.isEmpty ? nil : $0 } ?? "s994f1c"
         app.launchEnvironment = ["SB_OPEN": "\(worker):terminal"]
         app.launch()
         XCTAssertTrue(terminal(app).waitForExistence(timeout: 10), "terminal page")
@@ -108,7 +112,9 @@ final class FloatingUITests: XCTestCase {
         XCTAssertFalse(before.isEmpty, "screen text")
 
         // The keyboard: the terminal re-fits above it (fewer rows).
-        app.buttons["Type into the terminal"].firstMatch.tap()
+        let type = terminal(app)
+        XCTAssertTrue(type.isEnabled, "the scratch terminal must still be running")
+        type.tap()
         XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 5), "keyboard up")
         XCTAssertTrue(app.buttons["Escape"].firstMatch.exists, "key bar")
         sleep(5)

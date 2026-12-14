@@ -1,42 +1,37 @@
 import XCTest
 
-/// Renaming a worker by hand, against the live server: open the Sessions
-/// sheet from the bottom bar, open scratch's page, "…" → Rename. It hands
-/// the name back to the automatic titles at the end. Nothing is sent to a
-/// session and nothing is stopped or archived.
+/// Renaming a disposable worker from the Sessions tab on the paired test server.
 ///
 /// SB_SHOTS=<folder> (TEST_RUNNER_SB_SHOTS) also writes each screenshot there.
 @MainActor
 final class RenameUITests: XCTestCase {
-    /// The worker it renames (scratch), and its name while renamed.
-    private let scratch = ProcessInfo.processInfo.environment["SB_SCRATCH"].flatMap { $0.isEmpty ? nil : $0 } ?? "s994f1c"
     private let demoName = "Demo scratch pad"
 
     func testRenameAWorkerAndGiveItBack() throws {
+        let scratch = try scratchSession()
         continueAfterFailure = false
         let app = XCUIApplication()
         app.launch()
 
         openSessionsSheet(app)
         let row = app.buttons["session-\(scratch)"]
-        XCTAssertTrue(row.waitForExistence(timeout: 15), "scratch in the Sessions sheet")
+        reveal(row, in: app)
         shot("r0-sessions")
-        scrollTo(row, in: app)
         row.tap()
 
         // Its page, with the title in the header.
         let title = app.staticTexts["sessionTitle"]
         XCTAssertTrue(title.waitForExistence(timeout: 10), "scratch's page")
-        let before = title.label
 
         rename(app, to: demoName)
         XCTAssertTrue(wait(10) { title.label == self.demoName }, "the new name in the header (\(title.label))")
         shot("r1-renamed")
 
-        // The Sessions sheet shows it too.
+        // The Sessions tab shows it too.
         app.buttons["Back"].tap()
         openSessionsSheet(app)
-        XCTAssertTrue(wait(10) { row.exists && row.label.contains(self.demoName) }, "the new name in the sheet")
+        reveal(row, in: app)
+        XCTAssertTrue(wait(10) { row.exists && row.label.contains(self.demoName) }, "the new name in Sessions")
         row.tap()
         XCTAssertTrue(title.waitForExistence(timeout: 10))
 
@@ -47,12 +42,12 @@ final class RenameUITests: XCTestCase {
         app.alerts.buttons["Name it for me"].tap()
         XCTAssertTrue(wait(30) { title.label != self.demoName }, "back to automatic")
         shot("r2-automatic")
-        _ = before
     }
 
     /// The More sheet's other rows, all UI only: Background tasks, Archive
     /// (cancelled), and Open in <agent> (the live terminal).
     func testMoreSheet() throws {
+        let scratch = try scratchSession()
         continueAfterFailure = false
         let app = XCUIApplication()
         app.launchEnvironment = ["SB_OPEN": scratch]
@@ -116,7 +111,15 @@ final class RenameUITests: XCTestCase {
 
     // MARK: - Helpers
 
+    private func scratchSession() throws -> String {
+        guard let id = ProcessInfo.processInfo.environment["SB_SCRATCH"], !id.isEmpty else {
+            throw XCTSkip("set SB_SCRATCH to a disposable worker on the paired test server")
+        }
+        return id
+    }
+
     private func openSessionsSheet(_ app: XCUIApplication) {
+        if app.buttons["newSession"].exists { return }
         // The bottom bar's laptop button (Chrome.swift names it).
         let candidates = ["Sessions", "sessions", "laptopcomputer", "Laptop computer", "Laptop", "Open sessions"]
         let deadline = Date().addingTimeInterval(15)
@@ -130,6 +133,18 @@ final class RenameUITests: XCTestCase {
         XCTFail("no Sessions button in the bottom bar")
     }
 
+    private func reveal(_ row: XCUIElement, in app: XCUIApplication) {
+        // A live worker with no pending work is grouped under Finished.
+        let finished = app.buttons["sessions-finished"]
+        XCTAssertTrue(wait(15) { row.exists || finished.exists }, "the Sessions list loaded")
+        if !row.exists && finished.value as? String == "folded" {
+            scrollTo(finished, in: app)
+            tapWhenReady(finished)
+        }
+        XCTAssertTrue(row.waitForExistence(timeout: 10), "scratch in the Sessions list")
+        scrollTo(row, in: app)
+    }
+
     private func rename(_ app: XCUIApplication, to name: String) {
         app.buttons["More"].tap()
         tapWhenReady(app.buttons["more-Rename"])
@@ -139,7 +154,9 @@ final class RenameUITests: XCTestCase {
         XCTAssertTrue(field.waitForExistence(timeout: 5))
         // It starts with the current title: put the cursor at its end, clear it, type.
         field.coordinate(withNormalizedOffset: CGVector(dx: 0.97, dy: 0.5)).tap()
-        field.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: 60))
+        if let title = field.value as? String, !title.isEmpty {
+            field.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: title.count))
+        }
         field.typeText(name)
         app.alerts.buttons["Save"].tap()
     }

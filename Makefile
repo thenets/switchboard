@@ -201,10 +201,12 @@ ios-test: ios-project
 	xcodebuild -quiet -project ios/Switchboard.xcodeproj -scheme Switchboard -configuration Debug \
 		-destination 'platform=iOS Simulator,name=$(IOS_SIM)' -derivedDataPath ios/build/DerivedData test
 
-# ios-uitest: drives the app in a simulator paired with the live server
-# (the floating cards: drag, flip, tuck, open). SB_MAIN: the main session.
+# ios-uitest: drives the app in a simulator paired with a test server.
+# SB_MAIN is the test main session, SB_SCRATCH a disposable worker, and
+# SB_VOICE_CHANNEL an echo channel. SB_WORKER can select a separate terminal.
 ios-uitest: ios-project
-	TEST_RUNNER_SB_MAIN=$(SB_MAIN) xcodebuild -quiet -project ios/Switchboard.xcodeproj -scheme SwitchboardUI -configuration Debug \
+	TEST_RUNNER_SB_MAIN='$(SB_MAIN)' TEST_RUNNER_SB_SCRATCH='$(SB_SCRATCH)' TEST_RUNNER_SB_WORKER='$(SB_WORKER)' \
+	TEST_RUNNER_SB_VOICE_CHANNEL='$(SB_VOICE_CHANNEL)' xcodebuild -quiet -project ios/Switchboard.xcodeproj -scheme SwitchboardUI -configuration Debug \
 		-destination 'platform=iOS Simulator,name=$(IOS_SIM)' -derivedDataPath ios/build/DerivedData test
 
 # ios-uitest-channels: a channel's page (send, busy, done, stop, archive)
