@@ -24,6 +24,8 @@ enum Heard: Equatable, Sendable {
     /// One utterance: returns after a pause that follows speech, after a
     /// stretch with nothing said, or when stopped.
     func listen(onPartial: @escaping @MainActor (String) -> Void) async -> Heard
+    /// Hand the turn to a queued reply or approval once the mic is quiet.
+    func yieldWhenQuiet()
     func stop()
 }
 
@@ -417,10 +419,10 @@ final class CallController {
     }
 
     private func resumeIfNeeded() {
-        // Something to say while the microphone waits for words: take the
-        // turn (not from a barge-in: his first words may not be in yet).
+        // The mic can already hear Luiz before Speech returns any words.
+        // Let the ear decide when it's safe to take the turn.
         if phase == .listening, partial.isEmpty, !bargedIn, !toSay.isEmpty || pendingRequest != nil || closing {
-            ear.stop()
+            ear.yieldWhenQuiet()
         }
         wake()
     }

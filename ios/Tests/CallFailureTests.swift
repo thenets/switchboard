@@ -273,6 +273,19 @@ final class ListenVerdictTests: XCTestCase {
         XCTAssertNil(verdict(.init(transcript: "fix the", quiet: 0.5, elapsed: 3)))
         XCTAssertEqual(verdict(.init(transcript: "fix the build", quiet: 1.2, elapsed: 4)), .said("fix the build"))
     }
+
+    func testUnchangedTranscriptDoesNotEndWhileMicStillHearsSpeech() {
+        XCTAssertNil(verdict(.init(transcript: "run the tests", quiet: 2, speechQuiet: 0.1, elapsed: 8)))
+        XCTAssertEqual(verdict(.init(transcript: "run the tests", quiet: 2, speechQuiet: 1.2, elapsed: 9)),
+                       .said("run the tests"))
+    }
+
+    func testQueuedAudioOnlyTakesTheTurnAfterTheMicIsQuiet() {
+        XCTAssertNil(verdict(.init(elapsed: 0.8, wantsTurn: true)))
+        XCTAssertNil(verdict(.init(speechQuiet: 0.1, elapsed: 2, wantsTurn: true)))
+        XCTAssertEqual(verdict(.init(speechQuiet: 1.2, elapsed: 3, wantsTurn: true)), .cancelled)
+        XCTAssertNil(verdict(.init(transcript: "let me finish", quiet: 0.2, elapsed: 3, wantsTurn: true)))
+    }
 }
 
 // MARK: - starting and stopping

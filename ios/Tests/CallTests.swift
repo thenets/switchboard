@@ -8,6 +8,7 @@ final class FakeEar: Ear {
     /// What the next listens hear; nil waits until stopped (a quiet room).
     var script: [Heard?] = []
     var partials: [String: String] = [:]
+    var hearingVoice = false
     private(set) var listens = 0
     private var parked: CheckedContinuation<Heard, Never>?
     private var onPartial: (@MainActor (String) -> Void)?
@@ -27,6 +28,10 @@ final class FakeEar: Ear {
     func hear(_ words: String) { onPartial?(words) }
 
     var parkedNow: Bool { parked != nil }
+
+    func yieldWhenQuiet() {
+        if !hearingVoice { stop() }
+    }
 
     func stop() {
         parked?.resume(returning: .cancelled)
@@ -174,6 +179,22 @@ final class CallTests: XCTestCase {
         ear.say("Start a worker for the API")
         await until("sent, then spoken") { [self] in
             line.sent == ["Start a worker for the API"] && mouth.said == ["Done with that."]
+        }
+    }
+
+    func testVoiceApprovalWaitsForSpeechBeforeTheFirstPartial() async {
+        call.start()
+        await until("listening") { [self] in ear.parkedNow }
+        ear.hearingVoice = true
+        line.push(.startPending(CallRequest(session: "s1", name: "lab", agent: "codex", folder: "lab")))
+        try? await Task.sleep(for: .milliseconds(50))
+        XCTAssertTrue(ear.parkedNow)
+        XCTAssertTrue(mouth.said.isEmpty)
+
+        ear.hearingVoice = false
+        ear.say("Let me finish my question")
+        await until("the full turn is sent before the approval") { [self] in
+            line.sent == ["Let me finish my question"] && mouth.said.first?.contains("Say allow or deny") == true
         }
     }
 

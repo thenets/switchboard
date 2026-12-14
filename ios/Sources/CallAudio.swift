@@ -81,6 +81,7 @@ final class Gate: @unchecked Sendable {
     private let lock = NSLock()
     private var request: SFSpeechAudioBufferRecognitionRequest?
     private var probe: SFSpeechAudioBufferRecognitionRequest?
+    private var lastVoice: Date?
     let level = AudioLevel()
     static let prerollSeconds = 0.7
     /// The most kept while a probe listens or hands over (its window and
@@ -93,6 +94,7 @@ final class Gate: @unchecked Sendable {
     func open(_ r: SFSpeechAudioBufferRecognitionRequest?) {
         lock.lock(); defer { lock.unlock() }
         request = r
+        lastVoice = nil
         Diag.shared.gate(r == nil ? nil : "turn")
         guard let r else { return }
         // Under the lock: no newer buffer can get in ahead of these.
@@ -136,12 +138,19 @@ final class Gate: @unchecked Sendable {
     }
     private var count = 0
 
+    func voiceQuiet(at now: Date) -> TimeInterval {
+        lock.lock(); defer { lock.unlock() }
+        return lastVoice.map { now.timeIntervalSince($0) } ?? .infinity
+    }
+
     func append(_ buffer: AVAudioPCMBuffer) {
         level.measure(buffer)
-        Diag.shared.micBuffer(level.latest)
+        let volume = level.latest
+        Diag.shared.micBuffer(volume)
         lock.lock()
         count &+= 1
         let r = request
+        if r != nil && volume >= Self.voiceFloor { lastVoice = Date() }
         let p = r == nil ? probe : nil
         if r == nil, keepsPreroll, let copy = Self.copy(buffer) {
             preroll.append(copy)
@@ -155,6 +164,9 @@ final class Gate: @unchecked Sendable {
         r?.append(buffer)
         p?.append(buffer)
     }
+
+    /// Same RMS floor as the call's barge-in detector, about -35 dB.
+    private static let voiceFloor = 0.5
 
     /// How much audio the pre-roll holds (tests).
     var prerollHeld: TimeInterval {
@@ -660,6 +672,7 @@ final class MicEar: Ear {
 
     private var stopped = false
     private var listening = false
+    private var wantsTurn = false
 
     init(audio: CallAudio, language: String) {
         self.audio = audio
@@ -670,8 +683,13 @@ final class MicEar: Ear {
         if listening { stopped = true }
     }
 
+    func yieldWhenQuiet() {
+        if listening { wantsTurn = true }
+    }
+
     func listen(onPartial: @escaping @MainActor (String) -> Void) async -> Heard {
         stopped = false
+        wantsTurn = false
         listening = true
         defer { listening = false; stopped = false }
 
@@ -718,10 +736,14 @@ final class MicEar: Ear {
             // Recorded files start after a moment of their own: only the
             // microphone is expected to deliver at once.
             let buffers = audio.usesMicrophone ? audio.gate.received &- firstBuffer : 1
-            let poll = Poll(transcript: transcript, quiet: Date().timeIntervalSince(lastChange),
-                            elapsed: Date().timeIntervalSince(started), done: done,
-                            error: failure?.code, errorText: failure?.text ?? "", buffers: buffers)
+            let now = Date()
+            let poll = Poll(transcript: transcript, quiet: now.timeIntervalSince(lastChange),
+                            speechQuiet: audio.gate.voiceQuiet(at: now),
+                            elapsed: now.timeIntervalSince(started), done: done,
+                            error: failure?.code, errorText: failure?.text ?? "", buffers: buffers,
+                            wantsTurn: wantsTurn)
             if let heard = Self.verdict(poll, pause: pause, window: window) {
+                if heard == .cancelled, let url = feeding?.url { audio.replay(url) }
                 if buffers == 0 {
                     // The engine or its tap is dead (a route change it didn't
                     // survive, the session switched off under it): restart.
@@ -738,6 +760,8 @@ final class MicEar: Ear {
         var transcript = ""
         /// Since the words last changed.
         var quiet: TimeInterval = 0
+        /// Since the last speech-level microphone buffer.
+        var speechQuiet: TimeInterval = .infinity
         /// Since the listen started.
         var elapsed: TimeInterval = 0
         /// The recognizer ended (a final result or an error).
@@ -747,21 +771,27 @@ final class MicEar: Ear {
         var errorText = ""
         /// Microphone buffers that reached the gate since the listen started.
         var buffers = 1
+        var wantsTurn = false
     }
 
     /// What a listen comes to at this poll; nil: keep listening.
     nonisolated static func verdict(_ p: Poll, pause: TimeInterval, window: TimeInterval) -> Heard? {
-        // Words, then a pause, or the recognizer ending (its ~1 minute
-        // limit, an error): the words so far are the turn.
-        if !p.transcript.isEmpty && (p.quiet >= pause || p.done) { return .said(p.transcript) }
-        guard p.transcript.isEmpty else { return nil }
+        // A recognizer can lag behind the mic. A pause needs both the words
+        // and the microphone to have gone quiet.
+        let audioPaused = p.speechQuiet >= pause
+        if !p.transcript.isEmpty {
+            return p.done || (p.quiet >= pause && audioPaused) ? .said(p.transcript) : nil
+        }
         if p.buffers == 0 && p.elapsed >= noSoundAfter { return .failed("The microphone isn't sending any sound.") }
         // A recognizer that gives up at once is not let to spin: 1 s at least.
         if p.done && p.elapsed >= 1 {
             if let code = p.error, !quietErrors.contains(code) { return .failed(p.errorText) }
             return .silence
         }
-        if p.elapsed >= window { return .silence }
+        // A newly opened turn reserves enough time for speech to reach the
+        // microphone, even when a server event arrives immediately.
+        if p.wantsTurn && p.elapsed >= pause && audioPaused { return .cancelled }
+        if p.elapsed >= window && audioPaused { return .silence }
         return nil
     }
 
@@ -977,6 +1007,10 @@ final class ScriptEar: Ear {
 
     private var stoppedEarly = false
     private var listening = false
+
+    func yieldWhenQuiet() {
+        if parked != nil { stop() }
+    }
 
     func stop() {
         if let p = parked {
