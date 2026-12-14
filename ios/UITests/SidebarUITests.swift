@@ -116,6 +116,29 @@ final class SidebarUITests: XCTestCase {
         app.buttons["Back"].tap()
     }
 
+    func testAccessLoadsStagedServerUpdate() throws {
+        let env = ProcessInfo.processInfo.environment
+        guard let pairing = env["SB_PAIR_LINK"], !pairing.isEmpty,
+              let version = env["SB_EXPECTED_RELEASE"], !version.isEmpty else {
+            throw XCTSkip("set SB_PAIR_LINK and SB_EXPECTED_RELEASE for an owner-paired server with a staged update")
+        }
+
+        let app = XCUIApplication()
+        app.launchEnvironment = ["SB_PAIR": pairing, "SB_SAMPLE_CHANNELS": "1"]
+        app.launch()
+
+        let access = app.buttons["Switchboard"].firstMatch
+        XCTAssertTrue(access.waitForExistence(timeout: 20))
+        access.tap()
+
+        let server = app.staticTexts["update-server"]
+        guard server.waitForExistence(timeout: 20) else {
+            return XCTFail("Access never loaded the server update status")
+        }
+        XCTAssertTrue(app.staticTexts["update-available"].label.contains(version))
+        XCTAssertTrue(app.buttons["update-apply"].exists)
+    }
+
     private func shot(_ name: String) {
         let png = XCUIScreen.main.screenshot().pngRepresentation
         let a = XCTAttachment(data: png, uniformTypeIdentifier: "public.png")
