@@ -566,14 +566,12 @@ final class CallController {
         print("switchboard: call: heard \"\(text)\"")
         phase = .sending
         lastSaid = text
-        await mouth.cue(.sent)
-        guard phase != .ended else { return }
         let wasInterrupting = interrupting
         interrupting = false
         let cutsBefore = cuts
         inFlight += 1
         Task { [weak self] in
-            guard let self else { return }
+            guard let self, self.phase != .ended else { return }
             do {
                 let task = try await line.send(text, interrupted: wasInterrupting)
                 sentTasks.insert(task)
@@ -597,6 +595,9 @@ final class CallController {
             if inFlight == 0 { ackedInFlight = false }
             wake()
         }
+        // The loop holds replies until the tone finishes. Dispatch can
+        // start during the tone, even if the audio engine stalls.
+        await mouth.cue(.sent)
     }
 
     /// Answering a worker request by voice: only the exact words count here.

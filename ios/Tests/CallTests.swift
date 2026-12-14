@@ -44,9 +44,20 @@ final class FakeEar: Ear {
 final class FakeMouth: Mouth {
     private(set) var said: [String] = []
     private(set) var cues: [Cue] = []
+    var holdSentCue = false
+    private var sentCue: CheckedContinuation<Void, Never>?
     func say(_ text: String) async { said.append(text); await Task.yield() }
-    func stop() {}
-    func cue(_ cue: Cue) async { cues.append(cue) }
+    func stop() { releaseSentCue() }
+    func cue(_ cue: Cue) async {
+        cues.append(cue)
+        if cue == .sent && holdSentCue {
+            await withCheckedContinuation { sentCue = $0 }
+        }
+    }
+    func releaseSentCue() {
+        sentCue?.resume()
+        sentCue = nil
+    }
 }
 
 @MainActor
@@ -125,6 +136,22 @@ final class CallTests: XCTestCase {
         await until("second turn sent") { [self] in line.sent.count == 2 }
         XCTAssertEqual(mouth.cues.filter { $0 == .sent }.count, 2)
         XCTAssertTrue(mouth.cues.contains(.yourTurn))
+    }
+
+    func testDispatchDoesNotWaitForTheSentTone() async {
+        mouth.holdSentCue = true
+        defer { mouth.releaseSentCue() }
+        call.start()
+        await until("listening") { [self] in ear.parkedNow }
+        ear.say("Check the build")
+        await until("sent while the tone is held") { [self] in
+            mouth.cues.contains(.sent) && line.sent == ["Check the build"]
+        }
+        line.push(.ack(task: "t1", text: "Checking the build."))
+        await Task.yield()
+        XCTAssertTrue(mouth.said.isEmpty, "speech waits for the tone to finish")
+        mouth.releaseSentCue()
+        await until("acknowledgment") { [self] in mouth.said == ["Checking the build."] }
     }
 
     func testUnpromptedReplyTakesTheTurnFromAQuietMicrophone() async {
