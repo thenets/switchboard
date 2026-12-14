@@ -214,6 +214,10 @@ func PlanInstall(o InstallOptions, sys System) (*Plan, error) {
 		} else {
 			p.Notes = append(p.Notes, "Note: no sb-node builds were found beside "+src+" (make build makes them); remote machines need them.")
 		}
+		if runtime := MainRuntimeFor(src); l.GOOS == "linux" && runtime != "" {
+			target := filepath.Join(vdir, "share", "switchboard", "main-runtime")
+			p.add("copy Linux Main runtime to "+target, func() error { return copyTree(runtime, target) })
+		}
 		rel := filepath.Join("versions", v)
 		p.add(fmt.Sprintf("point %s at %s", l.Current(), rel), func() error { return swapSymlink(rel, l.Current()) })
 	}
@@ -550,6 +554,18 @@ func NodeDirFor(bin string) string {
 		if st, err := os.Stat(d); err == nil && st.IsDir() {
 			return d
 		}
+	}
+	return ""
+}
+
+// MainRuntimeFor finds the packaged Linux runtime beside the server binary.
+func MainRuntimeFor(bin string) string {
+	if r, err := filepath.EvalSymlinks(bin); err == nil {
+		bin = r
+	}
+	dir := filepath.Join(filepath.Dir(filepath.Dir(bin)), "share", "switchboard", "main-runtime")
+	if st, err := os.Stat(dir); err == nil && st.IsDir() {
+		return dir
 	}
 	return ""
 }

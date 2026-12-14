@@ -14,51 +14,109 @@ ones are designed but not finished).
 | | macOS | Linux |
 |---|---|---|
 | CPU | Apple silicon or Intel | x86_64 or arm64 |
-| tmux, git | `brew install tmux git` | `sudo apt-get install -y tmux git` (or dnf, pacman…) |
-| Containers | Colima and the Docker CLI: `brew install colima docker`, `colima start --cpu 4 --memory 8`, `brew services start colima` (so it comes back after a reboot) | Docker Engine: `sudo apt-get install -y docker.io`, `sudo usermod -aG docker "$USER"`, log out and in |
-| API key | an Anthropic API key, for the main session, titles, voice cleanup and Claude Code agents | same |
+| Tools | `brew install tmux git jq openssl@3` | `sudo apt-get install -y tmux git jq ca-certificates openssl` (or your distribution's equivalent) |
+| Main isolation | `brew install colima docker`, then `colima start --cpu 4 --memory 8`. Run `brew services start colima` to start it at login. | Local rootful Docker Engine, or Bubblewrap with unprivileged user and network namespaces. See below. |
+| API key | An Anthropic API key for Main, titles and voice cleanup. Claude Code workers use their own sign-in. | Same |
 
-The install script checks each of these and prints the exact command for
-anything missing. `switchboard doctor` checks them again at any time.
+`switchboard doctor` reports the prerequisites and the running server's
+capabilities. Check `switchboard health` for the last selected Main backend
+and whether the worker firewall is ready.
 
-**Linux today**: the server, pairing, the app, updates and remote machines
-work, but the container sandbox is macOS-only (its firewall lives in
-Colima's VM; on Linux it would have to go in the host's own firewall, as
-root, which is not built). So on Linux the main session and agents in
-containers don't start; host agents can (`serve --allow-host-agents`),
-and so can agents on remote machines. The server says so at start
-(`container agents are off`).
+### Linux Docker
+
+Install your distribution's Docker Engine, for example
+`sudo apt-get install -y docker.io iproute2 iptables sudo` on Debian.
+Switchboard uses the local rootful daemon at `/var/run/docker.sock` without
+user namespace remapping. Start Docker and give the service user access
+using your distribution's Docker group instructions. A group change needs
+a new login and a restarted systemd user manager. Docker group membership
+grants root-equivalent access to the host. Keep Docker live restore disabled
+for container workers so stopping the daemon also stops its workers.
+
+Main uses an isolated Docker network namespace with a pinned connection to
+the server and a separate HTTPS bridge to `api.anthropic.com`. Container
+workers use a separate IPv4 bridge. Before starting container workers,
+install and persist the worker firewall using the host's iptables firewall
+backend. Linux administrators can set up the dedicated worker rules once for
+this host after installing Switchboard.
+
+1. Load `br_netfilter` and enable `net.bridge.bridge-nf-call-iptables=1`.
+   Persist these settings in the distribution's modules-load and sysctl
+   configuration.
+2. From the service user's account, run `switchboard linux-firewall >
+   switchboard-worker-firewall.sh`. Review the generated rules and install
+   the script with
+   `sudo install -o root -g root -m 0755 switchboard-worker-firewall.sh /usr/local/sbin/switchboard-worker-firewall`.
+   Then run `sudo /usr/local/sbin/switchboard-worker-firewall`. It creates the
+   dedicated worker bridge before adding the required rules. The rules drop
+   access to the host, other containers, private ranges and routes on the host.
+3. Use `sudo visudo -f /etc/sudoers.d/switchboard-firewall` to grant the
+   service user only this read-only command, replacing `SERVICE_USER` with
+   that account: `SERVICE_USER ALL=(root) NOPASSWD: /usr/sbin/iptables -w 5 -S`.
+4. Persist the worker script in your existing firewall setup after Docker's
+   rules. On a systemd host you can use `sudo systemctl edit docker.service`
+   and add `ExecStartPost=/usr/local/sbin/switchboard-worker-firewall` under
+   `[Service]`. The first IPv4 INPUT and FORWARD rules need to protect the
+   worker bridge. Regenerate the script if you add additional LAN or VPN
+   routes. The server checks the firewall every five seconds and stops its
+   running Linux container workers when it detects that the boundary is
+   unavailable. Workers can recover after the checks pass again. Check
+   `switchboard doctor` before starting workers.
+
+### Linux Bubblewrap
+
+Install Bubblewrap with your package manager (for example
+`sudo apt-get install -y bubblewrap`). If Docker is unavailable or fails its
+Main readiness check, Switchboard tries Bubblewrap using the Main runtime
+included in the signed Linux release. Main gets a read-only runtime, private
+scratch space, its scoped Switchboard credential and its Anthropic API key.
+It connects through the pinned control bridge and the Anthropic HTTPS
+bridge. If Linux blocks the required user or network namespace, follow your
+distribution's Bubblewrap setup. When both backends fail, `switchboard health`
+and `switchboard logs` report why Main is held.
+
+The worker setting belongs to the owner. For a supported local harness with
+its own sign-in, use `switchboard machines isolation this host` to run
+workers under your account. Choose `switchboard machines isolation this
+container` to use Docker and the worker firewall. See
+[Harness setup](harnesses.md) for sign-in and available modes.
 
 ## 2. Install
 
 On the machine that will run the server:
 
 ```sh
-curl -fsSL https://github.com/thenets/switchboard/releases/latest/download/install.sh | sh
+curl -fsSL https://dist.thenets.org/switchboard/install.sh | sh
 ```
 
 What it does, in order:
 
 1. Detects the system (`darwin`, `linux`) and CPU (`arm64`, `amd64`).
    Windows stops here with the worker-machine note.
-2. Checks tmux, git and Docker (on macOS Colima too), and stops with the
-   fix for each missing one (`--skip-checks` goes on anyway).
-3. Downloads `SHA256SUMS` and `switchboard-<version>-<os>-<arch>.tar.gz`
-   from the release, and checks the tarball's SHA-256. Where OpenSSL 3 is
-   installed (Linux usually; Homebrew's `openssl@3` on macOS) it also
-   checks `SHA256SUMS.sig` against Switchboard's Ed25519 release key; macOS's own
-   LibreSSL can't, and then it says so. Any mismatch: nothing is installed.
-4. Asks for the Anthropic API key at a hidden prompt (nothing echoes) and
+2. Checks tmux, git and platform prerequisites. Use `--skip-checks` to
+   proceed with unavailable session dependencies.
+3. Reads the signed [stable manifest](https://dist.thenets.org/switchboard/stable/manifest.json)
+   and selects the requested platform and version. The manifest names
+   `https://dist.thenets.org/switchboard/releases/<version>/switchboard-<version>-<os>-<arch>.tar.gz`.
+   A pinned release uses its versioned metadata, with the locally synced
+   stable metadata when the requested version is current. Older versions may
+   redirect through dist to their published assets.
+4. Checks the tarball's SHA-256 before extraction. When OpenSSL 3 is
+   available, both the manifest and the artifact must verify against the
+   Switchboard Ed25519 release key. A missing or invalid signature stops
+   installation. With no supported verifier, the installer prints a
+   checksum-only warning before extraction. Install OpenSSL 3 and rerun to
+   verify the signatures.
+5. Asks for the Anthropic API key at a hidden prompt (nothing echoes) and
    writes it to `~/.config/switchboard/anthropic-api-key`, mode 0600. If
    the file exists, it is kept and nothing is asked. An empty answer
    skips it. The key is never printed or logged.
-5. Runs `switchboard install --lan`: copies the binary and the sb-node
-   builds to `~/.local/share/switchboard/versions/<version>/`, points
+6. Runs `switchboard install --lan`: copies the binary, sb-node builds and Linux Main runtime to `~/.local/share/switchboard/versions/<version>/`, points
    `~/.local/share/switchboard/current` at it, writes and starts the
    service (macOS: a LaunchAgent plus its watchdog; Linux: a systemd user
    unit). `--lan` listens on `127.0.0.1:7317` and this machine's private
    LAN and Tailscale addresses, never on a public one.
-6. Links `~/.local/bin/switchboard` to the installed binary and says how to
+7. Links `~/.local/bin/switchboard` to the installed binary and says how to
    add `~/.local/bin` to `PATH` if it isn't there.
 
 No step uses sudo. Options go after `sh -s --`:
@@ -71,12 +129,16 @@ curl -fsSL …/install.sh | sh -s -- --no-key             # don't ask for the AP
 curl -fsSL …/install.sh | sh -s -- --dry-run            # check and download, print the install plan, change nothing
 ```
 
-The agent images (`switchboard-main`, `-claude`, `-opencode`, `-codex`) are not in
-the tarball: the server pulls each missing one from the release's registry
-(`ghcr.io/thenets/…`) the first time Docker answers, and tags it with the
-name the key files use. `switchboard logs` shows the pulls; `switchboard
-doctor` prints the pull commands if they failed. Images built from source
-(`make agent-images`) are used as they are.
+The server pulls missing versioned images from
+`dist.thenets.org/switchboard/{main,claude,opencode,codex}` and applies the
+local aliases named in the worker definitions. It uses any image already
+available under the requested alias. `switchboard logs` shows the pulls
+and `switchboard doctor` prints pull commands for missing images.
+
+An explicit `SWITCHBOARD_RELEASE_URL` points the installer at a mirror's
+release folder. Mirrors can serve the signed manifest and tarball or the
+legacy signed `SHA256SUMS` files and tarball. Use `SWITCHBOARD_PUBKEY` for
+a mirror with its own signing key.
 
 Reinstalling (the same command again) installs the latest release over
 the current one; the state, pairings and key are kept.
@@ -87,8 +149,8 @@ the current one; the state, pairings and key are kept.
 |---|---|---|
 | Listening | `switchboard install --lan` again, or `--addr`, or `--any-address` (RISKY) | `--lan` |
 | API key | `~/.config/switchboard/anthropic-api-key` (0600) | asked at install |
-| Claude Code's sign-in | the same key file (docs/harnesses.md §4) | |
-| Updates | `~/.config/switchboard/update.json` (below) | notify, GitHub, every 6 h |
+| Claude Code worker sign-in | the harness's own login or `claude-api-key` (docs/harnesses.md §4) | |
+| Updates | `~/.config/switchboard/update.json` (below) | notify, dist stable, every 6 h |
 | Agents' projects | folders under `~/projects` (docs/channels.md) | |
 | Remote machines | `switchboard machines add` (docs/machines.md) | none |
 
@@ -98,15 +160,19 @@ gui/$(id -u)/org.thenets.switchboard`, or `systemctl --user restart
 switchboard`):
 
 ```json
-{"policy": "notify", "source": "github", "interval": "6h"}
+{"policy": "notify", "source": "dist", "interval": "6h"}
 ```
 
 - `policy`: `notify` (download and offer, install on request), `off` (no
   checks; `switchboard update check` still asks), `auto` (also installs by
   itself, when no session is at work).
-- `source`: `github` (the releases of the repository the build names) or
-  `dist` (`"feed": "https://dist.thenets.org"`, which also has a `beta`
-  `channel`). `repo` overrides the GitHub repository.
+- dist is the default source at `https://dist.thenets.org`. The default
+  channel is `stable`. Set `feed` to a private dist-compatible site, or set
+  `source` to `github` with an optional `repo` of the form `owner/name`.
+  Existing explicit sources, GitHub repository settings and mirrors are
+  kept. To move to official dist, set `"source": "dist"` and remove any
+  `feed` override. Keep your channel and policy settings.
+- Run `switchboard update status` to see the active source and manifest URL.
 
 ## 4. Connect a client
 
@@ -180,9 +246,10 @@ switchboard logs -f     # the server log
 | The service doesn't start | macOS: `~/Library/Logs/Switchboard/crash.log`; Linux: `journalctl --user -u switchboard` | `switchboard doctor` |
 | The server stops at logout (Linux) | | `sudo loginctl enable-linger "$USER"` |
 | Agents won't start: image not here | `switchboard logs`, `switchboard doctor` | Docker was down at start, or the registry was unreachable: run the pull command doctor prints |
-| Agents won't start on Linux | | expected for now: the sandbox is macOS-only (§1) |
+| Main is held on Linux | `switchboard health`, `switchboard logs` | Verify local Docker or Bubblewrap namespaces, the packaged Main runtime, and HTTPS access to the Anthropic API |
+| Container worker is held | `switchboard doctor` | Start Docker and enable and verify the Linux worker firewall (§1) |
 | The phone can't connect | `switchboard health` (listeners) | same network or tailnet; installed with `--lan`; pair again with `switchboard pair` |
-| "no release feed" in `switchboard update` | | a build from source names no release repository: install from a release, or set `"repo"` in update.json |
+| "no release feed" in `switchboard update` | | an explicit GitHub feed needs `"repo"`, or migrate to dist (§3) |
 | "no release yet" for good, or install.sh "releases are not public" | | check that a published release and its assets are publicly readable (§8, "Private repository") |
 | An update rolled back | `~/.local/state/switchboard/update/guard.log`, the card's reason | report it with the log; the old version keeps running |
 | Main session says the API key is missing | `ls -l ~/.config/switchboard/anthropic-api-key` | write it: `(umask 077; cat > ~/.config/switchboard/anthropic-api-key)`, paste, Ctrl-D |
@@ -234,9 +301,9 @@ dist checks all four `latest` tags through its registry proxy before switching.
 
 dist syncs on the GitHub webhook or hourly. Regular releases go to `stable`
 and prereleases to `beta`. This workflow publishes stable releases only.
-The installer downloads directly from GitHub Releases. Both updater sources
-download tarballs from the signed dist URLs, so a server that checks GitHub
-before sync finishes may need to retry after sync.
+The public installer and default updater use dist. Keep the stable manifest,
+its signature, install.sh and all current tarballs available on dist.
+Older assets may redirect to their GitHub release.
 
 ### Private repository
 

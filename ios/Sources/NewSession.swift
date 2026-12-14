@@ -102,7 +102,8 @@ extension API {
     }
 
     func startSession(agent: String, dir: String, name: String, machine: String?) async throws -> AgentSession {
-        try await call("POST", "/sessions", body: StartBody(agent: agent, dir: dir, name: name, machine: machine))
+        try await call("POST", "/sessions", body: StartBody(agent: agent, dir: dir, name: name, machine: machine),
+                       timeout: agent == "main" ? 35 : nil)
     }
 }
 

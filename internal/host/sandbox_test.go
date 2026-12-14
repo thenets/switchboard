@@ -172,15 +172,22 @@ func TestImageRegistry(t *testing.T) {
 	}
 }
 
-// The sandbox's firewall lives in Colima's VM: on Linux there is none yet,
-// and the server says so instead of failing on `colima ssh` (TN-493).
+func TestOfficialImageSources(t *testing.T) {
+	registry := ImageRegistry("TheNets/switchboard")
+	for _, name := range []string{"main", "claude", "opencode", "codex"} {
+		tag := ":release-tag"
+		if got := RemoteImage(registry, "switchboard-"+name+tag); got != "dist.thenets.org/switchboard/"+name+tag {
+			t.Errorf("official image %s: %s", name, got)
+		}
+	}
+}
+
 func TestSandboxForOS(t *testing.T) {
 	if s, err := SandboxFor("darwin"); err != nil || s.VMShell[0] != "colima" {
 		t.Fatalf("darwin: %v %+v", err, s)
 	}
-	_, err := SandboxFor("linux")
-	if err == nil || !strings.Contains(err.Error(), "Linux") || !strings.Contains(err.Error(), "--no-sandbox") {
-		t.Fatalf("linux: %v", err)
+	if s, err := SandboxFor("linux"); err != nil || !s.Linux || len(s.VMShell) != 0 || s.MinAvailable != 0 || s.HostGateway != "" {
+		t.Fatalf("linux: %+v %v", s, err)
 	}
 	if _, err := SandboxFor("windows"); err == nil {
 		t.Fatal("windows has a sandbox")

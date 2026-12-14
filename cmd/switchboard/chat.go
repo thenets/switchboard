@@ -147,6 +147,8 @@ func cmdProfile(args []string) error {
 
 // cmdChat is a terminal stand-in for the iPhone: lines go to the main
 // session, its spoken replies and anything that needs Luiz come back.
+const mainStartRequestTimeout = 35 * time.Second
+
 func cmdChat(args []string) error {
 	if len(args) > 0 {
 		if args[0] == "--help" || args[0] == "-h" {
@@ -261,9 +263,23 @@ func mainSession(c *client.Client) (server.Session, error) {
 		}
 	}
 	fmt.Println("starting the main session…")
+	// A start can probe both Linux backends. Keep the usual deadlines for
+	// follow-up calls and other requests made by this client.
+	startClient, startHTTP := *c, *c.HTTP
+	startHTTP.Timeout = mainStartRequestTimeout
+	startClient.HTTP = &startHTTP
 	home, _ := os.UserHomeDir()
 	var s server.Session
-	if err := c.Do("POST", "/sessions", map[string]string{"agent": name, "dir": home, "name": "main"}, &s); err != nil {
+	if err := startClient.Do("POST", "/sessions", map[string]string{"agent": name, "dir": home, "name": "main"}, &s); err != nil {
+		// Automatic recovery or an earlier request may already have won.
+		var current []server.Session
+		if c.Do("GET", "/sessions", nil, &current) == nil {
+			for _, live := range current {
+				if live.Agent == name && live.Status != server.SessExited && live.Status != server.SessLost {
+					return live, nil
+				}
+			}
+		}
 		return s, err
 	}
 	for deadline := time.Now().Add(90 * time.Second); time.Now().Before(deadline); time.Sleep(time.Second) {

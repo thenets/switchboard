@@ -17,6 +17,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"strings"
@@ -78,6 +79,9 @@ type Config struct {
 	Host     Host
 	// Sandbox runs agents whose key file has [container]; nil disables them.
 	Sandbox Sandbox
+	// MainJail is the Linux-only launcher. Main has its own checked network in
+	// either Docker or Bubblewrap, independent of the worker's selected mode.
+	MainJail MainJail
 	// Updater is the self-updater (internal/update), behind GET /update
 	// and the owner-only POST /update/apply (update.go); nil: no routes.
 	Updater Updater
@@ -167,11 +171,18 @@ type Sandbox interface {
 	Remove(name string) error
 }
 
+type MainJail interface {
+	Select(image, pin string) (string, error)
+	Command(backend, pin string, spec host.RunSpec) []string
+}
+
 // Server holds the registry and drives sessions.
 type Server struct {
 	startMu                       sync.Mutex // serialize user starts with automatic replacements
 	recovering                    bool       // protected by mu
 	channelRecoverySandboxRetryAt time.Time  // protected by mu
+	mainRecoveryRetryAt           time.Time  // protected by mu
+	mainRecoveryDelay             time.Duration
 	cfg                           Config
 	mu                            sync.Mutex
 	// routes is every pattern Handler registered (Routes).
@@ -324,6 +335,12 @@ func New(cfg Config) (*Server, error) {
 	for _, sess := range reg.Sessions {
 		if def := cfg.Agents[sess.Agent]; def != nil && def.IsMain() && sess.live() {
 			s.linkMainLocked(sess)
+			if sess.MainBackend == "" && sess.Container != "" {
+				sess.MainBackend = host.MainDocker
+			}
+			if sess.MainBackend != "" {
+				s.recordMainBackend(sess.MainBackend, nil)
+			}
 		}
 	}
 	s.truncateMachineLogsLocked()
@@ -625,7 +642,12 @@ func (s *Server) checkPlace(def *agent.Def, machine, dir string) error {
 	}
 	if def.Container != nil {
 		if s.cfg.Sandbox == nil {
-			return fmt.Errorf("agent %q needs the container sandbox, which this server has not set up", def.Name)
+			return fmt.Errorf("agent %q is configured for containers and needs a ready Docker container sandbox", def.Name)
+		}
+		if docker, ok := s.cfg.Sandbox.(host.Sandbox); ok && docker.Linux {
+			if err := docker.Prepare(); err != nil {
+				return fmt.Errorf("%w: %w", errSandboxUnavailable, err)
+			}
 		}
 		if err := s.cfg.Sandbox.CheckProjectDir(dir); err != nil {
 			return err
@@ -642,7 +664,10 @@ func (s *Server) started(sess *Session) {
 	if sess.Machine != "" {
 		where = sess.Agent + " on " + sess.Machine + " in " + sess.Dir
 	}
-	if sess.Container != "" {
+	if sess.MainBackend != "" {
+		where += " (" + sess.MainBackend + ")"
+		slog.Info("Main backend selected", "backend", sess.MainBackend, "session", sess.ID)
+	} else if sess.Container != "" {
 		where += " (container " + sess.Container + ")"
 	}
 	s.emit(Event{Type: "session.started", Session: sess.ID, Text: where})
@@ -662,9 +687,10 @@ func (s *Server) launch(sess *Session, def *agent.Def) error {
 	}
 	onHost := s.hostWorker(def)
 	container := def.Container != nil && !onHost
-	if container {
+	mainJail := def.IsMain() && s.cfg.MainJail != nil
+	if container && !mainJail {
 		if s.cfg.Sandbox == nil {
-			return fmt.Errorf("agent %q needs the container sandbox, which this server has not set up", def.Name)
+			return fmt.Errorf("agent %q is configured for containers and needs a ready Docker container sandbox", def.Name)
 		}
 		// Isolation may have changed since the preflight check.
 		if !def.IsMain() {
@@ -713,7 +739,9 @@ func (s *Server) launch(sess *Session, def *agent.Def) error {
 	if container {
 		// The agent replies by writing to its outbox. A worker gets no
 		// address for the server, and its network could not reach it anyway.
-		sess.Container = sess.Terminal
+		if !mainJail {
+			sess.Container = sess.Terminal
+		}
 		sess.Outbox = filepath.Join(filepath.Dir(sess.Log), "outbox")
 		if err := os.MkdirAll(sess.Outbox, 0o700); err != nil {
 			return err
@@ -723,14 +751,34 @@ func (s *Server) launch(sess *Session, def *agent.Def) error {
 			// and reads the server's in.jsonl.
 			_ = os.WriteFile(filepath.Join(sess.Outbox, "in.jsonl"), nil, 0o644)
 		}
-		spec := host.RunSpec{Name: sess.Container, Image: def.Container.Image, ProjectDir: sess.Dir,
+		spec := host.RunSpec{Name: sess.Terminal, Image: def.Container.Image, ProjectDir: sess.Dir,
 			OutboxDir: sess.Outbox, Env: map[string]string{"SWITCHBOARD_SESSION": id}, Cmd: argv}
 		if def.IsMain() {
 			if model := def.Container.MainModel; model != "" {
 				spec.Env["SWITCHBOARD_MAIN_MODEL"] = model
 			}
-			if err := s.mainSpec(sess, &spec); err != nil {
+			pin := s.pin()
+			control := host.MainControlURL
+			backend := host.MainDocker
+			if mainJail {
+				var err error
+				backend, err = s.cfg.MainJail.Select(spec.Image, pin)
+				if err != nil {
+					s.recordMainBackend("", err)
+					return fmt.Errorf("%w: %w", errSandboxUnavailable, err)
+				}
+				if backend == host.MainDocker {
+					sess.Container = sess.Terminal
+				}
+			} else {
+				control = s.cfg.Sandbox.ServerURL()
+			}
+			if err := s.mainSpec(sess, &spec, control, pin); err != nil {
 				return err
+			}
+			sess.MainBackend = backend
+			if mainJail {
+				argv = s.cfg.MainJail.Command(backend, pin, spec)
 			}
 		} else if def.Name == "codex" {
 			dir, err := filepath.EvalSymlinks(def.CodexDir(s.cfg.ConfigDir))
@@ -752,7 +800,9 @@ func (s *Server) launch(sess *Session, def *agent.Def) error {
 			}
 			spec.Cmd = sess.relayArgs(relayCommand(def))
 		}
-		argv = s.cfg.Sandbox.Command(spec)
+		if !mainJail {
+			argv = s.cfg.Sandbox.Command(spec)
+		}
 		env = map[string]string{}
 	}
 	if err := s.startTerminal(sess, cwd, env, argv); err != nil {
@@ -761,10 +811,11 @@ func (s *Server) launch(sess *Session, def *agent.Def) error {
 				return fmt.Errorf("%w (restoring harness history: %v)", err, restoreErr)
 			}
 		}
-		if sess.MainDevice != "" && s.cfg.Auth != nil {
-			_ = s.cfg.Auth.Revoke(sess.MainDevice)
-		}
+		s.clearMainCredentials(sess)
 		return err
+	}
+	if def.IsMain() {
+		s.recordMainBackend(sess.MainBackend, nil)
 	}
 	return nil
 }
@@ -772,8 +823,7 @@ func (s *Server) launch(sess *Session, def *agent.Def) error {
 // mainSpec gives the main session what only it has: the control network,
 // a main-role token for this session (revoked when it ends), and the
 // Anthropic API key, both as read-only files, never in argv or env.
-func (s *Server) mainSpec(sess *Session, spec *host.RunSpec) error {
-	pin := s.pin()
+func (s *Server) mainSpec(sess *Session, spec *host.RunSpec, control, pin string) error {
 	if s.cfg.Auth == nil || pin == "" {
 		return errors.New("the main session needs the server's auth and TLS set up")
 	}
@@ -789,9 +839,9 @@ func (s *Server) mainSpec(sess *Session, spec *host.RunSpec) error {
 		return err
 	}
 	sess.MainDevice = dev.ID
-	data, _ := json.Marshal(map[string]string{"url": s.cfg.Sandbox.ServerURL(), "pin": pin, "token": tok})
+	data, _ := json.Marshal(map[string]string{"url": control, "pin": pin, "token": tok})
 	if err := os.WriteFile(filepath.Join(secrets, "client.json"), data, 0o600); err != nil {
-		_ = s.cfg.Auth.Revoke(dev.ID)
+		s.clearMainCredentials(sess)
 		return err
 	}
 	spec.ProjectDir = ""
@@ -1748,14 +1798,19 @@ func (s *Server) finishLocked(t *Task, status, reply, note string) {
 	}
 }
 
+func (s *Server) clearMainCredentials(sess *Session) {
+	if sess.MainDevice != "" && s.cfg.Auth != nil {
+		_ = s.cfg.Auth.Revoke(sess.MainDevice)
+		sess.MainDevice = ""
+		_ = os.Remove(filepath.Join(filepath.Dir(sess.Log), "secrets", "client.json"))
+	}
+}
+
 func (s *Server) endSession(sess *Session, status, code, taskStatus, why string) {
-	if sess.Container != "" && s.cfg.Sandbox != nil {
+	if sess.Container != "" && !sess.containerRemoved && s.cfg.Sandbox != nil {
 		_ = s.cfg.Sandbox.Remove(sess.Container) // never leave one running unwatched
 	}
-	if sess.MainDevice != "" && s.cfg.Auth != nil {
-		_ = s.cfg.Auth.Revoke(sess.MainDevice) // the token dies with its session
-		sess.MainDevice = ""
-	}
+	s.clearMainCredentials(sess)
 	if sess.structured() && (status == SessLost || sess.Recovering && code != "") {
 		// The final batch may include ready, a permission request or a relay error.
 		s.pumpLocked(sess)

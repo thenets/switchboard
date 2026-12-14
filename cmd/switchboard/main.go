@@ -37,6 +37,7 @@ import (
 	"switchboard/internal/logx"
 	"switchboard/internal/machines"
 	"switchboard/internal/server"
+	"switchboard/internal/service"
 	"switchboard/internal/sshca"
 	"switchboard/internal/tlsx"
 	"switchboard/internal/version"
@@ -99,6 +100,7 @@ Service (docs/production.md, step 2):
   doctor                                   check what the server needs; print the
                                            fixes to copy; exit 1 if a must-have is
                                            missing
+  linux-firewall                           print Linux container worker firewall rules
   logs [-f] [-n N] [--log FILE]            the server log (serve --log; default
                                            ~/Library/Logs/Switchboard/server.log)
 
@@ -260,6 +262,22 @@ func main() {
 	switch cmd {
 	case "serve":
 		err = serve(args)
+	case "linux-firewall":
+		if runtime.GOOS != "linux" || len(args) != 0 {
+			err = errors.New("usage on Linux: switchboard linux-firewall")
+		} else {
+			var script string
+			script, err = host.LinuxWorkerFirewall()
+			fmt.Print(script)
+		}
+	case "_main-jail", "_main-inside":
+		if len(args) != 1 {
+			err = errors.New("missing Main sandbox launch configuration")
+		} else if cmd == "_main-jail" {
+			err = host.RunMainJail(args[0])
+		} else {
+			err = host.RunMainInside(args[0])
+		}
 	case "install":
 		err = cmdInstall(args)
 	case "uninstall":
@@ -424,7 +442,7 @@ func serve(args []string) (err error) {
 	recoveryWindow := fs.Duration("recovery-window", 24*time.Hour, "maximum age of a lost session to recover (negative disables recovery)")
 	allowHost := fs.Bool("allow-host-agents", false, "also run agents without a container (e.g. claude) directly on this Mac")
 	clientCfg := fs.String("client-config", clientConfigPath(), "where to write this Mac's CLI credentials")
-	noSandbox := fs.Bool("no-sandbox", false, "no container agents, and leave the Docker VM's firewall alone (a test server beside the real one)")
+	noSandbox := fs.Bool("no-sandbox", false, "disable local sandboxes (for a test server beside the real one)")
 	channelsDir := fs.String("channels-dir", "", "where channels' clones go (default ~/projects/.switchboard-channels)")
 	setupKey := fs.String("ssh-setup-key", "", "absolute owner-selected key for approved machine setup only (public key with --ssh-setup-agent)")
 	setupAgent := fs.String("ssh-setup-agent", "", "absolute SSH agent socket for the selected setup public key")
@@ -545,6 +563,7 @@ func serve(args []string) (err error) {
 	}
 	exe, _ = filepath.EvalSymlinks(exe)
 	var sandbox server.Sandbox
+	var mainJail server.MainJail
 	imagesChecked := make(chan struct{})
 	sandboxCtx, endSandboxWait := context.WithCancel(context.Background())
 	defer endSandboxWait()
@@ -569,17 +588,21 @@ func serve(args []string) (err error) {
 			}
 		}
 		sort.Strings(images)
-		// Not fatal: Docker may still be starting (Colima after a login).
-		// It is retried with a backoff; container sessions refuse to start
-		// until then, and /health's docker check says why.
-		prepareSandbox(sandboxCtx, sb.Prepare, func() {
-			slog.Info("sandbox ready (LAN and Mac firewalled off)", "network", sb.Network)
-			go func() {
-				defer close(imagesChecked)
-				if err := sb.PullMissing(images, slog.Info); err != nil {
-					slog.Warn("agent images", "err", err)
-				}
-			}()
+		ready := sb.Prepare
+		if sb.Linux {
+			mainJail = host.MainJail{
+				Exe: exe, Runtime: service.MainRuntimeFor(exe),
+				LocalAddr: local, Docker: sb,
+			}
+			// Pull the isolated Main image even if the optional workers'
+			// firewall has not been configured.
+			ready = func() error { _, err := sb.Ping(5 * time.Second); return err }
+		}
+		go prepareSandbox(sandboxCtx, ready, func() {
+			defer close(imagesChecked)
+			if err := sb.PullMissing(images, slog.Info); err != nil {
+				slog.Warn("agent images", "err", err)
+			}
 		})
 		sandbox = sb
 	}
@@ -651,6 +674,7 @@ func serve(args []string) (err error) {
 		Agents:      defs,
 		Host:        host.Tmux{Socket: *socket},
 		Sandbox:     sandbox,
+		MainJail:    mainJail,
 		Updater:     updaterOf(upd),
 		ChannelsDir: *channelsDir,
 		AllowHost:   *allowHost,
@@ -879,6 +903,9 @@ func cmdStart(args []string) error {
 	}
 	var s server.Session
 	c := api()
+	if body["agent"] == "main" {
+		c.HTTP.Timeout = mainStartRequestTimeout
+	}
 	if err := c.Do("POST", "/sessions", body, &s); err != nil {
 		return err
 	}

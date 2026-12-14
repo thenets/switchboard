@@ -7,6 +7,7 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+	"time"
 )
 
 type relayHost struct {
@@ -179,5 +180,45 @@ func TestLiveChannelIsolation(t *testing.T) {
 	code, body := a.do(a.owner, "GET", "/harness-preview?channel=c1", nil)
 	if code != 200 || !strings.Contains(body, `"isolation":"host"`) || !strings.Contains(body, `"isolation":"container"`) {
 		t.Fatal("live host worker should retain location after switching back")
+	}
+}
+
+func TestContainLinuxWorkersKeepsMainHostAndRemote(t *testing.T) {
+	s, _, main, _ := withMain(t)
+	now := time.Now()
+	agentName := ""
+	for name, d := range s.cfg.Agents {
+		if !d.IsMain() {
+			agentName = name
+			break
+		}
+	}
+	if agentName == "" {
+		t.Fatal("worker definition required")
+	}
+	type sample struct {
+		id, terminal, machine string
+	}
+	for _, w := range []sample{{"local", "docker-worker", ""}, {"host", "", ""}, {"remote", "remote-worker", "lab"}} {
+		s.reg.Sessions = append(s.reg.Sessions, &Session{ID: w.id, Agent: agentName, Status: SessIdle,
+			Terminal: w.id, Container: w.terminal, Machine: w.machine, Updated: now, Created: now,
+			Log: filepath.Join(s.cfg.StateDir, "sessions", w.id, "terminal.log")})
+	}
+	var removed []string
+	s.containLinuxWorkers(func(name string) error {
+		removed = append(removed, name)
+		return nil
+	})
+	if len(removed) != 1 || removed[0] != "docker-worker" {
+		t.Fatalf("worker containment targeted %v", removed)
+	}
+	worker, _ := s.Session("local")
+	if worker.Status != SessLost || worker.Container != "docker-worker" || worker.RecoveryAttempted {
+		t.Fatalf("worker was not held for recovery: %+v", worker)
+	}
+	for _, id := range []string{"host", "remote", main.ID} {
+		if got, _ := s.Session(id); !got.live() {
+			t.Errorf("containment changed %s: %s", id, got.Status)
+		}
 	}
 }

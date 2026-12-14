@@ -1,90 +1,71 @@
-## What this is
+## Install the Switchboard server
 
-The Switchboard server runs coding agents (Claude Code, opencode) in
-terminal sessions on your own Mac or Linux machine, and serves the
-Switchboard iPhone app: you talk to a main session, it drives the agents,
-and you follow and steer them from the phone. It listens on your private
-network only, with an encrypted connection and per-device pairing.
-
-## Install
-
-On the Mac or Linux machine that will run the server, in a terminal:
+Install on the Mac or Linux machine that will run Main and the workers.
+The server listens on private addresses and pairs with the iPhone app
+using a one-time code and a pinned TLS key.
 
 ```sh
-curl -fsSL https://github.com/thenets/switchboard/releases/latest/download/install.sh | sh
+curl -fsSL https://dist.thenets.org/switchboard/install.sh | sh
 ```
 
-The script picks the build for your system and CPU from the latest
-release, checks its checksum (and the checksum file's signature, where
-OpenSSL 3 is installed), installs it under `~/.local/share/switchboard`
-without sudo, asks once for your Anthropic API key (hidden; saved to
-`~/.config/switchboard/anthropic-api-key`, readable only by you), and
-starts the server as a service: a LaunchAgent on macOS, a systemd user
-unit on Linux. A specific version: `sh -s -- --version 0.1.0`.
+The installer selects the stable tarball for your operating system and CPU
+using the [release manifest](https://dist.thenets.org/switchboard/stable/manifest.json).
+To pin a version, pipe the same script to `sh -s -- --version X.Y.Z`. It
+checks the SHA-256 and, with OpenSSL 3, verifies the Switchboard release
+signatures before extracting. The installer prints a checksum-only warning
+if OpenSSL 3 is unavailable. The user service and files install without sudo.
 
-## What it needs
+- **macOS on Apple silicon or Intel** needs tmux, git, jq, the Docker CLI
+  and a running Colima daemon. Install with
+  `brew install tmux git jq openssl@3 colima docker`, then run
+  `colima start --cpu 4 --memory 8` and `brew services start colima`.
+- **Linux on arm64 or x86_64** needs tmux, git, jq and either local Docker
+  Engine or Bubblewrap. Install the distribution's packages, including
+  OpenSSL 3 to verify the release. Main prefers Docker and uses the packaged
+  Bubblewrap runtime when Docker is unavailable or fails its readiness
+  check. Bubblewrap needs unprivileged user and network namespaces.
+- **Main** uses your Anthropic API key. The installer can save it privately
+  at `~/.config/switchboard/anthropic-api-key`. Workers use their own
+  harness sign-in.
 
-- **macOS** (Apple silicon or Intel) or **Linux** (x86_64 or arm64).
-- **tmux** and **git**.
-- **Docker**: on macOS, Colima and the Docker CLI (`brew install colima
-  docker && colima start --cpu 4 --memory 8`); on Linux, Docker Engine,
-  with your user in the `docker` group.
-- An **Anthropic API key** for the main session and Claude Code agents.
+Docker images are pulled by tag from `dist.thenets.org/switchboard/main`,
+`dist.thenets.org/switchboard/claude`, `dist.thenets.org/switchboard/opencode`
+and `dist.thenets.org/switchboard/codex`. Linux Docker workers need the
+[worker firewall setup](https://github.com/thenets/switchboard/blob/main/docs/install.md#linux-docker).
+With Bubblewrap for Main, choose `switchboard machines isolation this host`
+to run supported local workers with their own sign-in.
 
-The script checks these first and prints the exact command for anything
-missing. The agent images are pulled from the release's registry the
-first time Docker is up.
-
-On **Linux** the container sandbox is not built yet: the server, pairing,
-updates and remote machines work, but agents in containers and the main
-session start only on macOS for now.
-
-## First run and pairing
+## First pairing
 
 ```sh
-switchboard doctor     # checks everything the server needs, with fixes
-switchboard pair       # shows a QR code
+switchboard doctor
+switchboard pair
 ```
 
-Scan the QR code with the Switchboard iPhone app. The phone must be on
-the same network as the server, or on the same Tailscale network. The
-pairing link carries the server's key, so the app talks only to this
-server.
+Add a server in the Switchboard iPhone app and scan the QR code. Use the
+same LAN or Tailscale network. Start Main from the app or with
+`switchboard chat`.
 
-## Updates
+## Updates and uninstall
 
-The server checks for new releases every 6 hours, downloads and verifies
-them by itself, and shows **Update available** on the app's Server card.
-Nothing is installed until you press **Update** there, or run:
+Switchboard stages signed updates from dist. Choose **Update** on the
+iPhone's Server card or run `switchboard update apply`. When sessions are
+working, confirm the restart first. The previous version is restored if
+the new service fails its health check. See the active feed with
+`switchboard update status`, and set `{"policy":"off"}` in
+`~/.config/switchboard/update.json` to turn scheduled checks off.
 
-```sh
-switchboard update apply
-```
+Run `switchboard uninstall` to remove the service and installed versions
+while keeping settings and pairings. Add `--purge` to delete them too.
 
-If sessions are at work, it says which ones and asks before restarting.
-The new version is tested first, and if it is not healthy within a minute
-the server rolls back to the old one. To turn the checks off, put
-`{"policy": "off"}` in `~/.config/switchboard/update.json` and restart
-the server.
+## Troubleshooting
 
-## Uninstall
+Run `switchboard doctor`, `switchboard health` and `switchboard logs -f`.
+On macOS, start Colima if Docker is unavailable. On Linux, health shows
+the selected Main backend and the worker firewall status. If both Main
+backends fail, check Docker or Bubblewrap namespace availability, the
+packaged runtime and access to the Anthropic API.
 
-```sh
-switchboard uninstall           # the service and the installed versions; your state stays
-switchboard uninstall --purge   # also sessions, pairings, the API key and the logs
-```
-
-## Windows
-
-Windows is not a server platform. A Windows PC is meant to run agents as
-a **worker machine** of a Mac or Linux server, over SSH: OpenSSH Server on
-the PC, added from the server with `switchboard machines add`. Mac and
-Linux worker machines work today; Windows worker machines are designed
-(sb-node is built for Windows) but not finished yet.
-
-## Documentation
-
-- [Install, update, uninstall and troubleshooting](https://github.com/thenets/switchboard/blob/main/docs/install.md)
-- [Remote machines, Windows included](https://github.com/thenets/switchboard/blob/main/docs/machines.md)
-- [Security](https://github.com/thenets/switchboard/blob/main/docs/security.md)
-- [Release notes](https://github.com/thenets/switchboard/releases)
+- [Install options, Linux firewall and troubleshooting](https://github.com/thenets/switchboard/blob/main/docs/install.md)
+- [Harness sign-in](https://github.com/thenets/switchboard/blob/main/docs/harnesses.md)
+- [Remote machines](https://github.com/thenets/switchboard/blob/main/docs/machines.md)

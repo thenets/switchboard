@@ -72,10 +72,11 @@ type Session struct {
 	Primed    bool   `json:"primed"`                // standing instruction already sent
 	ExitCode  string `json:"exit_code,omitempty"`
 	// Local workers share an outbox with the server, read up to OutboxRead bytes.
-	legacyHost bool   // reattached without the session's switchboard shim
-	Container  string `json:"container,omitempty"`
-	Outbox     string `json:"outbox,omitempty"`
-	OutboxRead int64  `json:"outbox_read,omitempty"`
+	legacyHost       bool   // reattached without the session's switchboard shim
+	containerRemoved bool   // firewall containment already removed the labeled container
+	Container        string `json:"container,omitempty"`
+	Outbox           string `json:"outbox,omitempty"`
+	OutboxRead       int64  `json:"outbox_read,omitempty"`
 	// PendingStart: the main session asked for this worker and Luiz has not
 	// answered yet; there is no terminal. StartedBy says who asked.
 	PendingStart bool   `json:"pending_start,omitempty"`
@@ -86,7 +87,8 @@ type Session struct {
 	StopAsked *time.Time `json:"stop_asked,omitempty"`
 	StopWhy   string     `json:"stop_why,omitempty"`
 	// MainDevice is the main session's token (auth device), revoked at its end.
-	MainDevice string `json:"main_device,omitempty"`
+	MainDevice  string `json:"main_device,omitempty"`
+	MainBackend string `json:"main_backend,omitempty"`
 	// Channel is the channel this session works for ("" = main's own).
 	Channel string `json:"channel,omitempty"`
 	// Launching: the dispatcher is starting it (docker can take a while). It

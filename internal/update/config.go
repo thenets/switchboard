@@ -27,7 +27,7 @@ const (
 
 // Sources: where the signed manifest comes from.
 const (
-	// SourceGitHub (the default) reads the manifest the release workflow
+	// SourceGitHub reads the manifest the release workflow
 	// uploads to the latest GitHub release of Repo:
 	// <github>/<repo>/releases/latest/download/manifest.json (and .sig).
 	// It has one channel, stable: GitHub's "latest" release.
@@ -57,7 +57,8 @@ const (
 type Config struct {
 	Channel string `json:"channel,omitempty"` // stable (default), or beta on dist
 	Policy  string `json:"policy,omitempty"`  // notify (default), auto, off
-	// Source is github (the default) or dist; naming only Feed means dist.
+	// Source defaults to dist. A legacy explicit Repo or GitHub address
+	// with no Feed still selects GitHub.
 	Source string `json:"source,omitempty"`
 	// Repo is the GitHub repository, "owner/name" (default: the build's
 	// version.ReleaseRepo).
@@ -117,9 +118,9 @@ func (c Config) withDefaults() Config {
 		c.Policy = PolicyNotify
 	}
 	if c.Source == "" {
-		c.Source = SourceGitHub
-		if c.Feed != "" {
-			c.Source = SourceDist
+		c.Source = SourceDist
+		if c.Feed == "" && (c.Repo != "" || c.GitHub != "") {
+			c.Source = SourceGitHub
 		}
 	}
 	if c.Source == SourceDist && c.Feed == "" {

@@ -13,10 +13,9 @@ GIT_TAG      := $(shell git describe --tags --exact-match --match 'v[0-9]*' 2>/d
 VERSION ?= $(if $(and $(GIT_TAG),$(if $(findstring -dirty,$(GIT_DESCRIBE)),,clean)),$(patsubst v%,%,$(GIT_TAG)),dev-$(or $(GIT_DESCRIBE),unknown))
 BUILD   ?= $(shell git rev-list --count HEAD 2>/dev/null || echo 0)
 COMMIT  ?= $(shell git rev-parse HEAD 2>/dev/null)
-# RELEASE_REPO: the GitHub repository ("owner/name") whose releases are
-# installed and updated from, and whose owner's ghcr.io holds the agent
-# images (docs/install.md, "For the maintainer"). Its releases must be
-# public: installs and updates download them without a token. It is
+# RELEASE_REPO: the public GitHub publisher ("owner/name"). dist
+# synchronizes its releases and proxies its owner's ghcr.io agent images
+# (docs/install.md, "For the maintainer"). The repository is
 # stamped into every build (internal/version.ReleaseRepo). The release
 # workflow publishes there: the repository it runs in, or another one (a
 # public releases-only repository) with the RELEASE_REPO_TOKEN secret.
@@ -46,12 +45,16 @@ ci: fmt-check
 	go vet ./...
 	go test -race ./...
 	$(MAKE) main-test
+	$(MAKE) installer-test
 	$(MAKE) build
 
 # main-test: the main session's tool arguments (containers/main/args.mjs),
 # with node's own test runner (no npm install needed).
 main-test:
 	node --test containers/main/args.test.mjs
+
+installer-test:
+	sh tools/install-test.sh
 
 # fmt-check: fails, listing them, when tracked Go files are not gofmt'ed.
 fmt-check:

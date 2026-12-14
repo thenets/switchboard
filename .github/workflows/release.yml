@@ -9,6 +9,7 @@
 #   manifest.json, manifest.json.sig                          the update feed
 #   install.sh                                                the installer
 #   compat.json                                               for people
+# The Linux tarballs also hold the matching Main image runtime for Bubblewrap.
 # dist mirrors manifest.json and manifest.json.sig unchanged. Servers verify
 # both feeds with Switchboard's embedded public key (update.ReleaseKey).
 #
@@ -157,9 +158,12 @@ jobs:
           go-version: ${{ env.GO_VERSION }}
       - name: Build the tarballs
         env:
+          MAIN_REGISTRY: ${{ needs.check.outputs.registry }}
           REPO: ${{ needs.check.outputs.repo }}
           VERSION: ${{ needs.check.outputs.version }}
-        run: make release VERSION="$VERSION" RELEASE_REPO="$REPO"
+        run: |
+          main_image="$(make -s print-images | sed -n '/^switchboard-main:/p')"
+          MAIN_RUNTIME_IMAGE="$MAIN_REGISTRY/$main_image" make release VERSION="$VERSION" RELEASE_REPO="$REPO"
       - name: Sign (manifest.json, SHA256SUMS)
         env:
           SWITCHBOARD_SIGNING_KEY: ${{ secrets.SWITCHBOARD_SIGNING_KEY }}

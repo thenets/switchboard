@@ -14,7 +14,7 @@ From a release, on macOS or Linux (details, update, uninstall and
 troubleshooting: [docs/install.md](docs/install.md)):
 
 ```sh
-curl -fsSL https://github.com/thenets/switchboard/releases/latest/download/install.sh | sh
+curl -fsSL https://dist.thenets.org/switchboard/install.sh | sh
 switchboard pair    # scan the QR code with the iPhone app
 ```
 

@@ -8,6 +8,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -33,6 +34,7 @@ import (
 // command there. Rules are re-applied before every session (a VM restart
 // drops them) and a session never starts if that fails.
 type Sandbox struct {
+	Linux   bool   // local Linux daemon, fixed worker firewall
 	Network string // docker network name
 	Bridge  string // its bridge interface in the VM
 	// The main session's network, and the one address it may reach.
@@ -63,32 +65,43 @@ type Sandbox struct {
 	Docker string
 }
 
-// SandboxFor is the sandbox for an OS. Only macOS has one: its firewall
-// lives in Colima's VM. On Linux, Docker runs on the host itself, so the
-// rules would have to go in the host's own firewall (as root) and the
-// control network would reach the server through INPUT, not FORWARD: not
-// built yet (TN-493).
+// SandboxFor configures the native Docker daemon on Linux and Colima on macOS.
 func SandboxFor(goos string) (Sandbox, error) {
+	s := DefaultSandbox()
 	switch goos {
 	case "darwin":
-		return DefaultSandbox(), nil
+		return s, nil
 	case "linux":
-		return Sandbox{}, errors.New("the container sandbox is not built for Linux yet (it needs macOS with Colima): " +
-			"container agents and the main session can't start on this server, which runs as with --no-sandbox; " +
-			"host agents still can (--allow-host-agents), and remote machines work (docs/install.md, \"Linux\")")
+		s.Linux = true
+		s.Network, s.Bridge = linuxWorkerNetwork, linuxWorkerBridge
+		s.ControlNetwork, s.ControlBridge, s.HostGateway = "", "", ""
+		s.VMShell, s.MinAvailable = nil, 0
+		return s, nil
 	}
 	return Sandbox{}, fmt.Errorf("no container sandbox on %s: the server runs on macOS and Linux", goos)
 }
 
-// ImageRegistry is where the release workflow publishes the agent images
-// for the GitHub repository repo ("owner/name"): ghcr.io/<owner>, lower
-// case. "" when repo is not set.
+const DistRegistry = "dist.thenets.org/switchboard"
+
+// ImageRegistry maps official builds to the dist registry. Custom release
+// builds retain the original publisher namespace and local aliases.
 func ImageRegistry(repo string) string {
+	if strings.EqualFold(repo, "thenets/switchboard") {
+		return DistRegistry
+	}
 	owner, _, ok := strings.Cut(repo, "/")
 	if !ok || owner == "" || owner == "CHANGEME" {
 		return ""
 	}
 	return "ghcr.io/" + strings.ToLower(owner)
+}
+
+// RemoteImage preserves the tag and maps the official local alias to its proxy path.
+func RemoteImage(registry, image string) string {
+	if registry == DistRegistry {
+		image = strings.TrimPrefix(image, "switchboard-")
+	}
+	return registry + "/" + image
 }
 
 func (s Sandbox) docker() string {
@@ -111,16 +124,16 @@ func (s Sandbox) PullMissing(images []string, log func(msg string, args ...any))
 	}
 	var failed []string
 	for _, img := range images {
-		if exec.Command(s.docker(), "image", "inspect", img).Run() == nil {
+		if s.dockerCommand("image", "inspect", img).Run() == nil {
 			continue
 		}
-		remote := s.Registry + "/" + img
+		remote := RemoteImage(s.Registry, img)
 		log("pulling an agent image", "image", remote)
-		if out, err := exec.Command(s.docker(), "pull", remote).CombinedOutput(); err != nil {
+		if out, err := s.dockerCommand("pull", remote).CombinedOutput(); err != nil {
 			failed = append(failed, fmt.Sprintf("%s: %v: %s", remote, err, strings.TrimSpace(string(out))))
 			continue
 		}
-		if out, err := exec.Command(s.docker(), "tag", remote, img).CombinedOutput(); err != nil {
+		if out, err := s.dockerCommand("tag", remote, img).CombinedOutput(); err != nil {
 			failed = append(failed, fmt.Sprintf("tag %s: %v: %s", img, err, strings.TrimSpace(string(out))))
 			continue
 		}
@@ -186,6 +199,9 @@ func (s Sandbox) ServerURL() string {
 
 // Prepare makes sure the networks exist and the firewall is in place.
 func (s Sandbox) Prepare() error {
+	if s.Linux {
+		return s.prepareLinux()
+	}
 	nets := [][2]string{{s.Network, s.Bridge}}
 	if s.ControlNetwork != "" {
 		if s.ServerPort == 0 || s.HostGateway == "" {
@@ -194,10 +210,10 @@ func (s Sandbox) Prepare() error {
 		nets = append(nets, [2]string{s.ControlNetwork, s.ControlBridge})
 	}
 	for _, n := range nets {
-		if err := exec.Command("docker", "network", "inspect", n[0]).Run(); err == nil {
+		if err := s.dockerCommand("network", "inspect", n[0]).Run(); err == nil {
 			continue
 		}
-		out, err := exec.Command("docker", "network", "create", "--driver", "bridge",
+		out, err := s.dockerCommand("network", "create", "--driver", "bridge",
 			"-o", "com.docker.network.bridge.name="+n[1],
 			"-o", "com.docker.network.bridge.enable_icc=false", n[0]).CombinedOutput()
 		if err != nil {
@@ -249,7 +265,7 @@ func memAvailable(meminfo string) (int64, bool) {
 
 // CheckImage says whether the image is here.
 func (s Sandbox) CheckImage(image string) error {
-	if err := exec.Command(s.docker(), "image", "inspect", image).Run(); err != nil {
+	if err := s.dockerCommand("image", "inspect", image).Run(); err != nil {
 		if s.Registry != "" {
 			return fmt.Errorf("image %s is not here yet: the server pulls it from %s when Docker is up (switchboard logs says how far), or build it from source with `make agent-images`", image, s.Registry)
 		}
@@ -326,11 +342,41 @@ func (s Sandbox) Command(r RunSpec) []string {
 	if r.Control {
 		network = s.ControlNetwork
 	}
-	argv := []string{"docker", "run", "--rm", "-it", "--name", r.Name, "--hostname", r.Name,
+	argv := append([]string{s.docker()}, s.dockerArgs()...)
+	argv = append(argv, "run", "--rm", "-it", "--name", r.Name, "--hostname", r.Name,
 		"--network", network,
 		"--cap-drop", "ALL", "--security-opt", "no-new-privileges",
 		"--memory", s.Memory, "--pids-limit", fmt.Sprint(s.PIDs),
-		"-v", r.OutboxDir + ":/switchboard"}
+		"-v", r.OutboxDir+":/switchboard")
+	if s.Linux {
+		uid, gid := strconv.Itoa(os.Getuid()), strconv.Itoa(os.Getgid())
+		argv = append(argv, "--sysctl", "net.ipv6.conf.all.disable_ipv6=1", "--user", uid+":"+gid)
+		argv = append(argv, "--label", linuxWorkerLabel+"=1")
+		if uid != "1000" || gid != "1000" {
+			const workerHome = "/run/sb-worker-home"
+			tmpfs := ":mode=0700,uid=" + uid + ",gid=" + gid
+			argv = append(argv, "--tmpfs", workerHome+tmpfs, "-e", "HOME="+workerHome, "--entrypoint", "/bin/sh")
+			r.Mounts = append([]Mount(nil), r.Mounts...)
+			for i, m := range r.Mounts {
+				switch m.Container {
+				case "/home/node/.claude/projects":
+					argv = append(argv, "--tmpfs", workerHome+"/.claude"+tmpfs)
+				case "/home/node/.local/share/opencode":
+					argv = append(argv, "--tmpfs", workerHome+"/.local"+tmpfs)
+				default:
+					continue
+				}
+				// Docker creates parent directories of bind mounts as root.
+				// The harness also needs to write beside its mounted history.
+				r.Mounts[i].Container = workerHome + strings.TrimPrefix(m.Container, "/home/node")
+			}
+			r.Cmd = append([]string{"-c", `
+if [ -r /home/node/.claude.json ]; then cp /home/node/.claude.json "$HOME/" || exit; fi
+if [ -d /home/node/.config ]; then cp -R /home/node/.config "$HOME/" || exit; fi
+exec "$@"
+`, "switchboard-worker"}, r.Cmd...)
+		}
+	}
 	if r.ProjectDir != "" {
 		argv = append(argv, "-v", r.ProjectDir+":/work", "-w", "/work")
 	}
@@ -359,7 +405,17 @@ func (s Sandbox) Command(r RunSpec) []string {
 // Remove stops and deletes a session's container (it is --rm, so this only
 // matters when its terminal went away first).
 func (s Sandbox) Remove(name string) error {
-	return exec.Command("docker", "rm", "-f", name).Run()
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	return s.removeDocker(ctx, name)
+}
+
+func (s Sandbox) removeDocker(ctx context.Context, name string) error {
+	out, err := exec.CommandContext(ctx, s.docker(), append(s.dockerArgs(), "rm", "-f", name)...).CombinedOutput()
+	if err != nil && !strings.Contains(string(out), "No such container") {
+		return fmt.Errorf("removing container %s: %w: %s", name, err, strings.TrimSpace(string(out)))
+	}
+	return nil
 }
 
 // Ping says whether the Docker daemon answers within timeout, and its
@@ -367,7 +423,7 @@ func (s Sandbox) Remove(name string) error {
 func (s Sandbox) Ping(timeout time.Duration) (string, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
-	out, err := exec.CommandContext(ctx, "docker", "version", "--format", "{{.Server.Version}}").Output()
+	out, err := exec.CommandContext(ctx, s.docker(), append(s.dockerArgs(), "version", "--format", "{{.Server.Version}}")...).Output()
 	if ctx.Err() != nil {
 		return "", fmt.Errorf("docker did not answer in %s", timeout)
 	}

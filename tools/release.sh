@@ -8,6 +8,7 @@
 #     compat.json                       the compatibility numbers (tools/release-compat)
 #     bin/sb-relay                      the host worker relay
 #     bin/switchboard                   the server and CLI, for OS/ARCH
+#     share/switchboard/main-runtime/   Linux Main runtime for Bubblewrap
 #     share/switchboard/sb-node/        every sb-node build (6 targets), VERSION, SHA256SUMS
 #
 # plus SHA256SUMS of the tarballs and install.sh (tools/install.sh, naming
@@ -15,7 +16,7 @@
 # ~/.local/share/switchboard/versions/VERSION/ that
 # `switchboard install` makes, so the updater unpacks it there as is.
 # Every binary is static (CGO_ENABLED=0), -trimpath, stamped with VERSION,
-# BUILD, COMMIT and RELEASE_REPO (the GitHub repository it updates from).
+# BUILD, COMMIT and RELEASE_REPO (its publisher).
 # make release calls this; it refuses a dirty tree. tools/release-manifest
 # signs the result (make release-sign, or the release workflow).
 set -eu
@@ -42,7 +43,7 @@ case $REPO in
 	*) echo "release: RELEASE_REPO must be owner/name, not '$REPO'" >&2; exit 1 ;;
 esac
 case $REPO in
-	CHANGEME/*) echo "release: warning: RELEASE_REPO is still the placeholder $REPO: this build will have no update feed" >&2 ;;
+	CHANGEME/*) echo "release: warning: RELEASE_REPO is still the placeholder $REPO: official updates still use dist" >&2 ;;
 esac
 
 LDFLAGS="-X switchboard/internal/version.Version=$VERSION -X switchboard/internal/version.build=$BUILD -X switchboard/internal/version.Commit=$COMMIT -X switchboard/internal/version.ReleaseRepo=$REPO"
@@ -80,6 +81,10 @@ for t in darwin-arm64 darwin-amd64 linux-amd64 linux-arm64; do
 	echo "switchboard $t"
 	CGO_ENABLED=0 GOOS=$os GOARCH=$arch go build -trimpath -ldflags "$LDFLAGS" -o "$d/bin/switchboard" ./cmd/switchboard
 	CGO_ENABLED=0 GOOS=$os GOARCH=$arch go build -trimpath -ldflags "$LDFLAGS" -o "$d/bin/sb-relay" ./cmd/sb-relay
+	if [ "$os" = linux ]; then
+		image=${MAIN_RUNTIME_IMAGE:-dist.thenets.org/switchboard/main:$(make -s print-images | sed -n 's/^switchboard-main://p')}
+		tools/package-main-runtime.sh "$image" "$arch" "$d/share/switchboard/main-runtime"
+	fi
 	chmod -R u=rwX,go=rX "$d"
 	# shellcheck disable=SC2086
 	(cd "$d" && tar $TAROPTS -czf "../../switchboard-$VERSION-$t.tar.gz" compat.json bin share)

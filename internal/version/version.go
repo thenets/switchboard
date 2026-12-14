@@ -26,10 +26,8 @@ var (
 	Version = "dev"
 	Commit  = ""
 	build   = "0" // a string: -X only sets strings
-	// ReleaseRepo is the GitHub repository ("owner/name") whose releases
-	// this build installs and updates from: the Makefile's RELEASE_REPO,
-	// and the repository itself in the release workflow. Unstamped, or
-	// still the placeholder, there is no release feed (ReleaseRepoSet).
+	// ReleaseRepo is the GitHub publisher ("owner/name"). Explicit GitHub
+	// update configurations and release image naming can use this value.
 	ReleaseRepo = ""
 )
 

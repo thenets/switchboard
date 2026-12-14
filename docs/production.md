@@ -1189,9 +1189,9 @@ the owner's call: it unpairs the iPhone.
 GitHub Actions publishes releases of `thenets/switchboard` via
 `.github/workflows/release.yml`. By default servers read the signed
 schema-1 manifest at
+`https://dist.thenets.org/switchboard/stable/manifest.json`. With an explicit
+GitHub source, servers read
 `https://github.com/thenets/switchboard/releases/latest/download/manifest.json`.
-With `{"source":"dist"}` they read
-`https://dist.thenets.org/switchboard/stable/manifest.json`.
 Each signature is at the manifest URL plus `.sig`. Both feeds point to
 `https://dist.thenets.org/switchboard/releases/<version>/<file>` without
 the tag's leading `v`. dist serves recent files and redirects older ones
@@ -1442,9 +1442,11 @@ again, keep the package line, and run the tests.
 {"policy": "notify", "source": "dist", "feed": "https://dist.thenets.org", "channel": "beta"}
 ```
 
-`source` `github` (default: `repo`'s latest release, default the build's
-`RELEASE_REPO`; only `stable`) or `dist` (`feed`; `stable` or `beta`;
-naming `feed` alone means dist); `policy` `notify` (default), `auto` or
+The default source is `dist` at `https://dist.thenets.org` on the `stable`
+channel. Set `feed` for a dist mirror or `channel` for `beta`. Explicit GitHub
+sources, repositories and mirrors remain supported. GitHub reads its latest
+release and supports the `stable` channel. The policy is `notify` by default,
+with options `auto` and
 `off`; `interval` at least `10m`. `auto` waits while a session is at work. Both
 feeds use the compiled-in `update.ReleaseKey`. Configuration cannot override it.
 

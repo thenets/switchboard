@@ -1,19 +1,14 @@
 #!/bin/sh
 # Switchboard server installer (docs/install.md).
 #
-#   curl -fsSL https://github.com/thenets/switchboard/releases/latest/download/install.sh | sh
+#   curl -fsSL https://dist.thenets.org/switchboard/install.sh | sh
 #
-# It detects the system and CPU, downloads that release's tarball from
-# GitHub Releases, checks it against SHA256SUMS (and SHA256SUMS' ed25519
-# signature when OpenSSL 3 is there), installs it under
-# ~/.local/share/switchboard (no sudo), asks once for the Anthropic API key
-# (hidden; ~/.config/switchboard/anthropic-api-key, mode 0600), and runs
-# `switchboard install --lan`: a LaunchAgent on macOS, a systemd user unit
-# on Linux, listening on this machine's private addresses only.
+# Selects and verifies the release for this OS and CPU, installs the server
+# under ~/.local/share/switchboard, and starts its user service.
 #
 # Options (after `sh -s --` when piped):
 #   --version X.Y.Z   that release instead of the latest
-#   --skip-checks     do not stop when tmux, git or Docker is missing
+#   --skip-checks     do not stop when optional host prerequisites are missing
 #   --no-key          do not ask for the API key
 #   --no-service      install the files and the link, not the service
 #   --dry-run         change nothing in the service: print `install`'s plan
@@ -21,7 +16,7 @@
 #   --addr HOST:PORT  the loopback address and port (default 127.0.0.1:7317)
 # Environment (tests, mirrors): SWITCHBOARD_RELEASE_URL is the folder the
 # files are downloaded from (file:// works); SWITCHBOARD_PUBKEY the key
-# SHA256SUMS is signed with.
+# the release is signed with.
 #
 # Uninstall: switchboard uninstall (the state stays; --purge deletes it).
 set -eu
@@ -29,6 +24,7 @@ set -eu
 REPO=thenets/switchboard
 PUBKEY=${SWITCHBOARD_PUBKEY:-5qwAL3M/hXG51lEkH3pl/jr3fP/c+K5ClHgVBJbnDMY=}
 DOCS="https://github.com/$REPO/blob/main/docs/install.md"
+DIST="https://dist.thenets.org/switchboard"
 
 version="" skip_checks="" no_key="" no_service="" dry="" listen="--lan" addr=""
 while [ $# -gt 0 ]; do
@@ -52,15 +48,16 @@ say() { printf '%s\n' "$*"; }
 step() { printf '\n==> %s\n' "$*"; }
 die() { printf 'install.sh: %s\n' "$*" >&2; exit 1; }
 
-case $REPO in CHANGEME/*)
-	[ -n "${SWITCHBOARD_RELEASE_URL:-}" ] || die "this install.sh names no GitHub repository yet (REPO=$REPO); set SWITCHBOARD_RELEASE_URL" ;;
-esac
-if [ -n "${SWITCHBOARD_RELEASE_URL:-}" ]; then
-	BASE=${SWITCHBOARD_RELEASE_URL%/}
+valid_version() { printf '%s\n' "$1" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$'; }
+if [ -n "$version" ]; then
+	valid_version "$version" || die "invalid version '$version': use X.Y.Z"
+fi
+mirror=${SWITCHBOARD_RELEASE_URL:-}
+BASE="$DIST/stable"
+if [ -n "$mirror" ]; then
+	BASE=${mirror%/}
 elif [ -n "$version" ]; then
-	BASE="https://github.com/$REPO/releases/download/v$version"
-else
-	BASE="https://github.com/$REPO/releases/latest/download"
+	BASE="$DIST/releases/$version"
 fi
 
 # ---- the system ----
@@ -79,7 +76,7 @@ arm64|aarch64) arch=arm64 ;;
 *) die "unsupported CPU $arch: releases are built for amd64 and arm64" ;;
 esac
 
-HOME=${HOME:?HOME is not set}
+: "${HOME:?HOME is not set}"
 DATA=${XDG_DATA_HOME:-$HOME/.local/share}/switchboard
 CONFIG=${XDG_CONFIG_HOME:-$HOME/.config}/switchboard
 BINDIR=$HOME/.local/bin
@@ -111,6 +108,8 @@ need() { # need WHAT FIX
 
 step "Checking what the server needs ($os/$arch)"
 PKG=$(pkg_install)
+OPENSSL_PACKAGE=openssl
+[ "$os" != darwin ] || OPENSSL_PACKAGE=openssl@3
 if [ "$os" = darwin ] && ! command -v brew >/dev/null 2>&1; then
 	# shellcheck disable=SC2016 # printed for the user to run, not expanded here
 	need "Homebrew (to install the rest)" '/bin/bash -c "$(curl -fsSL https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh)"'
@@ -126,25 +125,18 @@ if [ "$os" = darwin ]; then
 		need "Docker is not answering (Colima is stopped)" "colima start --cpu 4 --memory 8 && brew services start colima"
 	fi
 else
-	if ! command -v docker >/dev/null 2>&1; then
-		need "Docker: agents run in containers" "$PKG docker.io   # or: curl -fsSL https://get.docker.com | sh
-      sudo usermod -aG docker \"\$USER\"   # then log out and in again"
-	elif ! docker info >/dev/null 2>&1; then
-		need "Docker is not answering, or this user may not use it" "sudo systemctl enable --now docker && sudo usermod -aG docker \"\$USER\"   # then log out and in again"
+	if command -v docker >/dev/null 2>&1 && docker -H unix:///var/run/docker.sock info >/dev/null 2>&1; then
+		say "Linux Docker is answering. See $DOCS for the worker firewall check."
+	elif command -v bwrap >/dev/null 2>&1; then
+		say "Docker is unavailable. Main will check Bubblewrap and its private network before starting."
+	else
+		need "an answering local Docker Engine or Bubblewrap for Main" "$PKG bubblewrap   # or start the local Docker Engine"
 	fi
 fi
 if [ -n "$missing" ]; then
 	say "Missing:$missing"
-	if [ -z "$skip_checks" ]; then
-		say ""
-		die "install those (the lines above are the commands), then run this again; or pass --skip-checks"
-	fi
+	[ -n "$skip_checks" ] || die "install the prerequisites above, then run this again; or pass --skip-checks"
 	say "(--skip-checks: going on)"
-else
-	say "tmux, git and Docker are there."
-fi
-if [ "$os" = linux ]; then
-	say "Note: on Linux the container sandbox is not built yet, so agents in containers and the main session can't start here; the rest works (docs/install.md, \"Linux\")."
 fi
 
 # ---- download and verify ----
@@ -160,46 +152,124 @@ fi
 TMP=$(mktemp -d "${TMPDIR:-/tmp}/switchboard-install.XXXXXX")
 trap 'rm -rf "$TMP"' EXIT INT TERM
 
-fetch() { # fetch NAME
-	curl -fsSL --retry 3 -o "$TMP/$1" "$BASE/$1" ||
-		die "could not download $BASE/$1: no release yet, or $REPO's releases are not public (installs download without a token; docs/install.md, \"Private repository\")"
+fetch_url() {
+	protocols='=https' redirects='=https'
+	case $mirror in
+	file:///*) protocols='=file'; redirects='=file' ;;
+	http://*|https://*)
+		if [ -n "$openssl3" ]; then
+			protocols='=https,http' redirects='=https,http'
+		fi ;;
+	esac
+	curl -fsSL --retry 3 --proto "$protocols" --proto-redir "$redirects" -o "$1" "$2"
 }
 
-step "Downloading from $BASE"
-fetch SHA256SUMS
-line=$(grep -E "  switchboard-[0-9A-Za-z.+_-]+-$os-$arch\.tar\.gz\$" "$TMP/SHA256SUMS" | head -n 1) ||
-	die "SHA256SUMS lists no build for $os/$arch"
-want=${line%%  *} file=${line#*  }
-case $file in */*|..*) die "SHA256SUMS names a strange file: $file" ;; esac
-rel=${file#switchboard-} rel=${rel%-"$os"-"$arch".tar.gz}
-fetch "$file"
-got=$(sha256 "$TMP/$file")
-[ "$got" = "$want" ] || die "$file: checksum $got, SHA256SUMS says $want: not installed"
-say "$file: checksum OK"
+fetch() {
+	fetch_url "$TMP/$1" "$BASE/$1" || die "could not download $BASE/$1"
+}
 
-# The signature of SHA256SUMS, with the Switchboard release key: OpenSSL 3 can check an
-# ed25519 signature; LibreSSL (macOS's openssl) can't, and then the
-# checksum over HTTPS is what there is. The server's own updates are
-# always checked against the key.
-signed=""
-if curl -fsSL -o "$TMP/SHA256SUMS.sig" "$BASE/SHA256SUMS.sig" 2>/dev/null; then
-	for o in openssl /opt/homebrew/opt/openssl@3/bin/openssl /usr/local/opt/openssl@3/bin/openssl; do
-		command -v "$o" >/dev/null 2>&1 || continue
-		"$o" version 2>/dev/null | grep -q '^OpenSSL [3-9]' || continue
-		# An ed25519 SubjectPublicKeyInfo: a fixed 12-byte prefix, then the key.
-		{ printf '\060\052\060\005\006\003\053\145\160\003\041\000'; printf '%s' "$PUBKEY" | "$o" base64 -d -A; } > "$TMP/pub.der"
-		"$o" pkey -pubin -inform DER -in "$TMP/pub.der" -out "$TMP/pub.pem" 2>/dev/null || break
-		tr -d '\n' < "$TMP/SHA256SUMS.sig" | "$o" base64 -d -A > "$TMP/sig.bin"
-		if "$o" pkeyutl -verify -pubin -inkey "$TMP/pub.pem" -rawin -in "$TMP/SHA256SUMS" -sigfile "$TMP/sig.bin" >/dev/null 2>&1; then
-			signed=1
-			say "SHA256SUMS: signature OK (the Switchboard release key)"
-		else
-			die "SHA256SUMS: the signature does not verify with the Switchboard release key: not installed"
-		fi
-		break
-	done
+openssl3=""
+openssl_tools=openssl
+if [ "$os" = darwin ]; then
+	openssl_tools="$openssl_tools /opt/homebrew/opt/openssl@3/bin/openssl /usr/local/opt/openssl@3/bin/openssl"
 fi
-[ -n "$signed" ] || say "SHA256SUMS: signature not checked here (needs OpenSSL 3); the checksum is"
+for o in $openssl_tools; do
+	if command -v "$o" >/dev/null 2>&1 && "$o" version 2>/dev/null | grep -Eq '^OpenSSL ([3-9]|[1-9][0-9]+)\.'; then
+		openssl3=$o
+		break
+	fi
+done
+decode() { tr -d '[:space:]' | "$openssl3" base64 -d -A; }
+if [ -n "$openssl3" ]; then
+	# Ed25519 SubjectPublicKeyInfo, followed by the raw 32-byte key.
+	{ printf '\060\052\060\005\006\003\053\145\160\003\041\000'; printf '%s' "$PUBKEY" | decode; } > "$TMP/pub.der"
+	"$openssl3" pkey -pubin -inform DER -in "$TMP/pub.der" -out "$TMP/pub.pem" 2>/dev/null || die "invalid Switchboard release public key"
+fi
+verify() {
+	[ -n "$openssl3" ] || return 0
+	decode < "$2" > "$TMP/sig.bin"
+	if [ "$(wc -c < "$TMP/sig.bin" | tr -d ' ')" != 64 ] ||
+		! "$openssl3" pkeyutl -verify -pubin -inkey "$TMP/pub.pem" -rawin -in "$1" -sigfile "$TMP/sig.bin" >/dev/null 2>&1; then
+		die "${1##*/}: signature does not verify with the Switchboard release key"
+	fi
+	say "${1##*/}: signature OK (the Switchboard release key)"
+}
+
+case $mirror in
+	http://*)
+		[ -n "$openssl3" ] || die "an HTTP mirror needs OpenSSL 3 signature verification; use an HTTPS mirror"
+		;;
+esac
+
+step "Downloading from $BASE"
+asset_signature=""
+if [ -n "$mirror" ] && fetch_url "$TMP/SHA256SUMS" "$BASE/SHA256SUMS" 2>/dev/null; then
+	# Preserve the existing release-folder override for legacy mirrors.
+	if [ -n "$openssl3" ]; then
+		fetch SHA256SUMS.sig
+		verify "$TMP/SHA256SUMS" "$TMP/SHA256SUMS.sig"
+	fi
+	line=$(awk -v os="$os" -v arch="$arch" -v version="$version" '
+		$2 ~ ("^switchboard-[0-9]+[.][0-9]+[.][0-9]+-" os "-" arch "[.]tar[.]gz$") &&
+		(version == "" || $2 == ("switchboard-" version "-" os "-" arch ".tar.gz")) { print; n++ }
+		END { if (n != 1) exit 1 }
+	' "$TMP/SHA256SUMS") || die "SHA256SUMS does not list exactly one requested build for $os/$arch"
+	want=${line%%  *} file=${line#*  }
+	rel=${file#switchboard-} rel=${rel%-"$os"-"$arch".tar.gz}
+	url="$BASE/$file"
+else
+	command -v jq >/dev/null 2>&1 || die "jq is needed to read the release manifest ($PKG jq)"
+	if [ -z "$mirror" ] && [ -n "$version" ] &&
+		fetch_url "$TMP/manifest.json" "$DIST/stable/manifest.json" 2>/dev/null &&
+		[ "$(jq -r '.version' "$TMP/manifest.json")" = "$version" ]; then
+		# Current stable metadata and tarballs are stored on dist.
+		BASE="$DIST/stable"
+	else
+		fetch manifest.json
+	fi
+	if [ -n "$openssl3" ]; then
+		fetch manifest.json.sig
+		verify "$TMP/manifest.json" "$TMP/manifest.json.sig"
+	fi
+	rel=$(jq -er --arg mirror "$mirror" '
+		select(.schema == 1 and .app == "switchboard" and ($mirror != "" or .channel == "stable")) | .version | strings
+	' "$TMP/manifest.json") ||
+		die "invalid Switchboard release manifest"
+	platform=$os artifact_arch=$arch
+	[ "$os" != darwin ] || platform=macos
+	[ "$arch" != amd64 ] || artifact_arch=x86_64
+	file="switchboard-$rel-$os-$arch.tar.gz"
+	jq -e --arg platform "$platform" --arg arch "$artifact_arch" --arg name "$file" '
+		[.artifacts[] | select(.platform == $platform and .arch == $arch and .kind == "tar.gz")] |
+		select(length == 1) | .[0] | select(.name == $name)
+	' "$TMP/manifest.json" > "$TMP/artifact.json" || die "manifest does not list exactly one requested build for $os/$arch"
+	want=$(jq -er '.sha256 | strings' "$TMP/artifact.json") || die "manifest has no SHA-256 for $file"
+	url="$DIST/releases/$rel/$file"
+	if [ -n "$mirror" ]; then
+		url="$BASE/$file"
+	elif [ "$(jq -er '.url | strings' "$TMP/artifact.json")" != "$url" ]; then
+		die "manifest artifact URL differs from $url"
+	fi
+	if [ -n "$openssl3" ]; then
+		jq -er '.signature | strings' "$TMP/artifact.json" > "$TMP/artifact.sig" || die "manifest has no signature for $file"
+		asset_signature="$TMP/artifact.sig"
+	fi
+fi
+valid_version "$rel" || die "invalid release version '$rel'"
+[ -z "$version" ] || [ "$rel" = "$version" ] || die "received version $rel; requested $version"
+[ "$file" = "switchboard-$rel-$os-$arch.tar.gz" ] || die "unexpected artifact name '$file'"
+printf '%s\n' "$want" | grep -Eq '^[a-f0-9]{64}$' || die "invalid SHA-256 for $file"
+
+fetch_url "$TMP/$file" "$url" || die "could not download $url"
+got=$(sha256 "$TMP/$file")
+[ "$got" = "$want" ] || die "$file: checksum $got, expected $want"
+say "$file: checksum OK"
+if [ -n "$asset_signature" ]; then
+	verify "$TMP/$file" "$asset_signature"
+fi
+if [ -z "$openssl3" ]; then
+	say "WARNING: release signature was not verified. The SHA-256 checksum passed. To verify signatures, install OpenSSL 3 ($PKG $OPENSSL_PACKAGE) and rerun the installer." >&2
+fi
 
 mkdir -p "$TMP/x"
 tar -xzf "$TMP/$file" -C "$TMP/x" compat.json bin share
@@ -242,7 +312,9 @@ fi
 
 # ---- install ----
 
-if [ -n "$no_service" ]; then
+if [ -n "$no_service" ] && [ -n "$dry" ]; then
+	step "Would install $rel in $DATA/versions and link $BINDIR/switchboard (--no-service)"
+elif [ -n "$no_service" ]; then
 	step "Installing the files (--no-service)"
 	dir="$DATA/versions/$rel"
 	mkdir -p "$dir"

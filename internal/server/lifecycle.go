@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net"
 	"net/http"
 	"runtime"
@@ -15,6 +16,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"switchboard/internal/host"
 	"switchboard/internal/version"
 )
 
@@ -75,6 +77,7 @@ type lifecycle struct {
 	lastTick atomic.Int64 // UnixNano when Run last finished a Tick
 
 	mu     sync.Mutex
+	main   Check
 	checks []func() Check   // the caller's own (listeners)
 	probes map[string]probe // the slow checks' last results
 	flying map[string]bool  // a probe in progress, by name
@@ -120,6 +123,7 @@ func (s *Server) Health() Health {
 	s.life.mu.Lock()
 	own := append([]func() Check(nil), s.life.checks...)
 	tmax := s.life.tmax
+	main := s.life.main
 	s.life.mu.Unlock()
 	if tmax == 0 {
 		tmax = TickMaxAge
@@ -160,12 +164,26 @@ func (s *Server) Health() Health {
 	if _, ok := s.cfg.Host.(tmuxPinger); ok {
 		cs = append(cs, s.probeResult("tmux"))
 	}
+	if main.Name != "" {
+		cs = append(cs, main)
+	} else if s.cfg.MainJail != nil {
+		cs = append(cs, Check{Name: "main_backend", OK: true, Detail: "selected on the next Main start"})
+	}
 	if s.cfg.Sandbox != nil {
 		if _, ok := s.cfg.Sandbox.(dockerPinger); ok {
-			cs = append(cs, s.probeResult("docker"))
+			docker := s.probeResult("docker")
+			if s.cfg.MainJail != nil && !docker.OK {
+				docker.OK, docker.Value = true, "unavailable"
+			}
+			cs = append(cs, docker)
 		} else {
 			cs = append(cs, Check{Name: "docker", OK: true, Detail: "this sandbox has no check"})
 		}
+	}
+
+	if worker := s.probeResult("container_workers"); s.cfg.MainJail != nil {
+		worker.OK = true // Container workers are optional for server health.
+		cs = append(cs, worker)
 	}
 
 	n := runtime.NumGoroutine()
@@ -196,6 +214,16 @@ func (s *Server) Health() Health {
 		}
 	}
 	return h
+}
+
+func (s *Server) recordMainBackend(backend string, err error) {
+	c := Check{Name: "main_backend", OK: true, Value: backend, Detail: "last selected: " + backend}
+	if err != nil {
+		c.Value, c.Detail = "held", err.Error()
+	}
+	s.life.mu.Lock()
+	s.life.main = c
+	s.life.mu.Unlock()
 }
 
 // registryCheck says the registry is loaded, and fails when the server's
@@ -248,7 +276,11 @@ func (s *Server) probeResult(name string) Check {
 
 // probeLoop runs the slow checks now and every probeEvery until ctx ends.
 func (s *Server) probeLoop(ctx context.Context) {
-	t := time.NewTicker(probeEvery)
+	every := probeEvery
+	if sandbox, ok := s.cfg.Sandbox.(host.Sandbox); ok && sandbox.Linux {
+		every = 5 * time.Second
+	}
+	t := time.NewTicker(every)
 	defer t.Stop()
 	for {
 		s.probeOnce()
@@ -299,6 +331,46 @@ func (s *Server) probeOnce() {
 			}
 			return Check{Name: "docker", OK: true, Detail: "docker " + v}
 		})
+	}
+	if p, ok := s.cfg.Sandbox.(host.Sandbox); ok && p.Linux {
+		run("container_workers", func() Check {
+			check := Check{Name: "container_workers", OK: true, Detail: "Linux worker firewall active", Value: "ready"}
+			if err := p.CheckLinuxWorkerFirewall(); err != nil {
+				check.Detail, check.Value = err.Error(), "held"
+				s.containLinuxWorkers(p.RemoveLinuxWorker)
+			}
+			return check
+		})
+	}
+}
+
+// containLinuxWorkers closes only the registered Linux worker containers
+// when the runtime firewall check fails. Their terminal history stays
+// eligible for ordinary recovery once the firewall is verified again.
+func (s *Server) containLinuxWorkers(remove func(name string) error) {
+	s.mu.Lock()
+	var workers []Session
+	for _, sess := range s.reg.Sessions {
+		def := s.cfg.Agents[sess.Agent]
+		if sess.live() && sess.Machine == "" && sess.Container != "" && sess.MainBackend == "" && (def == nil || !def.IsMain()) {
+			workers = append(workers, *sess)
+		}
+	}
+	s.mu.Unlock()
+	for _, worker := range workers {
+		if err := remove(worker.Container); err != nil {
+			slog.Warn("isolating Linux worker after firewall check failed", "session", worker.ID, "err", err)
+			continue
+		}
+		s.mu.Lock()
+		sess, err := s.findLocked(worker.ID)
+		if err == nil && sess.live() && sess.Container == worker.Container {
+			sess.containerRemoved = true
+			_ = s.hostFor(sess).Kill(sess.Terminal)
+			s.endSession(sess, SessLost, "", TaskLost, "Linux worker firewall could not be verified")
+			s.saveLocked()
+		}
+		s.mu.Unlock()
 	}
 }
 
