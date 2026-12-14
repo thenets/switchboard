@@ -55,11 +55,13 @@ type ActionRequest struct {
 	// Label names the target for people ("#docs", "a task on vita");
 	// Title is the card's question ("Close #docs?") and Detail what
 	// approving does.
-	Label  string    `json:"label"`
-	Title  string    `json:"title"`
-	Detail string    `json:"detail,omitempty"`
-	Why    string    `json:"why,omitempty"`
-	Asked  time.Time `json:"asked"`
+	Label   string                `json:"label"`
+	Title   string                `json:"title"`
+	Detail  string                `json:"detail,omitempty"`
+	Why     string                `json:"why,omitempty"`
+	Asked   time.Time             `json:"asked"`
+	Members []ProjectReviewAction `json:"members,omitempty"`
+	Expires *time.Time            `json:"expires,omitempty"`
 }
 
 // verb is what approving it does, as a spoken phrase: "closing #docs".
@@ -263,6 +265,7 @@ func (s *Server) Requests() []ActionRequest {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.pruneRequestsLocked()
+	s.expireProjectTasksLocked()
 	s.expireProjectRequestsLocked()
 	out := []ActionRequest{}
 	for _, sess := range s.reg.Sessions {
@@ -276,9 +279,12 @@ func (s *Server) Requests() []ActionRequest {
 		out = append(out, *r)
 	}
 	for _, p := range s.projectApprovals {
-		if s.projectRequestValidLocked(p) == nil {
+		if !isProjectReview(p) && s.projectRequestValidLocked(p) == nil {
 			out = append(out, p.card)
 		}
+	}
+	for id, group := range s.projectReviewsLocked() {
+		out = append(out, s.projectReviewCardLocked(id, group))
 	}
 	sort.SliceStable(out, func(i, j int) bool { return out[i].Asked.Before(out[j].Asked) })
 	return out
@@ -339,8 +345,8 @@ func (s *Server) answerAction(id string, allow, voice bool, device string) (Acti
 	s.mu.Lock()
 	if p := s.projectApprovals[id]; p != nil {
 		defer s.mu.Unlock()
-		if voice {
-			return ActionRequest{}, errors.New("select the exact project action")
+		if voice || isProjectReview(p) {
+			return ActionRequest{}, errors.New("select the exact project action on screen")
 		}
 		return s.answerProjectLocked(p, allow, false, device)
 	}
@@ -467,6 +473,11 @@ func (s *Server) CancelTask(id string) (Task, error) {
 	if !t.open() {
 		s.mu.Unlock()
 		return Task{}, fmt.Errorf("task %s is already %s", t.ID, t.Status)
+	}
+	if t.ProjectScope != nil {
+		defer s.mu.Unlock()
+		s.closeProjectTaskLocked(t, TaskFailed, noteCancelled)
+		return t.sharedProjectTask(), nil
 	}
 	if t.ProjectJob != nil {
 		err := s.cancelProjectJobLocked(t, noteCancelled)

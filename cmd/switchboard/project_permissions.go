@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"time"
 
 	"switchboard/internal/client"
 	"switchboard/internal/server"
@@ -39,8 +40,65 @@ func cmdProjectRules(args []string) error {
 	}
 }
 
+func cmdProjectTask(args []string) error {
+	if len(args) != 2 {
+		return errors.New("usage: switchboard project-task open WORKER | finish TASK")
+	}
+	ref := url.PathEscape(args[1])
+	var path string
+	switch args[0] {
+	case "open":
+		path = "/sessions/" + ref + "/project-tasks"
+	case "finish":
+		path = "/project-tasks/" + ref + "/finish"
+	default:
+		return errors.New("usage: switchboard project-task open WORKER | finish TASK")
+	}
+	var t server.ProjectTask
+	if err := api().Do("POST", path, nil, &t); err != nil {
+		return err
+	}
+	return json.NewEncoder(os.Stdout).Encode(t)
+}
+
+func cmdProjectGrants(args []string) error {
+	const path = "/project-permissions/grants"
+	switch {
+	case len(args) == 0 || len(args) == 1 && args[0] == "list":
+		var grants []server.ProjectGrant
+		if err := api().Do("GET", path, nil, &grants); err != nil {
+			return err
+		}
+		if len(grants) == 0 {
+			fmt.Println("No remembered project permissions.")
+		}
+		for _, g := range grants {
+			fmt.Printf("%s  %s %s · %s · worker %s · task %s · ends with the task or at %s\n",
+				g.ID, g.Tool, g.Target, g.Project, g.Worker, g.Task, g.Expires.Local().Format(time.RFC3339))
+		}
+		return nil
+	case len(args) == 2 && args[0] == "revoke":
+		return api().Do("DELETE", path+"/"+url.PathEscape(args[1]), nil, nil)
+	default:
+		return errors.New("usage: switchboard project-grants [list | revoke ID]")
+	}
+}
+
 func cmdProjectAction(args []string) error {
 	var t server.Task
+	if len(args) > 0 && args[0] == "task" {
+		if len(args) != 5 {
+			return errors.New("usage: switchboard project-action task TASK OPERATION read|remove TARGET")
+		}
+		in := struct {
+			Operation string               `json:"operation"`
+			Action    server.ProjectAction `json:"action"`
+		}{Operation: args[2], Action: projectActionArgs(args[3:])}
+		if err := api().Do("POST", "/project-tasks/"+url.PathEscape(args[1])+"/actions", in, &t); err != nil {
+			return err
+		}
+		return json.NewEncoder(os.Stdout).Encode(t)
+	}
 	if len(args) > 0 && args[0] == "retry" {
 		if len(args) < 4 || len(args) > 6 {
 			return errors.New("usage: switchboard project-action retry BLOCKED_TASK TOOL TARGET [CONTENT [BEFORE]]")

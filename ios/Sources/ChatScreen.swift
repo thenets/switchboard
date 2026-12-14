@@ -719,6 +719,17 @@ struct ChatScreen: View {
     /// Another request of main's ("Close #docs?", "Delete #old?"): the
     /// same card as a stop request, Allow / Not now.
     @ViewBuilder private func actionAskRows(_ r: ActionRequest) -> some View {
+        if r.isProjectReview {
+            ProjectReviewRows(review: r, answering: answering) { allow, remember in
+                await answerProjectReview(r, allow: allow, remember: remember)
+            }
+            .id(r.id)
+        } else {
+            individualActionRows(r)
+        }
+    }
+
+    private func individualActionRows(_ r: ActionRequest) -> some View {
         VStack(alignment: .leading, spacing: 0) {
             NeedsRow(title: ActionRequests.title(r)) {}
             if r.isEnrollment || r.isProjectPermission {
@@ -772,9 +783,9 @@ struct ChatScreen: View {
             // SB_MAIN_DEMO (screenshots, UI tests): the 08:15 call's main
             // chat from sample tasks; nothing is asked of the server.
             #if DEBUG
-            if stage == "approvals" {
+            if stage == "approvals" || stage == "project-review" {
                 lines = ChatDemo.answers("long")
-                actions = ChatDemo.pendingApprovals
+                actions = stage == "project-review" ? [ChatDemo.projectReview] : ChatDemo.pendingApprovals
             } else {
                 lines = stage == "arrivals" ? ChatDemo.arrivals(arrivals) : ChatDemo.answers(stage)
             }
@@ -852,6 +863,19 @@ struct ChatScreen: View {
         }
     }
 
+    private func answerProjectReview(_ review: ActionRequest, allow: Bool, remember: String?) async {
+        answering = true
+        defer { answering = false }
+        do {
+            try await api.answerProjectReview(review, allow: allow, remember: remember)
+            actions.removeAll { $0.id == review.id }
+            await load()
+        } catch {
+            await load()
+            self.error = error.localizedDescription
+        }
+    }
+
     private func answerAction(_ id: String, _ allow: Bool) async {
         answering = true
         defer { answering = false }
@@ -885,6 +909,49 @@ struct ChatScreen: View {
         } catch {
             self.error = error.localizedDescription
         }
+    }
+}
+
+private struct ProjectReviewRows: View {
+    let review: ActionRequest
+    let answering: Bool
+    let answer: (Bool, String?) async -> Void
+    @State private var remember: String?
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: Theme.space8) {
+            NeedsRow(title: ActionRequests.title(review)) {}
+            Text(verbatim: ActionRequests.card(review))
+                .font(.footnote)
+                .fixedSize(horizontal: false, vertical: true)
+            if let members = review.members, !members.isEmpty {
+                ForEach(members) { action in
+                    Text(verbatim: "\(action.tool) \(action.target)")
+                        .font(.footnote.monospaced())
+                        .textSelection(.enabled)
+                }
+                Picker("Remember a read", selection: $remember) {
+                    Text("None").tag(String?.none)
+                    ForEach(members) { action in
+                        Text(verbatim: action.target).tag(Optional(action.id))
+                    }
+                }
+                .accessibilityIdentifier("project-review-remember")
+                if let expiry = ServerTime.parse(review.expires) {
+                    Text("Remembered reads expire when the task ends or at \(expiry.formatted(date: .abbreviated, time: .shortened)).")
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                }
+                QuickReplies(options: [(members.count == 1 ? "Allow read" : "Allow all reads", true),
+                                       (members.count == 1 ? "Deny read" : "Deny all reads", false)],
+                             busy: answering) { allow in
+                    await answer(allow, allow ? remember : nil)
+                }
+                .padding(.top, Theme.space8)
+            }
+        }
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("actionAsk-\(review.id)")
     }
 }
 
@@ -1612,6 +1679,15 @@ extension ChatDemo {
                       label: "#docs", title: "Archive #docs?", detail: nil,
                       why: nil, asked: nil)
     ]
+
+    static let projectReview = ActionRequest(
+        id: "review-example", kind: "worker.permission.review", target: "t-example",
+        label: "Docs", title: "Allow 2 project file reads?", detail: "Project example · Worker Docs · Task t-example",
+        why: "This project task requests your approval to read the listed files.", asked: nil,
+        members: [ProjectReviewAction(id: "r-one", tool: "read", target: "docs/setup.md"),
+                  ProjectReviewAction(id: "r-two", tool: "read", target: "docs/usage.md")],
+        expires: ISO8601DateFormatter().string(from: Date().addingTimeInterval(1800))
+    )
 
     static func arrivals(_ count: Int) -> [ChatLine] {
         var rows = answers("long")

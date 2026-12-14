@@ -38,7 +38,8 @@ export function harnessesArgs(machine) {
   return args;
 }
 
-export function projectActionArgs(destination, ref, { tool, target, content, before }) {
+export function projectActionArgs(destination, ref, { tool, target, content, before, operation }) {
+  if (destination === "task") return ["project-action", "task", ref, operation, tool, target];
   const args = ["project-action", destination, ref, tool, target];
   if (content !== undefined || before !== undefined) args.push(content ?? "");
   if (before !== undefined) args.push(before);

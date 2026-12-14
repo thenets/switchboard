@@ -119,3 +119,10 @@ test("Main submits an explicit typed rewrite with the blocked task ID and litera
   assert.deepEqual(projectActionArgs("worker", "worker-id", { tool: "read", target: "notes.md" }),
     ["project-action", "worker", "worker-id", "read", "notes.md"]);
 });
+
+test("project task reads have distinct operation IDs", () => {
+  assert.deepEqual(projectActionArgs("task", "t-parent", { tool: "read", target: "README.md", operation: "read-first" }),
+    ["project-action", "task", "t-parent", "read-first", "read", "README.md"]);
+  assert.deepEqual(projectActionArgs("task", "t-parent", { tool: "read", target: "README.md", operation: "read-again" }),
+    ["project-action", "task", "t-parent", "read-again", "read", "README.md"]);
+});

@@ -70,6 +70,34 @@ restart requires a fresh request ID. Protected state access, broad deletes,
 credential retrieval, pushes, arbitrary network access and production data
 operations have no supported execution boundary and are blocked.
 
+On a standalone verified project worker, choose a project task to review
+several file reads together. Each read needs its own standing rule. Pending
+approvals shows every file and offers one decision for that list. You can
+remember one exact read when approving the list. The same worker and
+submitting device can repeat that read during the task as long as the
+standing rule and approved file version still match. The permission expires
+when the task ends, after thirty minutes, or when the worker or server stops.
+Revoke it in **Project permissions → Remembered reads**, or use
+`switchboard project-grants list` and `switchboard project-grants revoke ID`.
+A read review needs an explicit on-screen or CLI decision. Removals still
+have their own individual requests within a project task.
+
+Open a task with `switchboard project-task open WORKER` and use the returned
+task ID to queue reads. Give each new action a distinct operation ID and
+reuse it if you need to retry a submission with an uncertain outcome.
+
+```sh
+switchboard project-action task TASK setup read docs/setup.md
+switchboard project-action task TASK usage read docs/usage.md
+switchboard requests
+switchboard requests approve-group REVIEW FIRST_MEMBER SECOND_MEMBER --remember FIRST_MEMBER
+switchboard project-task finish TASK
+```
+
+Use the review and member IDs shown by `switchboard requests`, in displayed
+order. Use `deny-group` to deny the list, or omit `--remember` to approve the
+current requests only.
+
 A blocked file action can offer a typed rewrite. Supported offers are an
 exact project-relative spelling of an in-project path with a standing rule,
 or an authorized read to inspect the file before editing. Policy and audit

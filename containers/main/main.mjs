@@ -157,17 +157,32 @@ const tools = [
     "Send a task to a worker. It is delivered when the worker is idle; the result comes back later as a [switchboard event]. Make the task specific and self-contained.",
     { session: z.string().describe("worker id or name"), text: z.string() },
     async ({ session, text }) => result(await sb("send", session, "--no-wait", "--", text))),
+  tool("open_project_task",
+    "Open a project task on an approved standalone verified worker when Luiz asks to review several file reads together. Use its task ID with run_project_action. Luiz sees the exact list before answering. Any permission he chooses to remember expires when you finish this task or after thirty minutes.",
+    { worker: z.string().describe("verified project worker ID or name") },
+    async ({ worker }) => result(await sb("project-task", "open", worker))),
+  tool("finish_project_task",
+    "Finish your project task when the owner's work is complete. Any held actions and remembered permissions expire immediately.",
+    { id: z.string().describe("project task ID from open_project_task") },
+    async ({ id }) => result(await sb("project-task", "finish", id))),
   tool("run_project_action",
-    "Queue one verified local action on a channel or an existing worker. Use project-relative paths. Supported tools are read, write (create a missing file), edit (replace one exact fragment), go.test, go.build, and remove (always requires Luiz to approve). Each needs a standing rule Luiz manages on his phone or CLI. The project root target for Go tests and builds is a single dot. Send only source text in content or before. Use project_action_result with the returned task ID.",
+    "Queue one verified local action on a channel, an existing worker, or a project task. Use a project task only for read or remove. Assign each intentional action within that task a unique operation ID and reuse that ID when retrying an uncertain submission. Use project-relative paths. Supported tools are read, write (create a missing file), edit (replace one exact fragment), go.test, go.build, and remove (always requires Luiz to approve). Each needs a standing rule Luiz manages on his phone or CLI. The project root target for Go tests and builds is a single dot. Send only source text in content or before. Use project_action_result with the returned task ID.",
     {
-      destination: z.enum(["channel", "worker"]),
-      ref: z.string().describe("channel or worker ID or name"),
+      destination: z.enum(["channel", "worker", "task"]),
+      ref: z.string().describe("channel or worker ID or name, or the ID from open_project_task"),
+      operation: z.string().optional().describe("required unique operation ID for an action on a project task"),
       tool: projectTools,
       target: z.string(),
       content: z.string().optional(),
       before: z.string().optional(),
     },
-    async ({ destination, ref, ...action }) => result(await sb(...projectActionArgs(destination, ref, action)))),
+    async ({ destination, ref, ...action }) => {
+      if (destination === "task" && (!action.operation || !["read", "remove"].includes(action.tool)
+        || action.content !== undefined || action.before !== undefined)) {
+        return result("error: a project task action requires an operation ID, read or remove, and a target");
+      }
+      return result(await sb(...projectActionArgs(destination, ref, action)));
+    }),
   tool("retry_project_action",
     "Submit the exact rewrite offered for a blocked project action. Use only when Luiz requests that retry in a new owner turn. Use the blocked task ID and the offered tool and target. For a path correction to a write or edit, send the same content or before text. The server checks the new request and reports its own task ID.",
     {

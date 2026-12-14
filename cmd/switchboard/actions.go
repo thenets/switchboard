@@ -5,8 +5,10 @@ import (
 	"fmt"
 	"net/url"
 	"os"
+	"slices"
 	"strings"
 	"text/tabwriter"
+	"time"
 
 	"switchboard/internal/server"
 )
@@ -53,6 +55,12 @@ func cmdRequests(args []string) error {
 	if len(args) == 2 && (args[0] == "approve" || args[0] == "deny") {
 		return answerRequest(args[0], args[1])
 	}
+	if len(args) >= 3 && (args[0] == "approve-group" || args[0] == "deny-group") {
+		return answerProjectReview(args)
+	}
+	if len(args) != 0 {
+		return fmt.Errorf("usage: switchboard requests [approve|deny ID | approve-group|deny-group REVIEW MEMBER... [--remember MEMBER]]")
+	}
 	var rs []server.ActionRequest
 	if err := api().Do("GET", "/requests", nil, &rs); err != nil {
 		return err
@@ -65,15 +73,51 @@ func cmdRequests(args []string) error {
 	fmt.Fprintln(tw, "REQUEST\tKIND\tASKED\tQUESTION\tWHY\tDETAIL")
 	for _, r := range rs {
 		detail, why := "", clip(r.Why, 50)
-		if r.Kind == server.ActProjectPermission {
+		if r.Kind == server.ActProjectPermission || r.Kind == server.ActProjectReview {
 			detail, why = r.Detail, r.Why
 			if r.Advisory != nil {
 				detail += fmt.Sprintf(" Advisory risk: %s. %s", r.Advisory.Level, r.Advisory.Reason)
 			}
 		}
 		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\n", r.ID, r.Kind, r.Asked.Local().Format("Jan 2 15:04"), r.Title, why, detail)
+		for _, m := range r.Members {
+			fmt.Fprintf(tw, "  %s\t%s\t\t%s\n", m.ID, m.Tool, m.Target)
+		}
+		if r.Expires != nil {
+			fmt.Fprintf(tw, "  Remembered permissions end with the task or at %s.\n", r.Expires.Local().Format(time.RFC3339))
+		}
 	}
 	return tw.Flush()
+}
+
+func answerProjectReview(args []string) error {
+	verb := strings.TrimSuffix(args[0], "-group")
+	usage := fmt.Errorf("usage: switchboard requests %s REVIEW MEMBER... [--remember MEMBER]", args[0])
+	members := args[2:]
+	remember := ""
+	if len(members) >= 3 && members[len(members)-2] == "--remember" {
+		remember = members[len(members)-1]
+		members = members[:len(members)-2]
+		if verb != "approve" || !slices.Contains(members, remember) {
+			return usage
+		}
+	}
+	if strings.HasPrefix(args[1], "-") || slices.ContainsFunc(members, func(member string) bool {
+		return member == "" || strings.HasPrefix(member, "-")
+	}) {
+		return usage
+	}
+	in := server.ProjectReviewDecision{Members: members, Remember: remember}
+	var r server.ActionRequest
+	if err := api().Do("POST", "/project-permissions/reviews/"+url.PathEscape(args[1])+"/"+verb, in, &r); err != nil {
+		return err
+	}
+	fmt.Printf("%s: %d project file reads\n", verb, len(r.Members))
+	if in.Remember != "" && r.Expires != nil {
+		fmt.Printf("Remembered %s until the task ends or at %s. Manage with switchboard project-grants.\n",
+			in.Remember, r.Expires.Local().Format(time.RFC3339))
+	}
+	return nil
 }
 
 func answerRequest(verb, id string) error {

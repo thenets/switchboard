@@ -7,7 +7,25 @@ struct ProjectPermissionRule: Codable, Identifiable, Sendable {
     let target: String
 }
 
+struct RememberedProjectPermission: Decodable, Identifiable, Sendable {
+    let id: String
+    let task: String
+    let worker: String
+    let project: String
+    let tool: String
+    let target: String
+    let expires: String
+}
+
 extension API {
+    func rememberedProjectPermissions() async throws -> [RememberedProjectPermission] {
+        try await call("GET", "/project-permissions/grants")
+    }
+
+    func revokeRememberedProjectPermission(_ grant: RememberedProjectPermission) async throws {
+        let _: EmptyReply = try await call("DELETE", "/project-permissions/grants/\(grant.id)")
+    }
+
     func projectPermissionRules() async throws -> [ProjectPermissionRule] {
         try await call("GET", "/project-permissions/rules")
     }
@@ -25,6 +43,7 @@ struct ProjectPermissionsSheet: View {
     let api: API
     @Environment(\.dismiss) private var dismiss
     @State private var rules: [ProjectPermissionRule] = []
+    @State private var remembered: [RememberedProjectPermission] = []
     @State private var projects: [ProjectFolder] = []
     @State private var project = ""
     @State private var tool = "read"
@@ -55,6 +74,27 @@ struct ProjectPermissionsSheet: View {
                     Text("Standing rules")
                 } footer: {
                     Text("A rule applies to one project, action and target. Removing a file still requires your approval.")
+                }
+                Section("Remembered reads") {
+                    if remembered.isEmpty {
+                        Text("No remembered reads").foregroundStyle(.secondary)
+                    }
+                    ForEach(remembered) { grant in
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text(verbatim: "\(grant.tool) \(grant.target)")
+                            Text(verbatim: "\(grant.project) · Worker \(grant.worker) · Task \(grant.task)")
+                                .font(.footnote).foregroundStyle(.secondary)
+                            if let expiry = ServerTime.parse(grant.expires) {
+                                Text("Expires when the task ends or at \(expiry.formatted(date: .abbreviated, time: .shortened)).")
+                                    .font(.footnote).foregroundStyle(.secondary)
+                            }
+                            Button("Revoke remembered read", role: .destructive) {
+                                Task { await change { try await api.revokeRememberedProjectPermission(grant) } }
+                            }
+                            .buttonStyle(.borderless)
+                            .disabled(busy)
+                        }
+                    }
                 }
                 Section("Add a rule") {
                     Picker("Project", selection: $project) {
@@ -104,6 +144,7 @@ struct ProjectPermissionsSheet: View {
         do {
             try await operation()
             rules = try await api.projectPermissionRules()
+            remembered = (try? await api.rememberedProjectPermissions()) ?? []
         } catch {
             self.error = error.localizedDescription
         }

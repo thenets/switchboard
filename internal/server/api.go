@@ -102,6 +102,48 @@ func (s *Server) Handler() http.Handler {
 		reply(w, t, err)
 	})
 	handle("POST /project-actions/{id}/rewrite", drive, s.serveProjectRewrite)
+	handle("POST /sessions/{id}/project-tasks", drive, func(w http.ResponseWriter, r *http.Request) {
+		t, err := s.openProjectTask(r.PathValue("id"), callerOf(r))
+		reply(w, t, err)
+	})
+	handle("POST /project-tasks/{id}/finish", drive, func(w http.ResponseWriter, r *http.Request) {
+		t, err := s.finishProjectTask(r.PathValue("id"), callerOf(r))
+		reply(w, t, err)
+	})
+	handle("POST /project-tasks/{id}/actions", drive, func(w http.ResponseWriter, r *http.Request) {
+		var in struct {
+			Operation string              `json:"operation"`
+			Action    *projectActionInput `json:"action"`
+		}
+		if !decode(w, r, &in) {
+			return
+		}
+		if in.Action == nil {
+			reply(w, nil, errProjectInput)
+			return
+		}
+		t, err := s.queueScopedProjectJob(r.PathValue("id"), in.Operation, ProjectAction(*in.Action), callerOf(r))
+		replyProjectAction(w, t, err)
+	})
+	handle("GET /project-permissions/grants", owner, func(w http.ResponseWriter, r *http.Request) {
+		grants, err := s.ProjectGrants(callerOf(r))
+		reply(w, grants, err)
+	})
+	handle("DELETE /project-permissions/grants/{id}", owner, func(w http.ResponseWriter, r *http.Request) {
+		reply(w, ok(), s.revokeProjectGrant(r.PathValue("id"), callerOf(r)))
+	})
+	handle("POST /project-permissions/reviews/{id}/{decision}", owner, func(w http.ResponseWriter, r *http.Request) {
+		decision := r.PathValue("decision")
+		if decision != "approve" && decision != "deny" {
+			reply(w, nil, errors.New("choose approve or deny for the reviewed actions"))
+			return
+		}
+		var in ProjectReviewDecision
+		if decode(w, r, &in) {
+			card, err := s.answerProjectReview(r.PathValue("id"), in, decision == "approve", callerOf(r))
+			reply(w, card, err)
+		}
+	})
 	handle("GET /vocab", owner, s.serveVocab)
 	handle("POST /vocab/fixes", owner, s.serveVocabFix)
 	handle("DELETE /vocab/fixes", owner, s.serveVocabFix)
@@ -779,7 +821,7 @@ func (s *Server) Handler() http.Handler {
 		}
 		if caller.Role != auth.Owner {
 			// A task's step approvals are about a channel's work: Luiz's.
-			all = slices.DeleteFunc(all, func(q ActionRequest) bool { return q.Kind == ActApproveStep })
+			all = slices.DeleteFunc(all, func(q ActionRequest) bool { return q.Kind == ActApproveStep || q.Kind == ActProjectReview })
 		}
 		reply(w, all, nil)
 	})

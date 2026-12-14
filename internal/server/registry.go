@@ -164,6 +164,8 @@ type Task struct {
 	Started           *time.Time  `json:"started,omitempty"`
 	Ended             *time.Time  `json:"ended,omitempty"`
 
+	ProjectScope *projectTaskScope `json:"project_scope,omitempty"`
+
 	// Channel tasks (channels.go). A channel task waits in its channel's
 	// queue without a session until the dispatcher gives it one.
 	Channel   string `json:"channel,omitempty"`

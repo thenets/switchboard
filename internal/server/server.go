@@ -236,6 +236,7 @@ type Server struct {
 	// at the end of the Tick (goodbye.go). Under mu.
 	pendingEnds         []pendingEnd
 	projectApprovals    map[string]*projectApproval
+	projectGrants       map[string]projectGrant
 	projectGoRunning    bool
 	projectRiskInFlight int // under mu
 }
@@ -280,7 +281,7 @@ func New(cfg Config) (*Server, error) {
 		acks: map[string]string{}, activity: map[string]string{},
 		journals: map[string]*native.Journal{}, folders: map[string]native.Adapter{},
 		diag:             diag.NewStore(filepath.Join(cfg.StateDir, "diag")),
-		projectApprovals: map[string]*projectApproval{}}
+		projectApprovals: map[string]*projectApproval{}, projectGrants: map[string]projectGrant{}}
 	if err := s.initVocab(); err != nil {
 		return nil, err
 	}
@@ -1499,6 +1500,7 @@ func (s *Server) Tick() {
 		s.quarantineLegacyMainLocked(sess)
 	}
 	s.plansLocked(now)
+	s.expireProjectTasksLocked()
 	s.dispatchStandaloneProjectJobsLocked(now)
 	launches := s.dispatchLocked(now)
 	if s.reg.Seq != before || s.dirty {
@@ -1817,7 +1819,7 @@ func (s *Server) findLocked(ref string) (*Session, error) {
 // holds its own jobs even when they were addressed to an existing worker.
 func (s *Server) runningTaskLocked(sessionID string) *Task {
 	for _, t := range s.reg.Tasks {
-		if t.ProjectJob == nil && t.Session == sessionID && (t.Status == TaskRunning || t.Status == TaskWaiting) {
+		if t.ProjectJob == nil && t.ProjectScope == nil && t.Session == sessionID && (t.Status == TaskRunning || t.Status == TaskWaiting) {
 			return t
 		}
 	}
@@ -1825,6 +1827,13 @@ func (s *Server) runningTaskLocked(sessionID string) *Task {
 }
 
 func (s *Server) finishLocked(t *Task, status, reply, note string) {
+	if t.ProjectScope != nil {
+		for id, grant := range s.projectGrants {
+			if grant.Task == t.ID {
+				delete(s.projectGrants, id)
+			}
+		}
+	}
 	if t.ProjectJob != nil {
 		t.ProjectJob.Content, t.ProjectJob.Before = nil, nil
 		if status == TaskFailed || status == TaskLost {
@@ -1846,7 +1855,7 @@ func (s *Server) finishLocked(t *Task, status, reply, note string) {
 	s.watchdogTaskEndedLocked(t)
 	if sess, err := s.findLocked(t.Session); err == nil {
 		sess.ActiveAt = now
-		if t.ProjectJob == nil {
+		if t.ProjectJob == nil && t.ProjectScope == nil {
 			s.maybeTitleLocked(sess)
 		}
 	}

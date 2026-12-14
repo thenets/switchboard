@@ -75,6 +75,8 @@ type projectJob struct {
 	Action      ProjectAction   `json:"action"`
 	Worker      string          `json:"worker"`
 	Actor       string          `json:"actor,omitempty"`
+	Parent      string          `json:"parent,omitempty"`
+	Operation   string          `json:"operation,omitempty"`
 	DispatchKey string          `json:"dispatch_key,omitempty"`
 	Rewrite     *projectRewrite `json:"rewrite,omitempty"`
 	Content     []byte          `json:"-"`
@@ -96,6 +98,8 @@ type projectLocation struct{ project, dir string }
 type projectAudit struct {
 	Time     time.Time `json:"time"`
 	Request  string    `json:"request"`
+	Parent   string    `json:"parent,omitempty"`
+	Review   string    `json:"review,omitempty"`
 	Worker   string    `json:"worker,omitempty"`
 	Project  string    `json:"project,omitempty"`
 	Task     string    `json:"task,omitempty"`
@@ -339,6 +343,13 @@ func (s *Server) SetProjectRule(in ProjectRule, revoke bool, c auth.Caller) (Pro
 		_ = s.auditProject(audit)
 		return ProjectRule{}, errors.New("the project rule could not be saved")
 	}
+	if revoke {
+		for id, grant := range s.projectGrants {
+			if grant.rule == in.ID {
+				delete(s.projectGrants, id)
+			}
+		}
+	}
 	return in, nil
 }
 
@@ -415,6 +426,10 @@ func (s *Server) queueProjectJob(ref string, channel bool, a ProjectAction, c au
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	return s.queueProjectJobLocked(ref, channel, a, c, "", "")
+}
+
+func (s *Server) queueProjectJobLocked(ref string, channel bool, a ProjectAction, c auth.Caller, parent, operation string) (Task, error) {
 	t := &Task{ID: newProjectID("t"), Origin: OriginMain, Status: TaskQueued, Created: s.now(), MainTurn: c.MainTurn, MainOp: c.MainOp}
 	if c.Role == auth.Owner {
 		t.Origin = OriginLuiz
@@ -436,7 +451,7 @@ func (s *Server) queueProjectJob(ref string, channel bool, a ProjectAction, c au
 		}
 		t.Session, worker = sess.ID, sess.ID
 	}
-	t.ProjectJob = &projectJob{Worker: worker, Actor: c.Device}
+	t.ProjectJob = &projectJob{Worker: worker, Actor: c.Device, Parent: parent, Operation: operation}
 	blockInput := func() (Task, error) {
 		if err := s.auditProject(t.projectAudit(t.ID, "", "block", "", errProjectInput.Error())); err != nil {
 			return Task{}, err
@@ -446,7 +461,7 @@ func (s *Server) queueProjectJob(ref string, channel bool, a ProjectAction, c au
 	if !projectActionBodyValid(a) {
 		return blockInput()
 	}
-	if c.MainTurn != "" {
+	if c.MainTurn != "" && parent == "" {
 		// Names and IDs reach the same destination. Key the stored intent
 		// after destination resolution, including all arguments.
 		t.ProjectJob.DispatchKey = projectDispatchKey(worker, a)
@@ -469,7 +484,12 @@ func (s *Server) queueProjectJob(ref string, channel bool, a ProjectAction, c au
 		}
 		return Task{}, fmt.Errorf("%w. %s", err, brokerHint)
 	}
-	if owner := s.projectRewriteOwnerLocked(c); owner != "" {
+	if parent != "" {
+		if _, err := s.projectParentLocked(t, where); err != nil {
+			return Task{}, err
+		}
+	}
+	if owner := s.projectRewriteOwnerLocked(c); owner != "" && parent == "" {
 		if scope := projectRewriteScope(where, projectDirectoryIdentity(where.dir)); scope != "" {
 			t.ProjectJob.Rewrite = &projectRewrite{Owner: owner, Scope: scope}
 		}
@@ -520,6 +540,7 @@ func (t *Task) projectAudit(id, project, verdict, rule, reason string) projectAu
 	if t.ProjectJob != nil {
 		a.Device = t.ProjectJob.Actor
 		a.Tool = t.ProjectJob.Action.Tool
+		a.Parent = t.ProjectJob.Parent
 	}
 	return a
 }

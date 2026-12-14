@@ -138,6 +138,12 @@ Requests (the main session asks, Luiz answers; docs/contract.md):
   request withdraw REQUEST                 (main session) drop one of its requests
   requests                                 what waits for Luiz, oldest first
   approve|deny REQUEST --request           answer one (also: requests approve|deny ID)
+  requests approve-group|deny-group REVIEW MEMBER... [--remember MEMBER]
+                                            answer the displayed list of read requests
+  project-grants [list | revoke ID]         review or revoke remembered read permissions
+  project-task open WORKER | finish TASK    open or finish a verified project task
+  project-action task TASK OPERATION read|remove TARGET
+                                            queue an action within a project task
   project-rules [list]                     list your standing project permissions
   project-rules add PROJECT TOOL TARGET    allow an exact target in one project
   project-rules revoke ID                  revoke a standing rule
@@ -324,6 +330,10 @@ func main() {
 		err = cmdRequests(args)
 	case "project-rules":
 		err = cmdProjectRules(args)
+	case "project-task":
+		err = cmdProjectTask(args)
+	case "project-grants":
+		err = cmdProjectGrants(args)
 	case "project-action":
 		err = cmdProjectAction(args)
 	case "resend":

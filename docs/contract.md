@@ -331,6 +331,23 @@ permission checks, with a maximum of two attempts in the chain.
 are owner-only. Single-file removal uses the existing `/requests` surface
 with kind `worker.permission`. See [project actions](security.md#main-dispatched-project-actions-tn-477).
 
+Main or the owner can open a project task on an approved standalone
+verified worker using `POST /sessions/{id}/project-tasks`. The submitting
+device queues individual reads and removals at
+`POST /project-tasks/{id}/actions` with an `operation` ID and an `action`
+object. The operation ID identifies one submission in that task. The
+submitting device can end the task at `POST /project-tasks/{id}/finish`.
+The owner can also cancel the parent task with the usual task action.
+
+The owner receives `worker.permission.review` cards in `GET /requests`.
+Each card lists its members in the order required by
+`POST /project-permissions/reviews/{id}/approve` or `.../deny`.
+The body carries the displayed request IDs in `members` and may name one
+approved member in `remember`. The server rejects an out-of-date list and
+checks the standing rules, file snapshots and task scope before releasing
+results. Active grants are shown by `GET /project-permissions/grants`.
+The owner revokes one using `DELETE /project-permissions/grants/{id}`.
+
 The owner can resend legacy work held because its sender is ambiguous with
 `POST /tasks/{id}/resend` and an optional `{"session":"worker"}` field. It
 copies the stored message to one new direct owner task.

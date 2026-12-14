@@ -36,6 +36,22 @@ final class ChatAnswersUITests: XCTestCase {
         XCTAssertTrue(indicator.waitForExistence(timeout: 5))
     }
 
+    func testProjectReviewShowsEachReadBeforeDecision() {
+        let app = XCUIApplication()
+        app.launchEnvironment = ["SB_OFFLINE": "1", "SB_MAIN_DEMO": "project-review"]
+        app.launch()
+
+        let indicator = app.buttons["chatPendingApprovals"]
+        XCTAssertTrue(indicator.waitForExistence(timeout: 15))
+        indicator.tap()
+        XCTAssertTrue(app.staticTexts["Allow 2 project file reads?"].firstMatch.waitForExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts["read docs/setup.md"].firstMatch.exists)
+        XCTAssertTrue(app.staticTexts["read docs/usage.md"].firstMatch.exists)
+        XCTAssertTrue(app.staticTexts.containing(NSPredicate(format: "label BEGINSWITH %@", "Remembered reads expire")).firstMatch.exists)
+        XCTAssertTrue(app.buttons["quickReply-Allow all reads"].firstMatch.exists)
+        XCTAssertTrue(app.buttons["quickReply-Deny all reads"].firstMatch.exists)
+    }
+
     func testFoldedAnswerOpensOnTap() throws {
         let app = XCUIApplication()
         app.launchEnvironment = ["SB_OFFLINE": "1", "SB_MAIN_DEMO": "newer"]

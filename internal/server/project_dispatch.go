@@ -19,6 +19,16 @@ func (s *Server) projectTaskLocked(t *Task) {
 		return
 	}
 	a := t.ProjectJob.Action
+	if t.ProjectJob.Parent != "" {
+		if _, err := s.projectParentLocked(t, where); err != nil {
+			s.rejectProjectTaskLocked(t, where, err.Error())
+			return
+		}
+		if a.Tool != "read" && a.Tool != "remove" {
+			s.rejectProjectTaskLocked(t, where, errProjectInput.Error())
+			return
+		}
+	}
 	rule, err := s.matchProjectRuleLocked(where, a)
 	if err != nil {
 		s.rejectProjectTaskWithRewriteLocked(t, where, err)
@@ -35,7 +45,7 @@ func (s *Server) projectTaskLocked(t *Task) {
 		s.launches.Go(func() { s.executeProjectGo(t, where, a, rule.ID) })
 		return
 	}
-	root, err := t.openProjectWorkspace(where)
+	root, err := s.openProjectWorkspaceLocked(t, where)
 	if err != nil {
 		s.rejectProjectTaskLocked(t, where, err.Error())
 		return
@@ -63,6 +73,12 @@ func (s *Server) projectTaskLocked(t *Task) {
 			return
 		}
 		if a.Tool == "read" {
+			if t.ProjectJob.Parent != "" {
+				if !s.executeRememberedProjectReadLocked(t, where, rule, version) {
+					s.holdProjectReadLocked(t, where, rule, version)
+				}
+				return
+			}
 			if !s.allowProjectTaskLocked(t, where, rule) {
 				return
 			}
@@ -177,12 +193,17 @@ func projectLabel(path string) string {
 func (s *Server) projectRequestValidLocked(p *projectApproval) error {
 	t := p.task
 	if t.Status != TaskWaiting || t.ProjectJob == nil || t.ProjectJob.Action != p.job.Action ||
-		t.ProjectJob.Worker != p.job.Worker || !s.now().Before(p.card.Asked.Add(projectPromptTTL)) {
+		t.ProjectJob.Worker != p.job.Worker || t.ProjectJob.Actor != p.job.Actor || t.ProjectJob.Parent != p.job.Parent ||
+		!s.now().Before(p.card.Asked.Add(projectPromptTTL)) {
 		return errors.New("this project action request is stale")
 	}
 	where, err := s.projectWhereLocked(t)
 	if err != nil || where != p.where {
 		return errors.New("the worker or project changed while the request was waiting")
+	}
+	if t.ProjectJob.Parent != "" {
+		_, err := s.projectParentLocked(t, where)
+		return err
 	}
 	return nil
 }
@@ -218,7 +239,7 @@ func (s *Server) answerProjectLocked(p *projectApproval, allow, voice bool, devi
 	if rule.ID != p.rule {
 		return drop(errors.New("the rule changed while the request was waiting"))
 	}
-	root, err := p.task.openProjectWorkspace(p.where)
+	root, err := s.openProjectWorkspaceLocked(p.task, p.where)
 	if err != nil {
 		return drop(err)
 	}
@@ -236,7 +257,12 @@ func (s *Server) answerProjectLocked(p *projectApproval, allow, voice bool, devi
 	if err := s.auditProject(audit); err != nil {
 		return p.card, err
 	}
-	err = verifyProjectParent(p.where.dir, p.job.Action.Target, parent)
+	if p.job.Parent != "" {
+		_, err = s.projectParentLocked(p.task, p.where)
+	}
+	if err == nil {
+		err = verifyProjectParent(p.where.dir, p.job.Action.Target, parent)
+	}
 	if err == nil {
 		err = removeProjectFile(parent, base, p.file)
 	}
@@ -260,6 +286,9 @@ func (s *Server) finishProjectRequestLocked(p *projectApproval, verdict, message
 			s.finishLocked(p.task, TaskFailed, "", message)
 		}
 	}
+	if verdict == "allow" && isProjectReview(p) {
+		message = "Approved the project file read."
+	}
 	s.emit(Event{Type: "request.answered", Request: p.card.ID, Status: verdict, Text: message})
 	s.saveLocked()
 }
@@ -276,7 +305,16 @@ func (s *Server) expireProjectRequestsLocked() {
 
 func (s *Server) recoverProjectTasksLocked() {
 	for _, t := range s.reg.Tasks {
+		if t.ProjectScope != nil && t.open() {
+			s.finishLocked(t, TaskLost, "", "The server restarted during the project task.")
+		}
+	}
+	for _, t := range s.reg.Tasks {
 		if t.ProjectJob == nil {
+			continue
+		}
+		if t.ProjectJob.Parent != "" && t.open() {
+			s.rejectProjectTaskLocked(t, projectLocation{}, "the parent project task ended when the server restarted")
 			continue
 		}
 		switch t.Status {
@@ -328,6 +366,9 @@ func (s *Server) projectVoiceLocked(mainID, text string, explicit []string, batc
 		return s.voiceResultLocked(mainID, text, "ambiguous", "Several requests are waiting. Select the request in Pending approvals.")
 	}
 	for id, p := range s.projectApprovals {
+		if isProjectReview(p) {
+			return s.voiceResultLocked(mainID, text, "pending", "Review the project file reads in Pending approvals.")
+		}
 		if len(explicit) == 3 && strings.EqualFold(explicit[2], id) && p.described {
 			allow := strings.EqualFold(explicit[0], "approve")
 			verdict, message := "deny", "Denied "+p.card.Title
@@ -368,7 +409,7 @@ func (s *Server) answerDescribedProjectVoice(id string, allow bool, owner auth.C
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	p := s.projectApprovals[id]
-	if p == nil || !s.soleProjectVoiceRequestLocked() {
+	if p == nil || isProjectReview(p) || !s.soleProjectVoiceRequestLocked() {
 		return ActionRequest{}, errors.New("select the specific pending request on screen")
 	}
 	return s.answerProjectLocked(p, allow, true, owner.Device)
@@ -518,6 +559,7 @@ func (t Task) projectSummary() string {
 // The scoped result endpoint is the only Main API that exposes broker
 // results. Shared task listings, events and model contexts use a summary.
 func (t Task) sharedProjectTask() Task {
+	t.ProjectScope = nil
 	if t.ProjectJob != nil {
 		t.Reply, t.Spoken, t.Final, t.Details = t.projectSummary(), "", "", ""
 		t.ProjectJob = nil

@@ -42,3 +42,40 @@ func TestProjectActionRetryDistinguishesRejectionFromAnUncertainOutcome(t *testi
 		})
 	}
 }
+
+func TestProjectReviewCLIOnlyPostsExplicitDecision(t *testing.T) {
+	posted := make(chan server.ProjectReviewDecision, 10)
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var in server.ProjectReviewDecision
+		if r.Method != http.MethodPost || r.URL.Path != "/project-permissions/reviews/review-one/approve" ||
+			json.NewDecoder(r.Body).Decode(&in) != nil {
+			t.Error("invalid review decision request")
+		}
+		posted <- in
+		_ = json.NewEncoder(w).Encode(server.ActionRequest{Members: []server.ProjectReviewAction{{ID: "r-first"}, {ID: "r-second"}}})
+	}))
+	defer srv.Close()
+	old := apiClient
+	defer func() { apiClient = old }()
+	apiClient = &client.Client{Base: srv.URL, HTTP: srv.Client()}
+	for _, args := range [][]string{
+		{"approve-group", "review-one", "r-first", "--remember"},
+		{"approve-group", "review-one", "r-first", "--unknown"},
+		{"approve-group", "review-one", "r-first", "--remember", "r-other"},
+		{"deny-group", "review-one", "r-first", "--remember", "r-first"},
+	} {
+		if err := cmdRequests(args); err == nil || len(posted) != 0 {
+			t.Fatalf("malformed decision %v sent a request or succeeded: %v", args, err)
+		}
+	}
+	if err := cmdRequests([]string{"approve-group", "review-one", "r-first", "r-second", "--remember", "r-second"}); err != nil {
+		t.Fatal(err)
+	}
+	if len(posted) != 1 {
+		t.Fatalf("got %d review POSTs", len(posted))
+	}
+	got := <-posted
+	if strings.Join(got.Members, " ") != "r-first r-second" || got.Remember != "r-second" {
+		t.Fatalf("CLI changed the reviewed snapshot: %+v", got)
+	}
+}
