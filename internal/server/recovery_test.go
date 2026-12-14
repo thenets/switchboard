@@ -240,6 +240,79 @@ func TestRecoverChannel(t *testing.T) {
 	}
 }
 
+func TestRecoverChannelWaitsForSandboxAfterStartup(t *testing.T) {
+	h := newFakeHost()
+	s := newStructuredServer(t, t.TempDir(), h, true)
+	s.cfg.ChannelsDir = t.TempDir()
+	imagesChecked := make(chan struct{})
+	close(imagesChecked)
+	s.cfg.ImagesChecked = imagesChecked
+	now := time.Now()
+	s.clock = func() time.Time { return now }
+	if _, err := s.CreateChannel("work", t.TempDir(), "", "oc", luiz); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.SendChannel("work", "first", "", "", luiz); err != nil {
+		t.Fatal(err)
+	}
+	tick(s)
+	old := channelSession(t, s, "work")
+	appendRaw(t, old, `{"kind":"ready","session":"saved"}`)
+	tick(s)
+	box := s.cfg.Sandbox.(*relaySandbox)
+	box.failPrep = true
+	h.gone[old.Terminal] = true
+	tick(s)
+	queued, err := s.SendChannelSpoken("work", "next turn", "continue", "", luiz)
+	if err != nil {
+		t.Fatal(err)
+	}
+	checkPending := func() {
+		t.Helper()
+		prior, _ := s.Session(old.ID)
+		task := mustTask(t, s, queued.ID)
+		if prior.RecoveryAttempted || prior.ReplacedBy != "" || task.Status != TaskQueued || task.Session != "" {
+			t.Fatalf("sandbox outage consumed recovery or queued turn: attempted=%t replacement=%q task=%s session=%q",
+				prior.RecoveryAttempted, prior.ReplacedBy, task.Status, task.Session)
+		}
+	}
+	tick(s)
+	checkPending()
+	box.failPrep = false
+	tick(s)
+	checkPending()
+	now = now.Add(5 * time.Second)
+	tick(s)
+	prior, _ := s.Session(old.ID)
+	got := channelSession(t, s, "work")
+	task := mustTask(t, s, queued.ID)
+	if prior.ReplacedBy != got.ID || len(h.started) != 2 || task.Session != got.ID ||
+		!strings.Contains(strings.Join(box.last.Cmd, " "), "--resume saved") {
+		t.Fatalf("did not recover the channel and its queued turn: replacement=%q session=%q launches=%d task session=%q cmd=%v",
+			prior.ReplacedBy, got.ID, len(h.started), task.Session, box.last.Cmd)
+	}
+
+	// A ready sandbox with a missing image is a failed attempt. It must not
+	// restart the channel again after the image returns.
+	appendRaw(t, got, `{"kind":"ready","session":"saved"}`)
+	tick(s)
+	h.gone[got.Terminal] = true
+	box.noImage = map[string]bool{s.cfg.Agents[got.Agent].Container.Image: true}
+	tick(s)
+	tick(s)
+	lost, _ := s.Session(got.ID)
+	failed, _ := s.Session(lost.ReplacedBy)
+	if failed.Status != SessLost || !failed.RecoveryAttempted || !strings.Contains(failed.ModeNote, "not built") {
+		t.Fatalf("expected one failed replacement for missing image: %+v", failed)
+	}
+	box.noImage = nil
+	now = now.Add(time.Minute)
+	tick(s)
+	if len(h.started) != 2 {
+		t.Fatalf("retried a failed replacement after the image returned: %d launches", len(h.started))
+	}
+}
+
 func TestRecoverLegacyCodex(t *testing.T) {
 	s, _, _ := newHarnessServer(t)
 	old := Session{Agent: "codex", Mode: ModeStructured, Harness: "codex", HarnessSession: "ephemeral"}

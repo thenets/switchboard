@@ -12,6 +12,8 @@ import (
 	"switchboard/internal/host"
 )
 
+var errSandboxUnavailable = errors.New("sandbox not ready, not starting")
+
 // Link a manually started main to the preceding loss too. Leave previous
 // links intact so an older client can walk the entire replacement chain.
 func (s *Server) linkMainLocked(main *Session) {

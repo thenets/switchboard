@@ -169,10 +169,11 @@ type Sandbox interface {
 
 // Server holds the registry and drives sessions.
 type Server struct {
-	startMu    sync.Mutex // serialize user starts with automatic replacements
-	recovering bool       // protected by mu
-	cfg        Config
-	mu         sync.Mutex
+	startMu                       sync.Mutex // serialize user starts with automatic replacements
+	recovering                    bool       // protected by mu
+	channelRecoverySandboxRetryAt time.Time  // protected by mu
+	cfg                           Config
+	mu                            sync.Mutex
 	// routes is every pattern Handler registered (Routes).
 	routes []string
 	// pinMu guards cfg.Pin, which a rotation changes (rotate.go).
@@ -674,7 +675,7 @@ func (s *Server) launch(sess *Session, def *agent.Def) error {
 		}
 		// Every time: a restart of the Docker VM drops the firewall rules.
 		if err := s.cfg.Sandbox.Prepare(); err != nil {
-			return fmt.Errorf("sandbox not ready, not starting: %w", err)
+			return fmt.Errorf("%w: %w", errSandboxUnavailable, err)
 		}
 	}
 	if err := ensureDir(sess.Log); err != nil {

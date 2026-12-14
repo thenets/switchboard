@@ -13,6 +13,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 
@@ -718,7 +719,8 @@ func (s *Server) dispatchLocked(now time.Time) []*Session {
 		var lost *Session
 		if sess == nil && (t == nil || !s.wantsFreshLocked(t)) {
 			lost = s.lostChannelLocked(ch)
-			if lost != nil && s.recoveryNeedsDockerLocked(lost) && !s.imagesReady() {
+			if lost != nil && s.recoveryNeedsDockerLocked(lost) &&
+				(!s.imagesReady() || s.now().Before(s.channelRecoverySandboxRetryAt)) {
 				continue
 			}
 		}
@@ -763,16 +765,24 @@ func (s *Server) dispatchLocked(now time.Time) []*Session {
 				s.failRecoveryLocked(lost, err)
 				continue
 			}
+			// Reserve the channel before launching. Publish the replacement
+			// once the attempt runs, since a sandbox outage can defer it.
 			lost.RecoveryAttempted, lost.ReplacedBy = true, ns.ID
-			s.emit(Event{Type: "session.replaced", Session: lost.ID, Text: ns.ID, Channel: ch.ID})
+			s.dirty = true
 		}
 		s.reg.Sessions = append(s.reg.Sessions, ns)
-		s.emit(Event{Type: "session.launching", Session: id, Text: ch.Agent + " in " + ch.Dir})
+		if lost == nil {
+			s.emit(Event{Type: "session.launching", Session: id, Text: ch.Agent + " in " + ch.Dir})
+		}
 		if t != nil {
 			if strings.HasPrefix(t.Note, "waiting for ") {
 				t.Note = ""
 			}
-			s.assignLocked(t, ns)
+			if lost != nil {
+				t.Session = ns.ID
+			} else {
+				s.assignLocked(t, ns)
+			}
 		}
 		launches = append(launches, ns)
 	}
@@ -856,11 +866,17 @@ func (s *Server) killLocked(sess *Session, taskStatus, why string) {
 func (s *Server) launchChannel(sess *Session) {
 	s.mu.Lock()
 	work := *sess // launch fills in fields; never touch the registry's copy unlocked
+	containerRecovery := work.Recovering && s.recoveryNeedsDockerLocked(&work)
 	s.mu.Unlock()
 	def := s.cfg.Agents[work.Agent]
 	err := s.checkWorker(def, work.Machine, work.Dir)
+	// A Docker outage can surface as a failed image or room check before
+	// launch reaches Prepare. Probe outside the registry lock, before any
+	// process could have started.
+	waitForSandbox := err != nil && containerRecovery && s.cfg.Sandbox != nil && s.cfg.Sandbox.Prepare() != nil
 	if err == nil {
 		err = s.launch(&work, def)
+		waitForSandbox = work.Recovering && errors.Is(err, errSandboxUnavailable)
 	}
 
 	s.mu.Lock()
@@ -877,6 +893,32 @@ func (s *Server) launchChannel(sess *Session) {
 		return
 	}
 	sess.Launching = false
+	if work.Recovering {
+		for _, old := range s.reg.Sessions {
+			if old.ReplacedBy != sess.ID {
+				continue
+			}
+			if waitForSandbox {
+				s.channelRecoverySandboxRetryAt = s.now().Add(5 * time.Second)
+				old.RecoveryAttempted, old.ReplacedBy = false, ""
+				for _, t := range s.reg.Tasks {
+					if t.Session == sess.ID && t.Status == TaskQueued {
+						t.Session = ""
+					}
+				}
+				s.removeUnlaunchedLocked(sess)
+				return
+			}
+			s.emit(Event{Type: "session.replaced", Session: old.ID, Text: sess.ID, Channel: sess.Channel})
+			break
+		}
+		s.emit(Event{Type: "session.launching", Session: sess.ID, Text: sess.Agent + " in " + sess.Dir})
+		for _, t := range s.reg.Tasks {
+			if t.Session == sess.ID && t.Status == TaskQueued {
+				s.assignLocked(t, sess)
+			}
+		}
+	}
 	if err != nil {
 		now := time.Now()
 		for _, t := range s.reg.Tasks {
@@ -906,13 +948,7 @@ func (s *Server) launchChannel(sess *Session) {
 		}
 		s.emit(Event{Type: "session.status", Session: sess.ID, Status: SessExited, Text: "could not start: " + err.Error()})
 		// It never had a terminal: no record of it is kept.
-		var keep []*Session
-		for _, o := range s.reg.Sessions {
-			if o != sess {
-				keep = append(keep, o)
-			}
-		}
-		s.reg.Sessions = keep
+		s.removeUnlaunchedLocked(sess)
 		return
 	}
 	sess.Container, sess.Outbox, sess.MainDevice = work.Container, work.Outbox, work.MainDevice
@@ -920,6 +956,15 @@ func (s *Server) launchChannel(sess *Session) {
 	sess.Persistent = work.Persistent
 	sess.LogPipe = work.LogPipe
 	s.started(sess)
+}
+
+func (s *Server) removeUnlaunchedLocked(sess *Session) {
+	for i, other := range s.reg.Sessions {
+		if other == sess {
+			s.reg.Sessions = slices.Delete(s.reg.Sessions, i, i+1)
+			return
+		}
+	}
 }
 
 // startBackoff: 1, 2, 4, 8 minutes, then every 15.
