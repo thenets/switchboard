@@ -497,6 +497,8 @@ const closed = new Set();
 
 function describe(e) {
   if (e.channel) return describeChannel(e);
+  // The machine appears after SSH with the phone certificate has succeeded.
+  if (e.type === "machine.added") return e.text;
   // The server already spoke the result of this owner decision.
   if (e.type === "voice.approved" || e.type === "voice.decision") return e.text;
   // Luiz's answer to one of our requests (close, delete, stop, cancel,
