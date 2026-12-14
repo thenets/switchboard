@@ -382,7 +382,9 @@ Not now as a stop request. The CLI: `switchboard request KIND TARGET
 uses `POST /requests` with `kind` set to `machine.enroll`, `target` set to
 `lab` and a `machine` object with `name`, `host`, `user`, optional `port` and
 `roots`. The server owner selects the setup identity with
-`serve --ssh-setup-key FILE`. Main cannot select a key or supply a password.
+`serve --ssh-setup-key FILE`. For an agent-backed identity, the owner supplies
+its public key and `--ssh-setup-agent SOCKET`. Main cannot select a key or
+supply a password.
 
 The signing iPhone answers through the usual approve and deny routes.
 Voice and CLI approvals are excluded. An approval lasts ten minutes,

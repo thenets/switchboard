@@ -154,6 +154,52 @@ func TestEnrollmentAgainstDisposableSSHD(t *testing.T) {
 		t.Fatal("removal did not leave exactly the bootstrap key")
 	}
 
+	// The setup agent supplies the key even when the enrollment process
+	// only has the public half. The certificate login never uses this agent.
+	agentDir, err := os.MkdirTemp("/tmp", "sb-test-agent-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer os.RemoveAll(agentDir)
+	socket := filepath.Join(agentDir, "agent.sock")
+	agentCtx, stopAgent := context.WithCancel(ctx)
+	agent := exec.CommandContext(agentCtx, "ssh-agent", "-D", "-a", socket)
+	if err := agent.Start(); err != nil {
+		stopAgent()
+		t.Fatal(err)
+	}
+	defer func() { stopAgent(); _ = agent.Wait() }()
+	for {
+		if _, err := os.Stat(socket); err == nil {
+			break
+		}
+		if err := ctx.Err(); err != nil {
+			t.Fatal(err)
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	add := exec.CommandContext(ctx, "ssh-add", key)
+	add.Env = append(sshEnv(), "SSH_AUTH_SOCK="+socket)
+	if out, err := add.CombinedOutput(); err != nil {
+		t.Fatalf("add disposable key to setup agent: %v: %s", err, out)
+	}
+	m.Stop()
+	withAgent, err := New(Config{StateDir: dir, Home: dir, Credentials: ca, SetupKey: key + ".pub", SetupAgent: socket})
+	if err != nil {
+		t.Fatal(err)
+	}
+	candidate, err := withAgent.PrepareEnrollment(ctx, in, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	candidate.Actor, candidate.Deadline = candidate.Signer, now.Add(EnrollmentWindow)
+	if err := withAgent.EnrollApproved(candidate); err != nil {
+		t.Fatal(err)
+	}
+	if err := withAgent.Remove(in.Name, false, false); err != nil {
+		t.Fatal(err)
+	}
+
 	// Enable password setup only inside the disposable container. The
 	// Switchboard process itself must use the controlling terminal for it.
 	password := rand.Text()
@@ -173,7 +219,6 @@ func TestEnrollmentAgainstDisposableSSHD(t *testing.T) {
 		}
 		time.Sleep(100 * time.Millisecond)
 	}
-	m.Stop()
 	child := exec.CommandContext(ctx, os.Args[0], "-test.run=^TestSSHDPasswordEnrollmentChild$", "-test.v")
 	child.Env = append(os.Environ(), "SWITCHBOARD_TEST_SSHD_CHILD_DIR="+dir, "SWITCHBOARD_TEST_SSHD_CHILD_PORT="+ps)
 	term, err := pty.Start(child)

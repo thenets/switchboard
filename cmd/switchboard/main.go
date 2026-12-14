@@ -413,7 +413,8 @@ func serve(args []string) (err error) {
 	clientCfg := fs.String("client-config", clientConfigPath(), "where to write this Mac's CLI credentials")
 	noSandbox := fs.Bool("no-sandbox", false, "no container agents, and leave the Docker VM's firewall alone (a test server beside the real one)")
 	channelsDir := fs.String("channels-dir", "", "where channels' clones go (default ~/projects/.switchboard-channels)")
-	setupKey := fs.String("ssh-setup-key", "", "absolute owner-selected identity for approved machine setup only")
+	setupKey := fs.String("ssh-setup-key", "", "absolute owner-selected key for approved machine setup only (public key with --ssh-setup-agent)")
+	setupAgent := fs.String("ssh-setup-agent", "", "absolute SSH agent socket for the selected setup public key")
 	nodeDir := fs.String("sb-node-dir", "", "the sb-node builds for remote machines (default: share/switchboard/sb-node beside the binary)")
 	forceSchema := fs.Bool("force-schema", false, "start even if registry.json, auth.json or machines.json was written by a newer switchboard (newer schema)")
 	logPath := fs.String("log", "", "the server log, rotated (default "+logx.DefaultPath()+"; - for stderr)")
@@ -590,7 +591,7 @@ func serve(args []string) (err error) {
 		slog.Error("machine SSH disabled", "err", err)
 		credentials = nil
 	}
-	mgr, err := machines.New(machines.Config{SetupKey: *setupKey, Credentials: credentials, StateDir: *state, NodeDir: *nodeDir, Agents: agentCmds,
+	mgr, err := machines.New(machines.Config{SetupKey: *setupKey, SetupAgent: *setupAgent, Credentials: credentials, StateDir: *state, NodeDir: *nodeDir, Agents: agentCmds,
 		Log:         slog.NewLogLogger(slog.Default().Handler().WithAttrs([]slog.Attr{slog.String("part", "machines")}), slog.LevelInfo),
 		ForceSchema: *forceSchema})
 	if err != nil {

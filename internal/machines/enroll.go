@@ -83,7 +83,7 @@ func (m *Manager) PrepareEnrollment(ctx context.Context, in AddRequest, main boo
 		return e, errors.New("confirm the signing phone first")
 	}
 	if main {
-		e.SetupFingerprint, err = setupFingerprint(m.cfg.SetupKey)
+		e.SetupFingerprint, err = setupFingerprint(m.cfg.SetupKey, m.cfg.SetupAgent)
 		if err != nil {
 			return e, err
 		}
@@ -160,7 +160,7 @@ func (m *Manager) EnrollApproved(e Enrollment) error {
 	if err := m.authorize(ctx, e, true); err != nil {
 		return err
 	}
-	err := e.Setup(ctx, m.cfg.SetupKey, func() error {
+	err := e.setup(ctx, m.cfg.SetupKey, m.cfg.SetupAgent, func() error {
 		return m.beforeMutation(e)
 	}, func(added bool) error {
 		return m.verifyAndCommit(ctx, e, added)

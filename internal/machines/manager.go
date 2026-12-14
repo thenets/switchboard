@@ -23,7 +23,8 @@ import (
 
 // Config sets up a Manager.
 type Config struct {
-	SetupKey string // explicit owner selection for main-session enrollment only
+	SetupKey   string // explicit setup identity, a public key when SetupAgent is set
+	SetupAgent string // explicit agent socket for main-session enrollment only
 	// Credentials resolves an enrolled machine's pinned server and CA.
 	Credentials *sshca.Store
 	StateDir    string // machines.json, known_hosts, the ControlMaster sockets

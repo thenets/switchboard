@@ -90,10 +90,14 @@ esac
 
 // Setup options are deliberately separate from the certificate-only transport.
 // The password prompt belongs to ssh on its controlling terminal.
-func (e Enrollment) setupArgs(key, pin string) []string {
+func (e Enrollment) setupArgs(key, pin string, usesAgent bool) []string {
 	a := []string{"-F", "/dev/null", "-T"}
+	identityAgent := "none"
+	if usesAgent {
+		identityAgent = "SSH_AUTH_SOCK"
+	}
 	for _, opt := range []string{
-		"IdentityAgent=none", "IdentitiesOnly=yes", "ControlMaster=no", "ControlPath=none",
+		"IdentityAgent=" + identityAgent, "IdentitiesOnly=yes", "ControlMaster=no", "ControlPath=none",
 		"ForwardAgent=no", "ForwardX11=no", "ClearAllForwardings=yes", "PermitLocalCommand=no", "ProxyCommand=none",
 		"StrictHostKeyChecking=yes", "UpdateHostKeys=no", "GlobalKnownHostsFile=/dev/null",
 		"UserKnownHostsFile=" + pin, "HostKeyAlias=" + Alias(e.Name),
@@ -138,13 +142,35 @@ var ErrUnknownCommit = errors.New("enrollment receipt unavailable")
 // Setup holds one SSH child across the commit callback. A lost reply must
 // be resolved by ID before deciding to undo a change.
 func (e Enrollment) Setup(ctx context.Context, key string, authorize func() error, commit func(added bool) error) error {
+	return e.setup(ctx, key, "", authorize, commit)
+}
+
+func (e Enrollment) setup(ctx context.Context, key, agent string, authorize func() error, commit func(added bool) error) error {
 	pin, cleanup, err := e.pin()
 	if err != nil {
 		return err
 	}
 	defer cleanup()
-	cmd := exec.CommandContext(ctx, "ssh", e.setupArgs(key, pin)...)
+	if agent != "" {
+		public, err := setupAgentKey(key, agent)
+		if err != nil {
+			return err
+		}
+		if public.Fingerprint() != e.SetupFingerprint {
+			return changedTarget
+		}
+		// OpenSSH only offers this public key from the explicitly selected
+		// agent. Use a snapshot so it can't change after approval.
+		key = filepath.Join(filepath.Dir(pin), "setup.pub")
+		if err = os.WriteFile(key, []byte(public.String()+"\n"), 0600); err != nil {
+			return err
+		}
+	}
+	cmd := exec.CommandContext(ctx, "ssh", e.setupArgs(key, pin, agent != "")...)
 	cmd.Env = sshEnv()
+	if agent != "" {
+		cmd.Env = append(cmd.Env, "SSH_AUTH_SOCK="+agent)
+	}
 	in, err := cmd.StdinPipe()
 	if err != nil {
 		return err
@@ -197,7 +223,37 @@ func (e Enrollment) Setup(ctx context.Context, key string, authorize func() erro
 	return err
 }
 
-func setupFingerprint(key string) (string, error) {
+func setupAgentKey(key, agent string) (HostKey, error) {
+	if !filepath.IsAbs(key) || !filepath.IsAbs(agent) {
+		return HostKey{}, errors.New("owner must select absolute setup public key and agent socket paths")
+	}
+	st, err := os.Stat(agent)
+	if err != nil || st.Mode()&os.ModeSocket == 0 {
+		return HostKey{}, errors.New("owner must configure an available SSH setup agent socket")
+	}
+	data, err := os.ReadFile(key)
+	if err != nil {
+		return HostKey{}, errors.New("owner must configure a readable SSH setup public key")
+	}
+	f := strings.Fields(strings.TrimSpace(string(data)))
+	if len(f) < 2 || !(strings.HasPrefix(f[0], "ssh-") || strings.HasPrefix(f[0], "ecdsa-sha2-") || strings.HasPrefix(f[0], "sk-")) {
+		return HostKey{}, errors.New("owner must configure an OpenSSH setup public key")
+	}
+	public := HostKey{Type: f[0], Key: f[1]}
+	if public.Fingerprint() == "" {
+		return HostKey{}, errors.New("owner must configure a valid SSH setup public key")
+	}
+	return public, nil
+}
+
+func setupFingerprint(key, agent string) (string, error) {
+	if agent != "" {
+		public, err := setupAgentKey(key, agent)
+		if err != nil {
+			return "", err
+		}
+		return public.Fingerprint(), nil
+	}
 	if !filepath.IsAbs(key) {
 		return "", errors.New("owner must select an absolute setup key path")
 	}
