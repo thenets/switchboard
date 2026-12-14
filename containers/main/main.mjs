@@ -38,8 +38,8 @@ import { execFile, spawn } from "node:child_process";
 import { appendFileSync, readFileSync } from "node:fs";
 import { createInterface } from "node:readline";
 import { createHash } from "node:crypto";
-import { MainWorkingState, mainCLIRead, ownerTurnID } from "./working-state.mjs";
-import { channelArgs, endCallRecord, firstTaskArgs, harnessesArgs, laterRecord, machineEnrollmentArgs, machineFacts, speakRecord, startArgs, turnKind } from "./args.mjs";
+import { MainWorkingState, mainCLIRead, mainResultMessage, ownerTurnID } from "./working-state.mjs";
+import { channelArgs, endCallRecord, firstTaskArgs, harnessesArgs, laterRecord, machineEnrollmentArgs, machineFacts, projectActionArgs, speakRecord, startArgs, turnKind } from "./args.mjs";
 
 const SESSION = process.env.SWITCHBOARD_SESSION || "";
 const MAC_HOME = process.env.SWITCHBOARD_MAC_HOME || "/Users/luiz";
@@ -106,6 +106,8 @@ async function requestAction(kind, target, why) {
   return result(out.startsWith("error") ? out : out + "\nIt is NOT done yet: wait for the event with Luiz's answer before saying it is done.");
 }
 
+const projectTools = z.enum(["read", "write", "edit", "go.test", "go.build", "remove"]);
+
 const tools = [
   tool("list_sessions", "List every session: workers, their machine, actual isolation and status (idle, busy, waiting = needs Luiz, exited).", {},
     async () => result(await sb("ls"))),
@@ -160,18 +162,22 @@ const tools = [
     {
       destination: z.enum(["channel", "worker"]),
       ref: z.string().describe("channel or worker ID or name"),
-      tool: z.enum(["read", "write", "edit", "go.test", "go.build", "remove"]),
+      tool: projectTools,
       target: z.string(),
       content: z.string().optional(),
       before: z.string().optional(),
     },
-    async ({ destination, ref, tool: operation, target, content, before }) => {
-      const args = ["project-action", destination, ref, operation, target];
-      if (content !== undefined || before !== undefined) args.push(content ?? "");
-      if (before !== undefined) args.push(before);
-      const out = await sb(...args);
-      return result(out);
-    }),
+    async ({ destination, ref, ...action }) => result(await sb(...projectActionArgs(destination, ref, action)))),
+  tool("retry_project_action",
+    "Submit the exact rewrite offered for a blocked project action. Use only when Luiz requests that retry in a new owner turn. Use the blocked task ID and the offered tool and target. For a path correction to a write or edit, send the same content or before text. The server checks the new request and reports its own task ID.",
+    {
+      id: z.string().describe("blocked project action task ID"),
+      tool: z.enum(["read", "write", "edit", "remove"]),
+      target: z.string(),
+      content: z.string().optional(),
+      before: z.string().optional(),
+    },
+    async ({ id, ...action }) => result(await sb(...projectActionArgs("retry", id, action)))),
   tool("project_action_result",
     "Check the status and result of a verified project action you queued. Use its task ID.",
     { id: z.string() },
@@ -409,7 +415,7 @@ The server injects working state when this conversation starts or compacts. Trea
 
 When Luiz asks you to add a machine, use request_machine_enrollment with the SSH account he specifies. Ask for the destination or account if needed. Tell him to review the approval card on the signing iPhone. A spoken "allow" cannot grant SSH access. Approval starts setup, so wait for the server's enrollment result before reporting success.
 
-For project work on a channel or a worker, use run_project_action. The server holds unrestricted harness work unless there is a verified enforcement boundary. If an action is unsupported or a rule is missing, say what the server reported. For a removal, Luiz must select the exact approval in Pending approvals. Never send arbitrary shell commands or credentials as substitutes.
+For project work on a channel or a worker, use run_project_action. The server holds unrestricted harness work unless there is a verified enforcement boundary. If a typed action is blocked, give Luiz the reason and the exact offered rewrite and task ID, if any. Submit it with retry_project_action only after Luiz asks in a new owner turn. Check the original task with project_action_result before resubmitting if the rewrite outcome is uncertain. If the server reports two failed rewrites, bring that task to Luiz for review. For a removal, Luiz must select the exact approval in Pending approvals. Never send arbitrary shell commands or credentials as substitutes.
 
 Luiz talks to you by voice from his iPhone; his messages start with [voice]. He is listening, not reading. For each [voice] message, finish by calling the speak tool once (or wait_for_result, below): one or two short spoken sentences with the outcome, or the one question you need answered. No code, tables or lists in speech; a commit, branch or path you must name goes in text as written (26dce8a) and in spoken as said aloud (see speak). A line [as heard: ...] under a message is the raw speech-to-text before automatic correction: go by the corrected message, and check the raw line only if something seems off. When you are sure a name or term was misheard (the transcript says "tail scale" and he clearly means Tailscale), call heard_as once for it, then carry on: the phone learns it. A line [interrupted: ...] under a message means Luiz talked over your spoken reply and did not hear your replies to his earlier messages: answer this message, and if something in those unheard replies matters to him, say it in the same speak in a few words.
 
@@ -515,7 +521,7 @@ async function* input(my) {
       text = nextOwnerInput();
       if (!text && next.notice) {
         notice = next.notice;
-        text = "[switchboard result] " + JSON.stringify(notice);
+        text = mainResultMessage(notice);
       }
       if (!text) text = queue.shift();
     }

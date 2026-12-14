@@ -4,9 +4,11 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
 	"net/url"
 	"os"
 
+	"switchboard/internal/client"
 	"switchboard/internal/server"
 )
 
@@ -39,6 +41,20 @@ func cmdProjectRules(args []string) error {
 
 func cmdProjectAction(args []string) error {
 	var t server.Task
+	if len(args) > 0 && args[0] == "retry" {
+		if len(args) < 4 || len(args) > 6 {
+			return errors.New("usage: switchboard project-action retry BLOCKED_TASK TOOL TARGET [CONTENT [BEFORE]]")
+		}
+		path := "/project-actions/" + url.PathEscape(args[1])
+		if err := api().Do("POST", path+"/rewrite", projectActionArgs(args[2:]), &t); err != nil {
+			var response *client.ResponseError
+			if errors.As(err, &response) && response.StatusCode >= http.StatusBadRequest && response.StatusCode < http.StatusInternalServerError {
+				return fmt.Errorf("project rewrite rejected: %w", err)
+			}
+			return fmt.Errorf("project rewrite outcome uncertain; check project-action show %s before retrying: %w", args[1], err)
+		}
+		return json.NewEncoder(os.Stdout).Encode(t)
+	}
 	if len(args) == 2 && args[0] == "show" {
 		if err := api().Do("GET", "/project-actions/"+url.PathEscape(args[1]), nil, &t); err != nil {
 			return err
@@ -58,18 +74,22 @@ func cmdProjectAction(args []string) error {
 	default:
 		return errors.New("choose channel or worker for the project action")
 	}
-	action := server.ProjectAction{Tool: args[2], Target: args[3]}
-	if len(args) >= 5 {
-		action.Content = args[4]
-	}
-	if len(args) == 6 {
-		action.Before = args[5]
-	}
-	in := map[string]server.ProjectAction{"action": action}
+	in := map[string]server.ProjectAction{"action": projectActionArgs(args[2:])}
 	if err := api().Do("POST", path, in, &t); err != nil {
 		return err
 	}
 	return json.NewEncoder(os.Stdout).Encode(t)
+}
+
+func projectActionArgs(args []string) server.ProjectAction {
+	action := server.ProjectAction{Tool: args[0], Target: args[1]}
+	if len(args) >= 3 {
+		action.Content = args[2]
+	}
+	if len(args) == 4 {
+		action.Before = args[3]
+	}
+	return action
 }
 
 func cmdResend(args []string) error {

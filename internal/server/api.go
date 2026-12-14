@@ -60,7 +60,9 @@ func (s *Server) Handler() http.Handler {
 					fail(w, http.StatusForbidden, errForbidden)
 					return
 				}
-				if c.Role == auth.Main && r.Header.Get(mainOpHeader) != "" {
+				// An explicit project rewrite checkpoints its parent link and
+				// queued task in one broker transaction, under the owner-turn check.
+				if c.Role == auth.Main && r.Header.Get(mainOpHeader) != "" && pattern != "POST /project-actions/{id}/rewrite" {
 					c, err = s.bindMainDispatch(c, r)
 					if err != nil {
 						fail(w, http.StatusConflict, err)
@@ -96,9 +98,10 @@ func (s *Server) Handler() http.Handler {
 	})
 	handle("GET /project-actions/{id}", read, func(w http.ResponseWriter, r *http.Request) {
 		c := callerOf(r)
-		t, err := s.projectJobForCaller(r.PathValue("id"), c.Device, c.Role == auth.Owner)
+		t, err := s.projectActionForCaller(r.PathValue("id"), c)
 		reply(w, t, err)
 	})
+	handle("POST /project-actions/{id}/rewrite", drive, s.serveProjectRewrite)
 	handle("GET /vocab", owner, s.serveVocab)
 	handle("POST /vocab/fixes", owner, s.serveVocabFix)
 	handle("DELETE /vocab/fixes", owner, s.serveVocabFix)
@@ -329,12 +332,12 @@ func (s *Server) Handler() http.Handler {
 			return
 		}
 		if in.Action != nil {
-			if in.Text != "" || in.Voice {
+			if in.Text != "" || in.Voice || in.Conversation || in.Interrupted || in.Heard != "" {
 				reply(w, nil, errors.New("a project action takes one structured action and no message text"))
 				return
 			}
 			t, err := s.queueProjectJob(r.PathValue("id"), false, ProjectAction(*in.Action), callerOf(r))
-			reply(w, t, err)
+			replyProjectAction(w, t, err)
 			return
 		}
 		started := time.Now()
@@ -556,12 +559,12 @@ func (s *Server) Handler() http.Handler {
 			return
 		}
 		if in.Action != nil {
-			if in.Text != "" || in.Voice {
+			if in.Text != "" || in.Mode != "" || in.Why != "" || in.Voice || in.Conversation || in.Interrupted || in.Heard != "" {
 				reply(w, nil, errors.New("a project action takes one structured action and no message text"))
 				return
 			}
 			t, err := s.queueProjectJob(r.PathValue("id"), true, ProjectAction(*in.Action), callerOf(r))
-			reply(w, t, err)
+			replyProjectAction(w, t, err)
 			return
 		}
 		if callerOf(r).Role != auth.Owner {

@@ -116,6 +116,14 @@ func (c *Client) connErr(err error) error {
 	return fmt.Errorf("server not reachable at %s (is `switchboard serve` running?): %w", c.Base, err)
 }
 
+// ResponseError is a rejection returned by the server after an HTTP request.
+type ResponseError struct {
+	StatusCode int
+	Message    string
+}
+
+func (e *ResponseError) Error() string { return e.Message }
+
 // Do sends a request with an optional JSON body and decodes the JSON answer.
 func (c *Client) Do(method, path string, in, out any) error {
 	var body *bytes.Reader
@@ -153,7 +161,7 @@ func (c *Client) Do(method, path string, in, out any) error {
 		if e.Error == "" {
 			e.Error = resp.Status
 		}
-		return fmt.Errorf("%s", e.Error)
+		return &ResponseError{StatusCode: resp.StatusCode, Message: e.Error}
 	}
 	if out == nil {
 		return nil

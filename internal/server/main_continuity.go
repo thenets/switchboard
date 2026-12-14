@@ -48,15 +48,16 @@ type mainOperation struct {
 }
 
 type mainNotice struct {
-	ID      string    `json:"id"`
-	Task    string    `json:"task"`
-	Session string    `json:"session,omitempty"`
-	Channel string    `json:"channel,omitempty"`
-	Status  string    `json:"status"`
-	Time    time.Time `json:"time"`
-	Seq     int64     `json:"seq,omitempty"`
-	Summary string    `json:"summary,omitempty"`
-	Source  string    `json:"source,omitempty"`
+	ID               string    `json:"id"`
+	Task             string    `json:"task"`
+	Session          string    `json:"session,omitempty"`
+	Channel          string    `json:"channel,omitempty"`
+	Status           string    `json:"status"`
+	Time             time.Time `json:"time"`
+	Seq              int64     `json:"seq,omitempty"`
+	Summary          string    `json:"summary,omitempty"`
+	Source           string    `json:"source,omitempty"`
+	RewriteAvailable bool      `json:"rewrite_available,omitempty"`
 }
 
 type mainRuntimeCommand struct {
@@ -289,10 +290,11 @@ func (s *Server) mainNoticesLocked() []mainNotice {
 	for _, n := range m.Notices {
 		if strings.HasPrefix(n.ID, "result:") {
 			if t := tasks[n.Task]; t == nil || !s.taskHistoryRetainedLocked(t) {
-				n.Source, n.Summary = "", ""
+				n.Source, n.Summary, n.RewriteAvailable = "", "", false
 			} else {
 				n.Summary = s.mainTaskSummaryLocked(t)
 				n.Source = "summary:" + t.ID
+				n.RewriteAvailable = t.pendingProjectRewrite()
 			}
 		}
 		out = append(out, n)

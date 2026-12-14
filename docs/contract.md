@@ -316,6 +316,16 @@ Main can send a single verified action to a local
 `content` for `write` or `edit`, and an exact `before` fragment for
 `edit`. The server stores Main's origin with the queued task. Main-created channels
 use project mode and have no Git checkout. The submitting device can read its outcome at `GET /project-actions/{id}`.
+A blocked action may include a `project_job.rewrite.pattern` with one
+specific safe tool and target. Submit that action directly as the JSON body
+of `POST /project-actions/{id}/rewrite`, using the blocked task's ID.
+Main needs a later claimed owner turn and the original Main device. The
+originating paired owner device can submit the rewrite directly. Replaying
+an accepted rewrite returns its existing task. The task's
+`project_job.rewrite.next` links to the accepted rewrite for outcome lookup
+when a response was lost. A rewrite has a new task ID and independent
+permission checks, with a maximum of two attempts in the chain.
+
 `GET /project-permissions/rules`, `POST /project-permissions/rules` with
 `{project,tool,target}`, and `DELETE /project-permissions/rules/{id}`
 are owner-only. Single-file removal uses the existing `/requests` surface

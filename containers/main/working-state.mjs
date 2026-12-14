@@ -52,3 +52,11 @@ const reads = new Set([
 export function mainCLIRead(args) {
   return reads.has(args[0]) || (args[0] === "project-action" && args[1] === "show");
 }
+
+export function mainResultMessage(notice) {
+  let text = "[switchboard result] " + JSON.stringify(notice);
+  if (notice.rewrite_available) {
+    text += "\nUse project_action_result to look up the exact offered pattern. Tell Luiz the reason and task ID. Wait for him to request the retry in a new owner turn. If the lookup is unavailable because Main was replaced, tell Luiz he can recover the offer from the paired device that made the original request.";
+  }
+  return text;
+}

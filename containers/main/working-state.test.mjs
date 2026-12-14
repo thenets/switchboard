@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { MainWorkingState, mainCLIRead, maxBootstrapBytes, ownerTurnID } from "./working-state.mjs";
+import { MainWorkingState, mainCLIRead, mainResultMessage, maxBootstrapBytes, ownerTurnID } from "./working-state.mjs";
 
 test("Main refreshes bounded state before input after the SDK compact boundary", async () => {
   const commands = [];
@@ -47,5 +47,17 @@ test("Main's live result input only has access to observational CLI commands", (
   assert.equal(ownerTurnID("[switchboard result] completed a worker"), undefined);
   assert.equal(mainCLIRead(["project-action", "worker", "worker", "write", "a.go"]), false);
   assert.equal(mainCLIRead(["project-action", "show", "t123cad"]), true);
+  assert.equal(mainCLIRead(["project-action", "retry", "t123cad", "read", "a.go"]), false);
   assert.equal(mainCLIRead(["request-stop", "s012345"]), false);
+});
+
+
+test("Main can surface a persisted project rewrite from read-only result mode", () => {
+  const notice = { task: "t123cad", summary: "The edit did not match.", rewrite_available: true };
+  const message = mainResultMessage(notice);
+  assert.match(message, /t123cad/);
+  assert.match(message, /Use project_action_result/);
+  assert.match(message, /in a new owner turn/);
+  assert.equal(ownerTurnID(message), undefined);
+  assert.equal(mainResultMessage({ task: "t123cad" }), '[switchboard result] {"task":"t123cad"}');
 });

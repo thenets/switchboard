@@ -70,6 +70,24 @@ restart requires a fresh request ID. Protected state access, broad deletes,
 credential retrieval, pushes, arbitrary network access and production data
 operations have no supported execution boundary and are blocked.
 
+A blocked file action can offer a typed rewrite. Supported offers are an
+exact project-relative spelling of an in-project path with a standing rule,
+or an authorized read to inspect the file before editing. Policy and audit
+resources, protected contents, links, and ambiguous paths are ineligible.
+The action result includes the reason and, when available, the exact tool
+and target. Main can submit the offer in a later owner turn on request.
+
+Use `switchboard project-action show BLOCKED_TASK` to see the offer and
+`switchboard project-action retry BLOCKED_TASK TOOL TARGET [CONTENT [BEFORE]]`
+to submit it from the paired device that requested the original action.
+For a path correction, supply the original write or edit text if required.
+The broker evaluates each retry as a new action, including current rules and
+any removal approval. Two failed rewrites leave a request for owner review
+on the task. A pending offer survives reconnect and waits for explicit
+submission. After Main is replaced, the originating paired owner device can
+recover the offer by task ID and use the CLI. Main's replacement does not
+inherit the old Main device's action or result access.
+
 Go tests and builds use a bounded private snapshot streamed into a container
 on a local Docker socket. Add a `read` rule for every input that the isolated
 build needs, including `go.mod`, source files, test files and any vendored

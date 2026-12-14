@@ -143,6 +143,8 @@ Requests (the main session asks, Luiz answers; docs/contract.md):
   project-rules revoke ID                  revoke a standing rule
   project-action channel|worker ID TOOL TARGET [CONTENT [BEFORE]]
                                             queue a verified project action
+  project-action retry BLOCKED_TASK TOOL TARGET [CONTENT [BEFORE]]
+                                            submit the offered project rewrite
   project-action show ID                   show a verified project's action result
   resend TASK [WORKER]                     resend a reviewed legacy message as the owner
 

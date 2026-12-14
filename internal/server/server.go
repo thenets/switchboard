@@ -1827,6 +1827,9 @@ func (s *Server) runningTaskLocked(sessionID string) *Task {
 func (s *Server) finishLocked(t *Task, status, reply, note string) {
 	if t.ProjectJob != nil {
 		t.ProjectJob.Content, t.ProjectJob.Before = nil, nil
+		if status == TaskFailed || status == TaskLost {
+			note = t.projectRewriteNote(note)
+		}
 	}
 	now := time.Now()
 	t.Status, t.Reply, t.Note, t.Ended = status, reply, note, &now

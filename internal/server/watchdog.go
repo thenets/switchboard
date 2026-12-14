@@ -607,6 +607,9 @@ func (s *Server) watchdogRecoveryLocked(sess *Session, crash *WorkerIncident) {
 
 func (s *Server) watchdogTaskLocked(t *Task) Task {
 	copy := *t
+	if t.ProjectJob != nil {
+		copy = snapshotProjectTask(t)
+	}
 	w := s.reg.Watchdog[t.Session]
 	if w == nil {
 		return copy

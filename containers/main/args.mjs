@@ -38,6 +38,13 @@ export function harnessesArgs(machine) {
   return args;
 }
 
+export function projectActionArgs(destination, ref, { tool, target, content, before }) {
+  const args = ["project-action", destination, ref, tool, target];
+  if (content !== undefined || before !== undefined) args.push(content ?? "");
+  if (before !== undefined) args.push(before);
+  return args;
+}
+
 export function machineEnrollmentArgs({ name, host, user, port, roots = [] }) {
   const args = ["machines", "add", "--request", `--host=${host}`, `--user=${user}`];
   if (port !== undefined) args.push(`--port=${port}`);

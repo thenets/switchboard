@@ -14,7 +14,7 @@ standing_instruction = false
 command = ["node", "/app/main.mjs"]
 
 [container]
-image = "switchboard-main:6"
+image = "switchboard-main:7"
 role = "main"
 main_model = "claude-sonnet-5-5"
 

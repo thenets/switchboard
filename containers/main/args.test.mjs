@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { channelArgs, endCallRecord, firstTaskArgs, harnessesArgs, laterRecord, machineEnrollmentArgs, speakRecord, startArgs, turnKind } from "./args.mjs";
+import { channelArgs, endCallRecord, firstTaskArgs, harnessesArgs, laterRecord, machineEnrollmentArgs, projectActionArgs, speakRecord, startArgs, turnKind } from "./args.mjs";
 
 test("start_worker without a harness leaves it to the machine's default", () => {
   assert.deepEqual(startArgs({ folder: "/p/api", name: "api" }),
@@ -110,4 +110,12 @@ test("main delegates machine checks without assuming workers are sandboxed", asy
   assert.doesNotMatch(prompt, /in sandboxed containers|Inside its container a worker/i);
   assert.match(prompt, /Linux container.*says nothing/);
   assert.match(prompt, /worker on that machine.*attached.*short-lived worker/s);
+});
+
+
+test("Main submits an explicit typed rewrite with the blocked task ID and literal arguments", () => {
+  assert.deepEqual(projectActionArgs("retry", "t123cad", { tool: "edit", target: "notes.md", before: "old" }),
+    ["project-action", "retry", "t123cad", "edit", "notes.md", "", "old"]);
+  assert.deepEqual(projectActionArgs("worker", "worker-id", { tool: "read", target: "notes.md" }),
+    ["project-action", "worker", "worker-id", "read", "notes.md"]);
 });

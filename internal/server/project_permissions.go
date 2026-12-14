@@ -41,9 +41,25 @@ type projectActionInput ProjectAction
 
 func (a *projectActionInput) UnmarshalJSON(data []byte) error {
 	d := json.NewDecoder(bytes.NewReader(data))
-	d.DisallowUnknownFields()
-	if err := d.Decode((*ProjectAction)(a)); err != nil {
-		return errors.New("unsupported project action fields")
+	if first, err := d.Token(); err != nil || first != json.Delim('{') {
+		return errProjectInput
+	}
+	fields := map[string]*string{"tool": &a.Tool, "target": &a.Target, "content": &a.Content, "before": &a.Before}
+	for d.More() {
+		key, err := d.Token()
+		name, ok := key.(string)
+		if err != nil || !ok || fields[name] == nil {
+			return errProjectInput
+		}
+		var value *string
+		if d.Decode(&value) != nil || value == nil {
+			return errProjectInput
+		}
+		*fields[name] = *value
+		delete(fields, name)
+	}
+	if _, err := d.Token(); err != nil {
+		return errProjectInput
 	}
 	return nil
 }
@@ -56,12 +72,13 @@ type ProjectRule struct {
 }
 
 type projectJob struct {
-	Action      ProjectAction `json:"action"`
-	Worker      string        `json:"worker"`
-	Actor       string        `json:"actor,omitempty"`
-	DispatchKey string        `json:"dispatch_key,omitempty"`
-	Content     []byte        `json:"-"`
-	Before      []byte        `json:"-"`
+	Action      ProjectAction   `json:"action"`
+	Worker      string          `json:"worker"`
+	Actor       string          `json:"actor,omitempty"`
+	DispatchKey string          `json:"dispatch_key,omitempty"`
+	Rewrite     *projectRewrite `json:"rewrite,omitempty"`
+	Content     []byte          `json:"-"`
+	Before      []byte          `json:"-"`
 }
 
 type projectApproval struct {
@@ -338,7 +355,7 @@ func (s *Server) matchProjectRuleLocked(where projectLocation, a ProjectAction) 
 			return r, nil
 		}
 	}
-	return ProjectRule{}, errors.New("there is no standing rule for this project, tool and target")
+	return ProjectRule{}, errNoProjectRule
 }
 
 func (s *Server) projectWhereLocked(t *Task) (projectLocation, error) {
@@ -382,7 +399,14 @@ func (s *Server) projectWhereLocked(t *Task) (projectLocation, error) {
 	if err := s.checkProjectPath(dir); err != nil {
 		return projectLocation{}, err
 	}
-	return projectLocation{project, dir}, nil
+	where := projectLocation{project, dir}
+	if t.ProjectJob != nil && t.ProjectJob.Rewrite != nil {
+		rw := t.ProjectJob.Rewrite
+		if rw.Parent != "" && (rw.Scope == "" || rw.Scope != projectRewriteScope(where, projectDirectoryIdentity(where.dir))) {
+			return projectLocation{}, errors.New("the project rewrite workspace changed before execution")
+		}
+	}
+	return where, nil
 }
 
 func (s *Server) queueProjectJob(ref string, channel bool, a ProjectAction, c auth.Caller) (Task, error) {
@@ -391,7 +415,7 @@ func (s *Server) queueProjectJob(ref string, channel bool, a ProjectAction, c au
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	t := &Task{ID: newID("t"), Origin: OriginMain, Status: TaskQueued, Created: s.now(), MainTurn: c.MainTurn, MainOp: c.MainOp}
+	t := &Task{ID: newProjectID("t"), Origin: OriginMain, Status: TaskQueued, Created: s.now(), MainTurn: c.MainTurn, MainOp: c.MainOp}
 	if c.Role == auth.Owner {
 		t.Origin = OriginLuiz
 	}
@@ -413,52 +437,75 @@ func (s *Server) queueProjectJob(ref string, channel bool, a ProjectAction, c au
 		t.Session, worker = sess.ID, sess.ID
 	}
 	t.ProjectJob = &projectJob{Worker: worker, Actor: c.Device}
-	if projectTool(a.Tool) == "" || !validProjectTarget(a.Tool, a.Target) || len(a.Content) > maxProjectFile || len(a.Before) > 8<<10 ||
-		(a.Tool != "write" && a.Tool != "edit" && a.Content != "") || (a.Tool == "edit") != (a.Before != "") ||
-		!exportableProjectFile([]byte(a.Content)) || !exportableProjectFile([]byte(a.Before)) {
-		if err := s.auditProject(t.projectAudit(t.ID, "", "block", "", "unsupported action or protected input")); err != nil {
+	blockInput := func() (Task, error) {
+		if err := s.auditProject(t.projectAudit(t.ID, "", "block", "", errProjectInput.Error())); err != nil {
 			return Task{}, err
 		}
-		return Task{}, errors.New("unsupported action or protected input")
+		return Task{}, errProjectInput
+	}
+	if !projectActionBodyValid(a) {
+		return blockInput()
 	}
 	if c.MainTurn != "" {
 		// Names and IDs reach the same destination. Key the stored intent
-		// after destination resolution, including all validated arguments.
-		identity, err := json.Marshal(struct {
-			Worker string
-			Action ProjectAction
-		}{worker, a})
-		if err != nil {
-			return Task{}, err
-		}
-		sum := sha256.Sum256(identity)
-		t.ProjectJob.DispatchKey = hex.EncodeToString(sum[:])
+		// after destination resolution, including all arguments.
+		t.ProjectJob.DispatchKey = projectDispatchKey(worker, a)
 		for _, prior := range s.reg.Tasks {
 			if prior.MainTurn == c.MainTurn && prior.ProjectJob != nil &&
-				prior.ProjectJob.DispatchKey == t.ProjectJob.DispatchKey {
-				return *prior, nil
+				prior.ProjectJob.Actor == c.Device && prior.ProjectJob.DispatchKey == t.ProjectJob.DispatchKey {
+				return snapshotProjectTask(prior), nil
 			}
 		}
 	}
-	t.ProjectJob.Content, t.ProjectJob.Before = []byte(a.Content), []byte(a.Before)
-	a.Content, a.Before = "", ""
-	t.ProjectJob.Action = a
-	t.Text = a.Tool + " " + a.Target
-	if _, err := s.projectWhereLocked(t); err != nil {
+	where, err := s.projectWhereLocked(t)
+	targetOK := validProjectTarget(a.Tool, a.Target)
+	if !targetOK && err != nil {
+		return blockInput()
+	}
+	if err != nil {
+		t.ProjectJob.Action.Tool = a.Tool
 		if auditErr := s.auditProject(t.projectAudit(t.ID, "", "block", "", err.Error())); auditErr != nil {
 			return Task{}, auditErr
 		}
 		return Task{}, fmt.Errorf("%w. %s", err, brokerHint)
 	}
-	// A write's body stays in this process. It cannot be replayed after a
-	// restart, and it never goes into registry JSON, prompts or the audit.
-	s.reg.Tasks = append(s.reg.Tasks, t)
-	if err := s.reg.save(s.cfg.registryPath()); err != nil {
-		s.reg.Tasks = s.reg.Tasks[:len(s.reg.Tasks)-1]
-		return Task{}, errors.New("the project action could not be queued")
+	if owner := s.projectRewriteOwnerLocked(c); owner != "" {
+		if scope := projectRewriteScope(where, projectDirectoryIdentity(where.dir)); scope != "" {
+			t.ProjectJob.Rewrite = &projectRewrite{Owner: owner, Scope: scope}
+		}
+	}
+	if !targetOK {
+		if t.ProjectJob.Rewrite != nil {
+			if candidate, ok := s.relativeProjectRewriteLocked(where, a); ok {
+				return s.blockForRelativeProjectRewriteLocked(t, where, candidate)
+			}
+		}
+		return blockInput()
+	}
+	// The broker keeps source text in memory. It cannot be replayed after
+	// a restart and never goes into registry JSON, prompts or the audit.
+	t.setProjectAction(a)
+	if err := s.storeProjectTaskLocked(t); err != nil {
+		return Task{}, err
 	}
 	s.emit(Event{Type: "task.queued", Channel: t.Channel, Session: t.Session, Task: t.ID, Status: t.Status, Text: t.Text})
-	return *t, nil
+	return snapshotProjectTask(t), nil
+}
+
+func projectActionBodyValid(a ProjectAction) bool {
+	return projectTool(a.Tool) != "" && len(a.Content) <= maxProjectFile && len(a.Before) <= 8<<10 &&
+		(a.Tool == "write" || a.Tool == "edit" || a.Content == "") && (a.Tool == "edit") == (a.Before != "") &&
+		exportableProjectFile([]byte(a.Content)) && exportableProjectFile([]byte(a.Before))
+}
+
+func projectDispatchKey(worker string, a ProjectAction) string {
+	// This struct contains only strings. Marshaling cannot fail.
+	identity, _ := json.Marshal(struct {
+		Worker string
+		Action ProjectAction
+	}{worker, a})
+	sum := sha256.Sum256(identity)
+	return hex.EncodeToString(sum[:])
 }
 
 func (t *Task) projectAudit(id, project, verdict, rule, reason string) projectAudit {

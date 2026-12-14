@@ -21,7 +21,7 @@ func (s *Server) projectTaskLocked(t *Task) {
 	a := t.ProjectJob.Action
 	rule, err := s.matchProjectRuleLocked(where, a)
 	if err != nil {
-		s.rejectProjectTaskLocked(t, where, err.Error())
+		s.rejectProjectTaskWithRewriteLocked(t, where, err)
 		return
 	}
 	if a.Tool == "go.test" || a.Tool == "go.build" {
@@ -35,7 +35,7 @@ func (s *Server) projectTaskLocked(t *Task) {
 		s.launches.Go(func() { s.executeProjectGo(t, where, a, rule.ID) })
 		return
 	}
-	root, err := openVerifiedProject(where.dir)
+	root, err := t.openProjectWorkspace(where)
 	if err != nil {
 		s.rejectProjectTaskLocked(t, where, err.Error())
 		return
@@ -71,7 +71,7 @@ func (s *Server) projectTaskLocked(t *Task) {
 		}
 		before, content := t.ProjectJob.Before, t.ProjectJob.Content
 		if len(before) == 0 || bytes.Count(data, before) != 1 || bytes.Equal(data, before) {
-			s.rejectProjectTaskLocked(t, where, "the edit must match exactly one fragment of the file")
+			s.rejectProjectTaskWithRewriteLocked(t, where, errEditFragment)
 			return
 		}
 		updated := bytes.Replace(data, before, content, 1)
@@ -99,6 +99,19 @@ func (s *Server) projectTaskLocked(t *Task) {
 			s.finishProjectOperationLocked(t, "Created "+a.Target+".", err)
 		}
 	}
+}
+
+func (s *Server) rejectProjectTaskWithRewriteLocked(t *Task, where projectLocation, cause error) {
+	if err := s.auditProject(t.projectAudit(t.ID, where.project, "block", "", cause.Error())); err != nil {
+		s.finishLocked(t, TaskFailed, "", err.Error())
+		return
+	}
+	s.offerProjectReadLocked(t, where, cause)
+	note := cause.Error()
+	if t.pendingProjectRewrite() {
+		note += ". A read-only rewrite is available."
+	}
+	s.finishLocked(t, TaskFailed, "", note)
 }
 
 func (s *Server) rejectProjectTaskLocked(t *Task, where projectLocation, reason string) {
@@ -205,7 +218,7 @@ func (s *Server) answerProjectLocked(p *projectApproval, allow, voice bool, devi
 	if rule.ID != p.rule {
 		return drop(errors.New("the rule changed while the request was waiting"))
 	}
-	root, err := openVerifiedProject(p.where.dir)
+	root, err := p.task.openProjectWorkspace(p.where)
 	if err != nil {
 		return drop(err)
 	}
@@ -292,10 +305,10 @@ func openVerifiedProject(path string) (*os.Root, error) {
 	return root, nil
 }
 
-func (s *Server) projectJobForCaller(id string, device string, owner bool) (Task, error) {
+func (s *Server) projectActionForCaller(id string, c auth.Caller) (Task, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.projectJobForCallerLocked(id, device, owner)
+	return s.projectJobForCallerLocked(id, c.Device, c.Role == auth.Owner)
 }
 
 func (s *Server) projectJobForCallerLocked(id, device string, owner bool) (Task, error) {
@@ -303,7 +316,7 @@ func (s *Server) projectJobForCallerLocked(id, device string, owner bool) (Task,
 	if t == nil || t.ProjectJob == nil || (!owner && t.ProjectJob.Actor != device) {
 		return Task{}, errors.New("no such project action")
 	}
-	return *t, nil
+	return snapshotProjectTask(t), nil
 }
 
 func (s *Server) projectVoiceLocked(mainID, text string, explicit []string, batch bool) (Task, bool) {
