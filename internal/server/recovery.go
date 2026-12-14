@@ -361,7 +361,11 @@ func (sess *Session) mountHistory(spec *host.RunSpec) (undo func() error, err er
 	case "claude":
 		dest = "/home/node/.claude/projects"
 	case "opencode":
-		dest = "/home/node/.local/share/opencode"
+		// Docker creates missing mount parents as root. Keep OpenCode's
+		// history separate from the home directory where it creates state.
+		const dataHome = "/run/opencode-data"
+		spec.Env["XDG_DATA_HOME"] = dataHome
+		dest = dataHome + "/opencode"
 	default:
 		return nil, nil
 	}

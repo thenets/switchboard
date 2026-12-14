@@ -5,7 +5,7 @@ command = ["codex"]
 sign_in = "harness"
 
 [container]
-image = "switchboard-codex:0.177.4"
+image = "switchboard-codex:0.177.4-relay1"   # Includes sb-relay session recovery.
 # Dedicated directory relative to the Switchboard config directory or absolute.
 codex_home = "codex"
 

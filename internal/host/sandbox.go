@@ -361,8 +361,6 @@ func (s Sandbox) Command(r RunSpec) []string {
 				switch m.Container {
 				case "/home/node/.claude/projects":
 					argv = append(argv, "--tmpfs", workerHome+"/.claude"+tmpfs)
-				case "/home/node/.local/share/opencode":
-					argv = append(argv, "--tmpfs", workerHome+"/.local"+tmpfs)
 				default:
 					continue
 				}

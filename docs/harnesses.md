@@ -146,7 +146,7 @@ that says why:
 - *Claude Code is installed on lab but not signed in for luiz: sign in to it
   there, then check the machine again.*
 - *Claude Code isn't installed on this server: its image
-  switchboard-claude:2.1.346-relay2 isn't built (make agent-images).*
+  switchboard-claude:2.1.346-relay3 isn't built (make agent-images).*
 - *Claude Code isn't signed in on this server: its sessions run in
   containers, and Switchboard never carries a login into them. Put an
   Anthropic API key in ~/.config/switchboard/claude-api-key (0600)
@@ -348,7 +348,7 @@ Tests replay recorded streams with no secrets
 
 ## 7. Images
 
-`make agent-images` builds `switchboard-codex:0.177.4` from
+`make agent-images` builds `switchboard-codex:0.177.4-relay1` from
 `containers/codex` with Node 22, pinned `@openai/codex@0.177.4`, the same
 `sb-relay` and identical `switchboard` script (speak, plan, step, notes,
 history). `make agent-images-push` publishes both architectures. Recreate
@@ -360,7 +360,7 @@ the main session with `switchboard-main:3` for the updated voice instructions.
 `sb-relay` and the `switchboard` speak shim, user `node`, auto-update and
 non-essential traffic off, onboarding marked done, no credentials; managed
 settings with `apiKeyHelper` reading `/run/anthropic/api-key` (§4). Tag:
-`switchboard-claude:2.1.346-relay2`. It runs like opencode's: one container
+`switchboard-claude:2.1.346-relay3`. It runs like opencode's: one container
 per session, the project at `/work`, the worker network.
 
 ## 8. Limits

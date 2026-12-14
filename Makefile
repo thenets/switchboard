@@ -132,14 +132,14 @@ machines-test:
 # Images for sandboxed agents (their key files name the tag).
 OPENCODE_VERSION ?= 2.5.1
 # The image's own revision (the relay inside it); the key file names the tag.
-OPENCODE_IMAGE ?= switchboard-opencode:$(OPENCODE_VERSION)-relay1
+OPENCODE_IMAGE ?= switchboard-opencode:$(OPENCODE_VERSION)-relay2
 # Claude Code, pinned (docs/harnesses.md); internal/agent/agents/claude.toml
 # names the tag.
 CLAUDE_VERSION ?= 2.1.346
-CLAUDE_IMAGE ?= switchboard-claude:$(CLAUDE_VERSION)-relay2
+CLAUDE_IMAGE ?= switchboard-claude:$(CLAUDE_VERSION)-relay3
 # Codex CLI and its app-server protocol (internal/native/codex.go).
 CODEX_VERSION ?= 0.177.4
-CODEX_IMAGE ?= switchboard-codex:$(CODEX_VERSION)
+CODEX_IMAGE ?= switchboard-codex:$(CODEX_VERSION)-relay1
 # The main session; internal/agent/agents/main.toml names the tag.
 MAIN_IMAGE ?= switchboard-main:5
 .PHONY: agent-images claude-image agent-images-push print-images print-release-repo

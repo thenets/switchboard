@@ -26,7 +26,7 @@ command = ["claude", "--allowedTools", "Bash({switchboard} speak:*)"]
 sign_in = "harness"
 
 [container]
-image = "switchboard-claude:2.1.346-relay2"   # -relay2: sb-relay, reads /run/anthropic/api-key
+image = "switchboard-claude:2.1.346-relay3"   # Includes sb-relay session recovery.
 # The Anthropic API key for Claude Code on this server: relative to
 # ~/.config/switchboard (or absolute). Present and not empty: signed in, and
 # mounted read-only at /run/anthropic/api-key, which the image's apiKeyHelper

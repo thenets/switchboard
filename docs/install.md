@@ -246,6 +246,7 @@ switchboard logs -f     # the server log
 | The service doesn't start | macOS: `~/Library/Logs/Switchboard/crash.log`; Linux: `journalctl --user -u switchboard` | `switchboard doctor` |
 | The server stops at logout (Linux) | | `sudo loginctl enable-linger "$USER"` |
 | Agents won't start: image not here | `switchboard logs`, `switchboard doctor` | Docker was down at start, or the registry was unreachable: run the pull command doctor prints |
+| First container pull is slow | `switchboard logs -f` | Uncached dist image layers can take several minutes. Run the `docker pull dist.thenets.org/switchboard/<image>:<tag>` command from `switchboard doctor` to see progress or retry the pull. |
 | Main is held on Linux | `switchboard health`, `switchboard logs` | Verify local Docker or Bubblewrap namespaces, the packaged Main runtime, and HTTPS access to the Anthropic API |
 | Container worker is held | `switchboard doctor` | Start Docker and enable and verify the Linux worker firewall (§1) |
 | The phone can't connect | `switchboard health` (listeners) | same network or tailnet; installed with `--lan`; pair again with `switchboard pair` |

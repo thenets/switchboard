@@ -7,11 +7,13 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	"switchboard/internal/agent"
+	"switchboard/internal/host"
 	"switchboard/internal/native"
 )
 
@@ -115,6 +117,31 @@ func upTo(t *testing.T, lines []string, from int, marker string) ([]string, int)
 	}
 	t.Fatalf("no %q after line %d", marker, from)
 	return nil, 0
+}
+
+func TestOpenCodeContainerHistoryUsesSeparateDataHome(t *testing.T) {
+	h := newFakeHost()
+	s := newStructuredServer(t, t.TempDir(), h, true)
+	sess, err := s.StartSession("oc", t.TempDir(), "", luiz)
+	if err != nil {
+		t.Fatal(err)
+	}
+	spec := s.cfg.Sandbox.(*relaySandbox).last
+	history := filepath.Join(filepath.Dir(sess.Log), "history")
+
+	for _, goos := range []string{"darwin", "linux"} {
+		t.Run(goos, func(t *testing.T) {
+			sandbox, err := host.SandboxFor(goos)
+			if err != nil {
+				t.Fatal(err)
+			}
+			cmd := sandbox.Command(spec)
+			if !slices.Contains(cmd, "XDG_DATA_HOME=/run/opencode-data") ||
+				!slices.Contains(cmd, history+":/run/opencode-data/opencode") {
+				t.Fatalf("OpenCode history must be mounted outside the worker's home: %q", cmd)
+			}
+		})
+	}
 }
 
 func TestStructuredSessionRoundTrip(t *testing.T) {
