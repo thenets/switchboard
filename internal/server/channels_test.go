@@ -267,9 +267,9 @@ func TestFreshTaskReplacesAnIdleSessionButWaitsForABusyOne(t *testing.T) {
 	// The session waits on a prompt: a fresh task must not kill it.
 	h.set(first.Terminal, "Allow?")
 	tick(s)
-	t2, _ := s.SendChannel("work", "two", "fresh", "unrelated work", mainCaller)
+	t2, _ := s.SendChannel("work", "two", "fresh", "unrelated work", luiz)
 	tick(s)
-	if got := mustTask(t, s, t2.ID); got.Session != "" || got.Origin != OriginMain || got.Route != "unrelated work" {
+	if got := mustTask(t, s, t2.ID); got.Session != "" || got.Origin != OriginLuiz || got.Route != "unrelated work" {
 		t.Fatalf("fresh task while the session waits on Luiz: %+v", got)
 	}
 	if got, _ := s.Session(first.ID); !got.live() {
@@ -598,36 +598,35 @@ func TestMainRoleCannotSeeChannelConversations(t *testing.T) {
 }
 
 func TestMainCreatesChannelsOnlyWithLuizsApproval(t *testing.T) {
-	repo := newRepo(t)
 	s := newChannelServer(t, newFakeHost())
-	ch, err := s.CreateChannel("docs", repo, "", "fake", mainCaller)
+	dir := configureTestProject(t, s)
+	ch, err := s.CreateChannel("docs", dir, "", "project", mainCaller)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !ch.Pending || ch.CreatedBy != OriginMain {
-		t.Fatalf("not pending: %+v", ch)
+	if !ch.Pending || ch.CreatedBy != OriginMain || ch.Branch != "" {
+		t.Fatalf("not waiting on a compatible worker: %+v", ch)
 	}
-	if _, err := os.Stat(ch.Dir); err == nil {
-		t.Fatal("cloned before Luiz approved")
+	fixtureFile(t, dir, "README.md", "hello")
+	projectRule(t, s, dir, "read", "README.md")
+	t1, err := s.queueProjectJob(ch.ID, true, ProjectAction{Tool: "read", Target: "README.md"}, mainCaller)
+	if err != nil {
+		t.Fatal(err)
 	}
-	t1, _ := s.SendChannel("docs", "write", "", "", mainCaller)
 	tick(s)
-	if got := mustTask(t, s, t1.ID); got.Session != "" {
+	if got := mustTask(t, s, t1.ID); got.Status != TaskQueued {
 		t.Fatal("dispatched on a pending channel")
 	}
 	if _, err := s.AnswerChannel("docs", true); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := os.Stat(ch.Dir); err != nil {
-		t.Fatal("no clone after approval")
-	}
 	tick(s)
-	if got := mustTask(t, s, t1.ID); got.Session == "" {
-		t.Fatal("approved channel's task not dispatched")
+	if got := mustTask(t, s, t1.ID); got.Status != TaskDone || got.Reply != "hello" {
+		t.Fatalf("approved project channel did not execute the verified action: %+v", got)
 	}
 
 	// Denied: gone, its task failed. Free: created at once.
-	ch2, _ := s.CreateChannel("other", t.TempDir(), "", "fake", mainCaller)
+	ch2, _ := s.CreateChannel("other", dir, "", "project", mainCaller)
 	t2, _ := s.SendChannel("other", "x", "", "", mainCaller)
 	s.AnswerChannel(ch2.ID, false)
 	if _, err := s.ChannelInfo("other", luiz); err == nil {
@@ -637,8 +636,8 @@ func TestMainCreatesChannelsOnlyWithLuizsApproval(t *testing.T) {
 		t.Error("denied channel's tasks kept")
 	}
 	s.SetSettings(Settings{MainStartsWorkers: StartFree})
-	if ch3, _ := s.CreateChannel("third", t.TempDir(), "", "fake", mainCaller); ch3.Pending {
-		t.Error("pending under free")
+	if ch3, err := s.CreateChannel("third", dir, "", "", mainCaller); err != nil || ch3.Pending || ch3.Agent != "project" {
+		t.Errorf("protected channel did not open under free: %+v, %v", ch3, err)
 	}
 }
 

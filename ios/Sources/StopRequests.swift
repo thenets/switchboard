@@ -49,6 +49,7 @@ struct ActionRequest: Decodable, Identifiable, Hashable, Sendable {
     let why: String?
     let asked: String?
     var isEnrollment: Bool { kind == "machine.enroll" }
+    var isProjectPermission: Bool { kind == "worker.permission" }
 }
 
 enum ActionRequests {
@@ -91,7 +92,8 @@ extension API {
     }
 
     /// Allow or Not now on one request.
-    func answerRequest(_ id: String, allow: Bool) async throws {
-        let _: ActionRequest = try await call("POST", "/requests/\(id)/\(allow ? "approve" : "deny")")
+    func answerRequest(_ id: String, allow: Bool, voice: Bool = false) async throws {
+        let query = voice ? "?voice=true" : ""
+        let _: ActionRequest = try await call("POST", "/requests/\(id)/\(allow ? "approve" : "deny")\(query)")
     }
 }

@@ -134,19 +134,21 @@ func (s *Session) live() bool { return s.Status != SessExited && s.Status != Ses
 
 // Task is one message sent to a session and the answer it got.
 type Task struct {
-	ErrorCode         string     `json:"error_code,omitempty"`
-	SSHAgent          string     `json:"ssh_agent,omitempty"`
-	SSHMachine        string     `json:"ssh_machine,omitempty"`
-	DeliveryUncertain bool       `json:"delivery_uncertain,omitempty"`
-	ID                string     `json:"id"`
-	Session           string     `json:"session"`
-	Text              string     `json:"text"`
-	Status            string     `json:"status"`
-	Reply             string     `json:"reply,omitempty"`
-	Note              string     `json:"note,omitempty"`
-	Created           time.Time  `json:"created"`
-	Started           *time.Time `json:"started,omitempty"`
-	Ended             *time.Time `json:"ended,omitempty"`
+	ResentAs          string      `json:"resent_as,omitempty"`
+	ProjectJob        *projectJob `json:"project_job,omitempty"`
+	ErrorCode         string      `json:"error_code,omitempty"`
+	SSHAgent          string      `json:"ssh_agent,omitempty"`
+	SSHMachine        string      `json:"ssh_machine,omitempty"`
+	DeliveryUncertain bool        `json:"delivery_uncertain,omitempty"`
+	ID                string      `json:"id"`
+	Session           string      `json:"session"`
+	Text              string      `json:"text"`
+	Status            string      `json:"status"`
+	Reply             string      `json:"reply,omitempty"`
+	Note              string      `json:"note,omitempty"`
+	Created           time.Time   `json:"created"`
+	Started           *time.Time  `json:"started,omitempty"`
+	Ended             *time.Time  `json:"ended,omitempty"`
 
 	// Channel tasks (channels.go). A channel task waits in its channel's
 	// queue without a session until the dispatcher gives it one.

@@ -7,8 +7,8 @@ and what to check by hand.
 ## Local worker access (TN-506, TN-514)
 
 Workers use containers by default. Only the owner can select
-`switchboard machines isolation this host`. This applies to new workers
-on this server, including workers started through channels or by main.
+`switchboard machines isolation this host`. This applies to new coding harness workers on this server, including ones
+started to do Luiz’s direct work in channels.
 
 **Host workers run as the server user.** The project directory is just
 their starting folder. They can access all files available to that user,
@@ -34,6 +34,72 @@ Run `switchboard machines isolation this container` to switch back. Stop
 existing host workers separately. The main session stays in its container
 because it controls the server with a dedicated token and needs no access
 to the user's account. Remote machines are unchanged.
+
+## Main-dispatched project actions (TN-477)
+
+Main can start a local worker with `switchboard start --harness project` or
+create a local project channel with `--harness project`. Luiz creates coding
+channels and their Git clones directly. Main can also route a verified
+action through an existing local channel or worker. The server runs the
+action on the configured project, and the existing worker's terminal and
+harness receive no message. Project workers have no terminal. Free-form
+Main work on Claude Code, Codex or OpenCode is blocked in host, container
+and remote modes. Their native approvals provide partial coverage. The
+standard containers can also have writable project mounts, sign-in files
+and public egress. Direct owner work continues under its existing harness
+policy.
+
+In the iPhone app, open **Access → Project permissions**. In the CLI, use
+`switchboard project-rules`, `project-rules add PROJECT TOOL TARGET`, and
+`project-rules revoke ID`. A rule applies to one configured project, tool
+and exact relative target. Supported tools are `read`, `write` (create
+one new file), `edit` (replace one exact fragment), `go.test`, `go.build`
+and `remove`. A dot selects all Go packages in the project. File access
+uses a project directory handle and excludes protected paths, links,
+non-regular files and recognized credential contents. Give read rules
+only to files whose contents you intend to share with Main.
+
+`remove` always waits for a separate approval. The card identifies the
+worker or channel, the project and its file. Use **Pending approvals**,
+`switchboard requests`, or `switchboard approve REQUEST --request` and
+`deny REQUEST --request`. When the app describes one pending project action
+in a voice call, the reply answers that specific request. A generic or batch
+voice response cannot release an undescribed action. The server checks the
+file version, worker, project, rule and expiration again on approval. A
+restart requires a fresh request ID. Protected state access, broad deletes,
+credential retrieval, pushes, arbitrary network access and production data
+operations have no supported execution boundary and are blocked.
+
+Go tests and builds use a bounded private snapshot streamed into a container
+on a local Docker socket. Add a `read` rule for every input that the isolated
+build needs, including `go.mod`, source files, test files and any vendored
+dependencies. Missing or protected inputs fail the snapshot. A Go test
+with zero executed tests reports that result instead of passing. Its root filesystem is read-only and the snapshot
+lives in temporary memory. Before start the server checks the container's
+image, command, network, mounts, identity and privilege settings. The test
+worker has loopback networking, no host or runtime socket bind mounts, no
+harness login and no provider credentials. Main's own Claude connection
+serves Main only. Project tests and builds run without network dependencies
+and return their outcome. The owner can install the trusted test image
+with this command.
+
+```sh
+docker pull golang@sha256:820153096fda4de6ac1b7194d12e416b7dd8f4e9a33d17e0345b111b945162d8
+```
+
+The server stores rules and time-stamped decision records in
+`<state>/project-permissions`. Audit records contain IDs and policy reasons.
+Requests do not release if the audit cannot be persisted. Rules, credentials
+and audit files stay outside the private test worker.
+
+Main can reopen a channel. Schedules owned by Luiz stay paused until he
+resumes them. Main can resume a schedule it created and paused. Work
+started by a Main schedule or event retains its origin when it is queued.
+
+A queued message from an older server may have no saved sender. Review
+the held message in Tasks, then resend it directly or use
+`switchboard resend TASK [WORKER]` as the owner. This creates a new task with
+the same message and records who resent it.
 
 ## What protects a connection
 

@@ -62,9 +62,13 @@ func cmdRequests(args []string) error {
 		return nil
 	}
 	tw := tabwriter.NewWriter(os.Stdout, 0, 0, 2, ' ', 0)
-	fmt.Fprintln(tw, "REQUEST\tKIND\tASKED\tQUESTION\tWHY")
+	fmt.Fprintln(tw, "REQUEST\tKIND\tASKED\tQUESTION\tWHY\tDETAIL")
 	for _, r := range rs {
-		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\n", r.ID, r.Kind, r.Asked.Local().Format("Jan 2 15:04"), r.Title, clip(r.Why, 50))
+		detail, why := "", clip(r.Why, 50)
+		if r.Kind == server.ActProjectPermission {
+			detail, why = r.Detail, r.Why
+		}
+		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\n", r.ID, r.Kind, r.Asked.Local().Format("Jan 2 15:04"), r.Title, why, detail)
 	}
 	return tw.Flush()
 }

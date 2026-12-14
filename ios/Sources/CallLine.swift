@@ -91,6 +91,10 @@ final class ServerLine: Line {
     }
 
     func answer(_ request: CallRequest, allow: Bool) async throws {
+        if let project = request.projectApproval {
+            try await api.answerRequest(project.id, allow: allow, voice: true)
+            return
+        }
         try await api.answer(session: request.session, allow: allow,
                              prompt: request.permission == nil ? "start" : nil, request: request.permission?.request)
     }
@@ -157,6 +161,7 @@ final class ServerLine: Line {
                 cont.yield(.mainBusy(main.status == "busy"))
             }
             cont.yield(permissions(sessions))
+            if let approvals = try? await api.actionRequests() { cont.yield(.projectApprovals(approvals)) }
             for s in sessions where s.status == "waiting" && s.prompt == "start" {
                 cont.yield(.startPending(Self.request(s)))
             }
@@ -209,6 +214,11 @@ final class ServerLine: Line {
             // A word list changed (docs/vocab.md): download it for the next listen.
             VocabCache.shared.changed(project: e.text ?? "")
             return []
+        }
+        if case .main = target,
+           ["request.filed", "request.answered", "request.dropped", "request.withdrawn"].contains(e.type),
+           let approvals = try? await api.actionRequests() {
+            return [.projectApprovals(approvals)]
         }
         if e.type == "session.permissions" || e.type == "session.answered",
            let sessions = try? await api.sessions() {

@@ -109,7 +109,9 @@ func (s *Server) cleanupInputLocked(text, channel, session string) *CleanupInput
 		}
 	}
 	for _, t := range mine {
-		in.Recent = append(in.Recent, Turn{Asked: clip(t.Text, 200), Answered: clip(firstNonEmpty(t.Reply, t.Note), 160)})
+		if t.ProjectJob == nil {
+			in.Recent = append(in.Recent, Turn{Asked: clip(t.Text, 200), Answered: clip(firstNonEmpty(t.Reply, t.Note), 160)})
+		}
 	}
 	return in
 }

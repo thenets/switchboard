@@ -160,7 +160,7 @@ func (s *Server) repipeLocked() {
 	}
 	limit := s.terminalLogCapLocked()
 	for _, sess := range s.reg.Sessions {
-		if !sess.live() || sess.Machine != "" || sess.PendingStart || sess.Launching || sess.LogPipe == LogPipeCapped {
+		if !sess.live() || sess.Machine != "" || sess.Terminal == "" || sess.PendingStart || sess.Launching || sess.LogPipe == LogPipeCapped {
 			continue
 		}
 		pipe := s.logPipe(sess.Log, limit)

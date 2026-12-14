@@ -31,7 +31,7 @@ func (s *Server) Resize(ref string, cols, rows int) (int, int, error) {
 		s.mu.Unlock()
 		return 0, 0, err
 	}
-	if !sess.live() || sess.PendingStart {
+	if !sess.live() || sess.PendingStart || sess.Terminal == "" {
 		s.mu.Unlock()
 		return 0, 0, fmt.Errorf("session %s has no terminal", sess.ID)
 	}

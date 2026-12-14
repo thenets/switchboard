@@ -705,7 +705,7 @@ struct ChatScreen: View {
     @ViewBuilder private func actionAskRows(_ r: ActionRequest) -> some View {
         VStack(alignment: .leading, spacing: 0) {
             NeedsRow(title: ActionRequests.title(r)) {}
-            if r.isEnrollment {
+            if r.isEnrollment || r.isProjectPermission {
                 Text(verbatim: ActionRequests.card(r))
                     .font(.footnote.monospaced()).textSelection(.enabled)
                     .fixedSize(horizontal: false, vertical: true)
@@ -714,7 +714,7 @@ struct ChatScreen: View {
                 ReplyCard(text: ActionRequests.card(r)).padding(.top, Theme.space8)
             }
             QuickReplies(options: [(r.isEnrollment ? "Enroll account" : StopRequests.allow, true),
-                                   (r.isEnrollment ? "Deny" : StopRequests.notNow, false)], busy: answering) { allow in
+                                   (r.isEnrollment || r.isProjectPermission ? "Deny" : StopRequests.notNow, false)], busy: answering) { allow in
                 await answerAction(r.id, allow)
             }
             .padding(.top, Theme.space16)

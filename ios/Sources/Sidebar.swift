@@ -765,6 +765,7 @@ struct AccessSheet: View {
     /// nil: still asking the server.
     @State private var online: Bool?
     @State private var showFolders = false
+    @State private var showProjectPermissions = false
     @State private var creating = false
     // Machines (sessions.md §6d): nil until the server answers.
     @State private var machines: [Machine]?
@@ -828,6 +829,13 @@ struct AccessSheet: View {
                     .buttonStyle(.plain)
                     .matchedTransitionSource(id: "machines", in: machinesZoom)
                     .accessibilityIdentifier("access-machines")
+                    separator
+                    Button { showProjectPermissions = true } label: {
+                        row("Project permissions", detail: "Standing rules for worker actions",
+                            systemImage: "lock.shield", chevron: "chevron.right")
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityIdentifier("access-project-permissions")
                     ForEach(granted, id: \.self) { k in
                         separator
                         row(k.title, detail: k.grantedDetail, systemImage: k.systemImage)
@@ -869,6 +877,9 @@ struct AccessSheet: View {
         .fullScreenCover(item: $machinesOpen, onDismiss: { Task { await loadMachines() } }) { o in
             MachinesPage(api: api, pairing: pairing, startAdding: o.adding)
                 .navigationTransition(.zoom(sourceID: "machines", in: machinesZoom))
+        }
+        .sheet(isPresented: $showProjectPermissions) {
+            ProjectPermissionsSheet(api: api)
         }
         .sheet(isPresented: $creating) {
             NewChannelSheet(api: api, taken: channels.map(\.name), sample: samples) { _ in

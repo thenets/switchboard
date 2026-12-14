@@ -16,8 +16,12 @@ func (s *Server) terminalOf(ref string) (string, Host, error) {
 	if err != nil {
 		return "", nil, err
 	}
-	if !sess.live() || sess.PendingStart {
+	if !sess.live() || sess.PendingStart || sess.Terminal == "" {
 		return "", nil, fmt.Errorf("session %s has no terminal", sess.ID)
+	}
+	if s.quarantineLegacyMainLocked(sess) {
+		s.saveLocked()
+		return "", nil, guardedTextError()
 	}
 	return sess.Terminal, s.hostFor(sess), nil
 }

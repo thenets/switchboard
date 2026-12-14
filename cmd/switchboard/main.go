@@ -136,6 +136,13 @@ Requests (the main session asks, Luiz answers; docs/contract.md):
   request withdraw REQUEST                 (main session) drop one of its requests
   requests                                 what waits for Luiz, oldest first
   approve|deny REQUEST --request           answer one (also: requests approve|deny ID)
+  project-rules [list]                     list your standing project permissions
+  project-rules add PROJECT TOOL TARGET    allow an exact target in one project
+  project-rules revoke ID                  revoke a standing rule
+  project-action channel|worker ID TOOL TARGET [CONTENT [BEFORE]]
+                                            queue a verified project action
+  project-action show ID                   show a verified project's action result
+  resend TASK [WORKER]                     resend a reviewed legacy message as the owner
 
 Main session:
   chat                                     talk to the main session (starts it if
@@ -289,6 +296,12 @@ func main() {
 		err = cmdRequest(args)
 	case "requests":
 		err = cmdRequests(args)
+	case "project-rules":
+		err = cmdProjectRules(args)
+	case "project-action":
+		err = cmdProjectAction(args)
+	case "resend":
+		err = cmdResend(args)
 	case "rename":
 		err = cmdRename(args)
 	case "withdraw":
@@ -850,7 +863,7 @@ func cmdStart(args []string) error {
 	dir := fs.String("dir", ".", "working directory")
 	name := fs.String("name", "", "optional name to address the session by")
 	machine := fs.String("machine", "", "run it on this remote machine (DIR is a path there)")
-	harness := fs.String("harness", "", "the harness (claude, codex, opencode, \"Claude Code\"); default: the machine's")
+	harness := fs.String("harness", "", "the harness (claude, codex, opencode, project); default: the machine's")
 	noWait := fs.Bool("no-wait", false, "return right away")
 	pos := parse(fs, args)
 	abs := *dir
@@ -919,7 +932,9 @@ func cmdList() error {
 			st += " (close asked)"
 		}
 		isolation := "host"
-		if s.Container != "" {
+		if s.Mode == server.ModeProject {
+			isolation = "verified project actions"
+		} else if s.Container != "" {
 			isolation = "container"
 		}
 		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\t%s\n", s.ID, dash(s.Name), s.Agent, st, machineName(s.Machine), isolation, s.Dir)

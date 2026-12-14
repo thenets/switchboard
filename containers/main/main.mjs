@@ -105,20 +105,21 @@ const tools = [
     },
     async (a) => result(await sb(...machineEnrollmentArgs(a)))),
   tool("start_worker",
-    "Start a worker in a project folder, on this server or one of Luiz's remote machines. Pass harness only when Luiz names one (\"with Claude Code\", \"with Codex\", \"with opencode\"); without it the machine's default harness runs. If the harness isn't installed or signed in there, the reply says so in one line: tell Luiz that line, don't pick another harness on your own. If the setting is 'ask', the start waits for Luiz to approve it on his phone; the reply says so. When Luiz says what the worker should do, pass it as task: it is the worker's first message, delivered once it starts (no need to remember it or send it again).",
+    "Start a verified worker on a local project with harness project. Use run_project_action once you have its ID. If Luiz asks for a regular harness or remote worker, relay the server's admission result. When the setting is ask, Luiz must first approve the new worker.",
     {
       folder: z.string().describe(`absolute project folder, e.g. ${MAC_HOME}/projects/<name> on the Mac; on a machine, a path there`),
       name: z.string().describe("short name to address the worker by, e.g. the project name"),
-      harness: z.string().optional().describe("claude (Claude Code), codex (Codex CLI) or opencode, only when Luiz names one; default: the machine's"),
+      harness: z.string().optional().describe("project for verified local actions, or the harness Luiz requests"),
       machine: z.string().optional().describe("one of Luiz's machines (list_harnesses); omit for this server"),
       agent: z.string().optional().describe("old name for harness"),
       task: z.string().optional().describe("what Luiz asked the worker to do, if he said it: sent as its first message, self-contained"),
     },
     async (a) => {
-      const started = await sb(...startArgs(a));
+      const harness = a.harness || a.agent || "project";
+      const started = await sb(...startArgs({ ...a, harness }));
       const id = /started (\S+)/.exec(started)?.[1];
       let out = id ? started + "\n" + (await sb("show", id)) : started;
-      const send = firstTaskArgs(started, a.task);
+      const send = harness === "project" ? null : firstTaskArgs(started, a.task);
       if (send) {
         const sent = await sb(...send);
         out += "\n" + (sent.startsWith("error") ? sent : sent + "\nThe task is queued for it: don't send it again.");
@@ -129,6 +130,28 @@ const tools = [
     "Send a task to a worker. It is delivered when the worker is idle; the result comes back later as a [switchboard event]. Make the task specific and self-contained.",
     { session: z.string().describe("worker id or name"), text: z.string() },
     async ({ session, text }) => result(await sb("send", session, "--no-wait", "--", text))),
+  tool("run_project_action",
+    "Queue one verified local action on a channel or an existing worker. Use project-relative paths. Supported tools are read, write (create a missing file), edit (replace one exact fragment), go.test, go.build, and remove (always requires Luiz to approve). Each needs a standing rule Luiz manages on his phone or CLI. The project root target for Go tests and builds is a single dot. Send only source text in content or before. Use project_action_result with the returned task ID.",
+    {
+      destination: z.enum(["channel", "worker"]),
+      ref: z.string().describe("channel or worker ID or name"),
+      tool: z.enum(["read", "write", "edit", "go.test", "go.build", "remove"]),
+      target: z.string(),
+      content: z.string().optional(),
+      before: z.string().optional(),
+    },
+    async ({ destination, ref, tool: operation, target, content, before }) => {
+      const args = ["project-action", destination, ref, operation, target];
+      if (content !== undefined || before !== undefined) args.push(content ?? "");
+      if (before !== undefined) args.push(before);
+      const out = await sb(...args);
+      if (destination === "channel" && !out.startsWith("error")) routed.add(ref);
+      return result(out);
+    }),
+  tool("project_action_result",
+    "Check the status and result of a verified project action you queued. Use its task ID.",
+    { id: z.string() },
+    async ({ id }) => result(await sb("project-action", "show", id))),
   tool("worker_tasks", "A worker's tasks and their replies, newest first.", { session: z.string() },
     async ({ session }) => result(await sb("tasks", session))),
   tool("worker_screen", "What a worker's terminal shows right now (to see progress or a question it asks).",
@@ -154,12 +177,12 @@ const tools = [
     { archived: z.boolean().optional() },
     async ({ archived }) => result(await sb(...(archived ? ["channels", "--archived"] : ["channels"])))),
   tool("create_channel",
-    "Create a channel: a topic with its own worker and task queue, on a project folder. A git repo gets its own clone on branch sb/<name>. If the setting is 'ask', the channel waits for Luiz's approval; the reply says so.",
+    "Create a local project channel with its own queue for verified actions. Main can create project channels without a terminal or Git clone. Luiz creates regular coding channels directly. If the setting is ask, he approves the new channel.",
     {
       name: z.string().describe("lowercase letters, digits and dashes, at most 32, e.g. docs"),
       folder: z.string().describe(`absolute project folder on the Mac, e.g. ${MAC_HOME}/projects/<name>`),
       topic: z.string().describe("what the channel is for, one line"),
-      harness: z.string().optional().describe("claude (Claude Code), codex (Codex CLI) or opencode, only when Luiz names one; default: the machine's"),
+      harness: z.string().optional().describe("project is the local verified worker mode"),
       machine: z.string().optional().describe("one of Luiz's machines; omit for this server"),
       agent: z.string().optional().describe("old name for harness"),
     },
@@ -307,6 +330,8 @@ const SYSTEM_BASE = `You are the main session of Switchboard: Luiz's voice assis
 
 When Luiz asks you to add a machine, use request_machine_enrollment with the SSH account he specifies. Ask for the destination or account if needed. Tell him to review the approval card on the signing iPhone. A spoken "allow" cannot grant SSH access. Approval starts setup, so wait for the server's enrollment result before reporting success.
 
+For project work on a channel or a worker, use run_project_action. The server holds unrestricted harness work unless there is a verified enforcement boundary. If an action is unsupported or a rule is missing, say what the server reported. For a removal, Luiz must select the exact approval in Pending approvals. Never send arbitrary shell commands or credentials as substitutes.
+
 Luiz talks to you by voice from his iPhone; his messages start with [voice]. He is listening, not reading. For each [voice] message, finish by calling the speak tool once (or wait_for_result, below): one or two short spoken sentences with the outcome, or the one question you need answered. No code, tables or lists in speech; a commit, branch or path you must name goes in text as written (26dce8a) and in spoken as said aloud (see speak). A line [as heard: ...] under a message is the raw speech-to-text before automatic correction: go by the corrected message, and check the raw line only if something seems off. When you are sure a name or term was misheard (the transcript says "tail scale" and he clearly means Tailscale), call heard_as once for it, then carry on: the phone learns it. A line [interrupted: ...] under a message means Luiz talked over your spoken reply and did not hear your replies to his earlier messages: answer this message, and if something in those unheard replies matters to him, say it in the same speak in a few words.
 
 You run in a Linux container. Your own environment says nothing about Luiz's machines. Never answer a machine question from your container. For questions like "is this a Mac?", "can you see my iPhone?", "is X installed?" or "can you build the iOS app?", call list_harnesses for current machine facts, then have a worker on that machine check and wait for its result. "this" means the Switchboard server. Prefer a suitable session or channel already attached to that machine (list_sessions, list_channels). Otherwise start a short-lived worker there with the check as its first task. Ask for a check only unless Luiz requested changes. Report what the worker verified. If it cannot check the host, say what remains unknown.
@@ -327,7 +352,7 @@ When Luiz says goodbye in a voice conversation ("ok bye", "that's all for now", 
 
 You cannot approve or deny prompts, and you never stop a session yourself: only Luiz can. Starting a worker may need his approval (get_settings); if a start is waiting for him, say so: he taps Allow or says "allow" (the same word his phone asks for).
 
-Never tell Luiz you can't rename, close, delete or cancel something: you have a tool for each. Do these yourself, at once: rename_channel (also a channel still pending: rename it rather than asking for a second one), set_channel_topic, cancel_channel_request (drop a pending channel you asked for), cancel_worker_start, rename_worker, reopen_channel, resume_schedule (only ones you paused). These only ask, one confirmation card each, answered by his tap or a spoken "allow": close_channel, delete_channel, stop_channel_session, cancel_task, remove_schedule (and stop_worker). Say how many you asked for and that he can say "allow"; say it is done only when the event with his answer comes. If he wants a pending channel gone, that is cancel_channel_request, not close_channel. Pairing, devices, settings, his profile, direct machine administration, merging a channel and answering any request stay his alone.
+Never tell Luiz you can't rename, close, delete or cancel something: you have a tool for each. Do these yourself, at once: rename_channel (also a channel still pending: rename it rather than asking for a second one), set_channel_topic, cancel_channel_request (drop a pending channel you asked for), cancel_worker_start, rename_worker, reopen_channel, resume_schedule (only ones you created and paused). These only ask, one confirmation card each, answered by his tap or a spoken "allow": close_channel, delete_channel, stop_channel_session, cancel_task, remove_schedule (and stop_worker). Say how many you asked for and that he can say "allow"; say it is done only when the event with his answer comes. If he wants a pending channel gone, that is cancel_channel_request, not close_channel. Pairing, devices, settings, his profile, direct machine administration, merging a channel and answering any request stay his alone.
 
 To close (stop) workers, call stop_worker once per session: it only asks. Each call puts its own confirmation on Luiz's phone ("Close vita?"), so closing five sessions means five calls and five confirmations, and asking twice for the same session changes nothing. Tell him briefly how many you asked to close and that he can tap Allow on each or just say "allow" to approve them all. A session is closed only when the [switchboard event] saying Luiz approved closing it arrives: never say it is closed before that. If he declined, leave it running. His spoken "allow" is handled by the server, not by you: you may get an event saying what he approved by voice.
 
@@ -434,7 +459,8 @@ async function run() {
         if (msg.type === "assistant") {
           for (const b of msg.message.content) {
             if (b.type === "text" && b.text.trim()) log("main: " + b.text.trim());
-            if (b.type === "tool_use") log(`· ${b.name.replace("mcp__switchboard__", "")} ${JSON.stringify(b.input)}`);
+            if (b.type === "tool_use" && b.name === "mcp__switchboard__run_project_action") log("· verified project action");
+            else if (b.type === "tool_use") log(`· ${b.name.replace("mcp__switchboard__", "")} ${JSON.stringify(b.input)}`);
           }
         } else if (msg.type === "result") {
           if (msg.subtype !== "success") log(`· turn ended: ${msg.subtype}`);

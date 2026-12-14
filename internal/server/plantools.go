@@ -143,7 +143,7 @@ func (s *Server) doPlanToolLocked(sess *Session, req planToolReq) (string, error
 			if len(p.Steps) == 0 {
 				return "", errors.New("the task has no steps yet: add some first")
 			}
-			r := s.startRunLocked(p, AuthorChannel, time.Now())
+			r := s.startRunLocked(p, AuthorChannel, false, time.Now())
 			s.saveLocked()
 			return fmt.Sprintf("Started run %d. Its steps come to you one at a time, as messages after this one.", r.N), nil
 		}

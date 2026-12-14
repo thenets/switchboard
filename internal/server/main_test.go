@@ -18,7 +18,8 @@ func TestMainSessionStartsWaitForLuiz(t *testing.T) {
 	s := newTestServer(t, t.TempDir(), h)
 
 	// Default: ask. Nothing starts until Luiz answers.
-	req, err := s.StartSession("boxed", t.TempDir(), "w1", mainCaller)
+	dir := configureTestProject(t, s)
+	req, err := s.StartSession("project", dir, "w1", mainCaller)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -32,15 +33,15 @@ func TestMainSessionStartsWaitForLuiz(t *testing.T) {
 	if _, err := s.Answer(req.ID, true); err != nil {
 		t.Fatal(err)
 	}
-	if got, _ := s.Session(req.ID); got.Status != SessStarting || got.PendingStart || len(h.started) != 1 {
+	if got, _ := s.Session(req.ID); got.Status != SessIdle || got.Mode != ModeProject || got.PendingStart || len(h.started) != 0 {
 		t.Fatalf("approved start did not launch: %+v %v", got, h.started)
 	}
 
-	denied, _ := s.StartSession("boxed", t.TempDir(), "w2", mainCaller)
+	denied, _ := s.StartSession("project", dir, "w2", mainCaller)
 	if _, err := s.Answer(denied.ID, false); err != nil {
 		t.Fatal(err)
 	}
-	if got, _ := s.Session(denied.ID); got.Status != SessExited || len(h.started) != 1 {
+	if got, _ := s.Session(denied.ID); got.Status != SessExited || len(h.started) != 0 {
 		t.Fatalf("denied start: %+v %v", got, h.started)
 	}
 
@@ -48,8 +49,8 @@ func TestMainSessionStartsWaitForLuiz(t *testing.T) {
 	if _, err := s.SetSettings(Settings{MainStartsWorkers: StartFree}); err != nil {
 		t.Fatal(err)
 	}
-	free, _ := s.StartSession("boxed", t.TempDir(), "w3", mainCaller)
-	if free.PendingStart || len(h.started) != 2 || free.StartedBy != "main" {
+	free, _ := s.StartSession("project", dir, "w3", mainCaller)
+	if free.PendingStart || free.Status != SessIdle || len(h.started) != 0 || free.StartedBy != "main" {
 		t.Fatalf("free start: %+v %v", free, h.started)
 	}
 	if _, err := s.SetSettings(Settings{MainStartsWorkers: "whatever"}); err == nil {
@@ -147,7 +148,8 @@ func between(s, a, b string) string {
 func TestAnsweringChecksWhichPrompt(t *testing.T) {
 	h := newFakeHost()
 	s := newTestServer(t, t.TempDir(), h)
-	req, err := s.StartSession("boxed", t.TempDir(), "w1", mainCaller)
+	dir := configureTestProject(t, s)
+	req, err := s.StartSession("project", dir, "w1", mainCaller)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -160,8 +162,8 @@ func TestAnsweringChecksWhichPrompt(t *testing.T) {
 	if _, err := s.AnswerPrompt(req.ID, true, "start"); err != nil {
 		t.Fatal(err)
 	}
-	if len(h.started) != 1 {
-		t.Fatalf("approved start did not launch: %v", h.started)
+	if got, _ := s.Session(req.ID); got.Status != SessIdle || len(h.started) != 0 {
+		t.Fatalf("approved start did not ready the verified worker: %+v", got)
 	}
 }
 
@@ -170,11 +172,12 @@ func TestAnsweringChecksWhichPrompt(t *testing.T) {
 func TestATaskSentToAPendingStartWaitsForTheAnswer(t *testing.T) {
 	h := newFakeHost()
 	s := newTestServer(t, t.TempDir(), h)
-	req, err := s.StartSession("boxed", t.TempDir(), "w1", mainCaller)
+	dir := configureTestProject(t, s)
+	req, err := s.StartSession("project", dir, "w1", mainCaller)
 	if err != nil {
 		t.Fatal(err)
 	}
-	task, err := s.Send(req.ID, "Fix the login bug")
+	task, err := s.queueProjectJob(req.ID, false, ProjectAction{Tool: "read", Target: "README"}, mainCaller)
 	if err != nil {
 		t.Fatalf("a pending start refused its first task: %v", err)
 	}

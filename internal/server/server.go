@@ -217,7 +217,9 @@ type Server struct {
 	voc *vocabState
 	// pendingEnds: end_calls read from the main session's outbox, said
 	// at the end of the Tick (goodbye.go). Under mu.
-	pendingEnds []pendingEnd
+	pendingEnds      []pendingEnd
+	projectApprovals map[string]*projectApproval
+	projectGoRunning bool
 }
 
 // New loads the registry and reconciles it with the terminals that are
@@ -259,7 +261,8 @@ func New(cfg Config) (*Server, error) {
 		sizes: map[string]*termSize{}, resizedAt: map[string]time.Time{}, chanStatus: map[string]string{}, titling: map[string]bool{}, lastScreen: map[string]string{},
 		acks: map[string]string{}, activity: map[string]string{},
 		journals: map[string]*native.Journal{}, folders: map[string]native.Adapter{},
-		diag: diag.NewStore(filepath.Join(cfg.StateDir, "diag"))}
+		diag:             diag.NewStore(filepath.Join(cfg.StateDir, "diag")),
+		projectApprovals: map[string]*projectApproval{}}
 	if err := s.initVocab(); err != nil {
 		return nil, err
 	}
@@ -268,6 +271,7 @@ func New(cfg Config) (*Server, error) {
 	defer s.mu.Unlock()
 	s.announceRecoveriesLocked()
 	s.migrateIsolationFailuresLocked()
+	s.recoverProjectTasksLocked()
 	for _, sess := range reg.Sessions {
 		if sess.live() && sess.Launching {
 			// The dispatcher was starting it when the server went away: it
@@ -283,7 +287,10 @@ func New(cfg Config) (*Server, error) {
 		}
 	}
 	for _, sess := range reg.Sessions {
-		if !sess.live() || sess.PendingStart { // a pending start has no terminal yet
+		if s.quarantineLegacyMainLocked(sess) {
+			continue
+		}
+		if !sess.live() || sess.PendingStart || sess.Mode == ModeProject { // no terminal to reconcile
 			continue
 		}
 		if sess.Machine != "" {
@@ -478,6 +485,19 @@ func (s *Server) StartSessionOn(agentName, dir, name, machine string, caller aut
 }
 
 func (s *Server) startSessionOn(agentName, dir, name, machine string, caller auth.Caller, old *Session) (Session, error) {
+	if agentName == "project" && old == nil {
+		return s.startProjectWorker(dir, name, machine, caller)
+	}
+	if caller.Role == auth.Main || old != nil && old.StartedBy == OriginMain {
+		s.mu.Lock()
+		err := s.auditProject(projectAudit{Request: newID("p"), Decision: "block", Reason: "worker launch has no verified boundary",
+			Actor: OriginMain, Device: caller.Device})
+		s.mu.Unlock()
+		if err != nil {
+			return Session{}, err
+		}
+		return Session{}, guardedTextError()
+	}
 	if isThisServer(machine) {
 		machine = ""
 	}
@@ -516,10 +536,6 @@ func (s *Server) startSessionOn(agentName, dir, name, machine string, caller aut
 	}
 
 	s.mu.Lock()
-	if caller.Role == auth.Main && !def.IsMain() && s.inChannelDirLocked(machine, dir) {
-		s.mu.Unlock()
-		return Session{}, errors.New("that folder belongs to a channel: send the work to the channel instead")
-	}
 	for _, o := range s.reg.Sessions {
 		if !o.live() {
 			continue
@@ -543,24 +559,7 @@ func (s *Server) startSessionOn(agentName, dir, name, machine string, caller aut
 	if def.IsMain() {
 		sess.Dir = filepath.Dir(sess.Log)
 	}
-	if caller.Role == auth.Main {
-		sess.StartedBy = "main"
-		if s.settingsLocked().MainStartsWorkers == StartAsk {
-			// Recorded, not started: Luiz approves or denies it like any prompt.
-			sess.PendingStart = true
-			sess.Status, sess.Prompt = SessWaiting, "start"
-			sess.PromptTxt = fmt.Sprintf("The main session wants to start %s in %s.", agent.DisplayName(agentName), dir)
-			if machine != "" {
-				sess.PromptTxt = fmt.Sprintf("The main session wants to start %s on %s in %s.", agent.DisplayName(agentName), machine, dir)
-			}
-			s.reg.Sessions = append(s.reg.Sessions, sess)
-			s.emit(Event{Type: "session.prompt", Session: id, Status: "start", Text: sess.PromptTxt})
-			s.emit(Event{Type: "session.status", Session: id, Status: SessWaiting})
-			s.saveLocked()
-			s.mu.Unlock()
-			return *sess, nil
-		}
-	}
+
 	s.mu.Unlock()
 	if old != nil {
 		if err := restoreLaunch(sess, old, def); err != nil {
@@ -655,6 +654,9 @@ func (s *Server) started(sess *Session) {
 // launch opens the session's terminal. It fills in the session's container,
 // outbox and token fields; the caller registers it.
 func (s *Server) launch(sess *Session, def *agent.Def) error {
+	if sess.StartedBy == OriginMain {
+		return guardedTextError()
+	}
 	if sess.Machine != "" {
 		return s.launchOnMachine(sess, def)
 	}
@@ -806,28 +808,11 @@ func (s *Server) mainSpec(sess *Session, spec *host.RunSpec) error {
 
 // Send queues a message for a session. The watcher delivers it when the
 // session is idle.
-func (s *Server) Send(ref, text string) (Task, error) { return s.send(ref, text, nil) }
+func (s *Server) Send(ref, text string) (Task, error) { return s.send(ref, text, nil, OriginLuiz) }
 
-// SendFrom is Send with the sender named (OriginMain for the main
-// session): a structured session's page shows who it came from.
+// SendFrom records provenance in the same transaction as enqueueing.
 func (s *Server) SendFrom(ref, text, origin string) (Task, error) {
-	t, err := s.send(ref, text, nil)
-	if err == nil && t.Channel == "" && origin != "" {
-		s.mu.Lock()
-		for _, rt := range s.reg.Tasks {
-			if rt.ID == t.ID && rt.Status == TaskQueued {
-				rt.Origin = origin
-				t.Origin = origin
-			}
-		}
-		if origin == OriginMain {
-			if sess, err := s.findLocked(t.Session); err == nil {
-				s.jobHandoffLocked(sess.ID, label(sess)) // a voice job follows it (pacing.go)
-			}
-		}
-		s.mu.Unlock()
-	}
-	return t, err
+	return s.send(ref, text, nil, origin)
 }
 
 // SendSpoken is Send for words Luiz said: the cleanup fixes misheard words
@@ -900,14 +885,14 @@ func (s *Server) sendSpoken(ref, text string, conversation, interrupted bool) (T
 	if in != nil {
 		cleaned = s.cleanVoice(in)
 	}
-	t, err := s.send(ref, cleaned, &spoken{raw: text, interrupted: interrupted, conversation: conversation, id: ackID})
+	t, err := s.send(ref, cleaned, &spoken{raw: text, interrupted: interrupted, conversation: conversation, id: ackID}, OriginLuiz)
 	if err == nil {
 		s.vocabSpoken(key, text, swapped, cleaned)
 	}
 	return t, err
 }
 
-func (s *Server) send(ref, text string, sp *spoken) (Task, error) {
+func (s *Server) send(ref, text string, sp *spoken, origin string) (Task, error) {
 	if strings.TrimSpace(text) == "" {
 		return Task{}, errors.New("empty message")
 	}
@@ -928,7 +913,7 @@ func (s *Server) send(ref, text string, sp *spoken) (Task, error) {
 			return Task{}, fmt.Errorf("session %s's channel is gone or archived", sess.ID)
 		}
 		t := &Task{ID: newID("t"), Channel: ch.ID, Text: text, Status: TaskQueued, Created: time.Now(),
-			Origin: OriginLuiz, Continues: sess.ID}
+			Origin: origin, Continues: sess.ID}
 		sp.mark(t)
 		s.queueLocked(t)
 		return *t, nil
@@ -937,7 +922,10 @@ func (s *Server) send(ref, text string, sp *spoken) (Task, error) {
 	if sp != nil && sp.id != "" {
 		id = sp.id
 	}
-	t := &Task{ID: id, Session: sess.ID, Text: text, Status: TaskQueued, Created: time.Now(), Ack: s.acks[id]}
+	t := &Task{ID: id, Session: sess.ID, Text: text, Status: TaskQueued, Created: time.Now(), Ack: s.acks[id], Origin: origin}
+	if origin == OriginMain {
+		s.jobHandoffLocked(sess.ID, label(sess))
+	}
 	sp.mark(t)
 	s.reg.Tasks = append(s.reg.Tasks, t)
 	s.emit(Event{Type: "task.queued", Session: sess.ID, Task: t.ID, Status: t.Status, Text: text})
@@ -1096,6 +1084,11 @@ func (s *Server) answerPrompt(ref string, allow bool, expect, request string) (s
 		s.mu.Unlock()
 		return "", err
 	}
+	if s.quarantineLegacyMainLocked(sess) {
+		s.saveLocked()
+		s.mu.Unlock()
+		return "", guardedTextError()
+	}
 	if request != "" {
 		defer s.mu.Unlock()
 		if expect != "" || !sess.structured() || sess.Status != SessWaiting || sess.PendingStart {
@@ -1121,6 +1114,10 @@ func (s *Server) answerPrompt(ref string, allow bool, expect, request string) (s
 	}
 	if sess.PendingStart {
 		return "start", s.answerStartLocked(sess, allow) // unlocks
+	}
+	if sess.Mode == ModeProject {
+		s.mu.Unlock()
+		return "", errors.New("select the exact project action in Pending approvals")
 	}
 	if sess.structured() {
 		defer s.mu.Unlock()
@@ -1157,6 +1154,25 @@ func (s *Server) answerStartLocked(sess *Session, allow bool) error {
 	}
 	sess.Status = SessStarting
 	s.emit(Event{Type: "session.answered", Session: sess.ID, Status: "allow", Text: "start"})
+	if sess.Mode == ModeProject {
+		defer s.mu.Unlock()
+		if _, err := s.configuredProject(sess.Dir); err != nil {
+			s.endSession(sess, SessExited, "", TaskFailed, err.Error())
+			s.saveLocked()
+			return err
+		}
+		sess.Status = SessIdle
+		s.started(sess)
+		s.saveLocked()
+		return nil
+	}
+	if sess.StartedBy == OriginMain {
+		err := guardedTextError()
+		s.endSession(sess, SessExited, "", TaskFailed, err.Error())
+		s.saveLocked()
+		s.mu.Unlock()
+		return err
+	}
 	s.saveLocked()
 	def := s.cfg.Agents[sess.Agent]
 	s.mu.Unlock()
@@ -1184,6 +1200,10 @@ func (s *Server) Interrupt(ref string) error {
 		s.mu.Unlock()
 		return err
 	}
+	if sess.Mode == ModeProject {
+		s.mu.Unlock()
+		return errors.New("stop or cancel the specific project action")
+	}
 	if sess.structured() {
 		defer s.mu.Unlock()
 		return s.interruptStructuredLocked(sess)
@@ -1200,6 +1220,9 @@ func (s *Server) Stop(ref string) error {
 	defer s.mu.Unlock()
 	sess, err := s.findLocked(ref)
 	if err != nil {
+		return err
+	}
+	if err := s.canStopProjectJobsLocked(sess.ID); err != nil {
 		return err
 	}
 	if sess.live() {
@@ -1225,6 +1248,10 @@ func (s *Server) Screen(ref string) (string, error) {
 		s.mu.Unlock()
 		return "", err
 	}
+	if sess.Mode == ModeProject {
+		s.mu.Unlock()
+		return "", errors.New("the verified worker has no terminal")
+	}
 	terminal, h, machine, last := sess.Terminal, s.hostFor(sess), sess.Machine, s.lastScreen[sess.ID]
 	s.mu.Unlock()
 	if !s.machineOnline(machine) {
@@ -1240,6 +1267,9 @@ func (s *Server) Attach(ref string) ([]string, error) {
 	sess, err := s.findLocked(ref)
 	if err != nil {
 		return nil, err
+	}
+	if sess.Mode == ModeProject {
+		return nil, errors.New("the verified worker has no terminal")
 	}
 	if sess.Machine != "" {
 		return nil, machines.ErrNoAttach
@@ -1398,7 +1428,11 @@ func (s *Server) Tick() {
 	now := time.Now()
 	before := s.reg.Seq
 	s.enrollmentsLocked()
+	for _, sess := range s.reg.Sessions {
+		s.quarantineLegacyMainLocked(sess)
+	}
 	s.plansLocked(now)
+	s.dispatchStandaloneProjectJobsLocked(now)
 	launches := s.dispatchLocked(now)
 	if s.reg.Seq != before || s.dirty {
 		s.saveLocked()
@@ -1406,7 +1440,7 @@ func (s *Server) Tick() {
 	}
 	var live []*Session
 	for _, sess := range s.reg.Sessions {
-		if sess.live() && !sess.PendingStart && !sess.Launching {
+		if sess.live() && !sess.PendingStart && !sess.Launching && sess.Mode != ModeProject {
 			if !s.machineOnline(sess.Machine) {
 				s.markWaitingLocked(sess) // stale: its tasks wait, nothing is judged
 				continue
@@ -1534,6 +1568,7 @@ func (s *Server) Tick() {
 	before = s.reg.Seq
 	s.syncChannelStatusLocked()
 	s.pruneRequestsLocked()
+	s.expireProjectRequestsLocked()
 	if s.reg.Seq != before {
 		s.saveLocked()
 	}
@@ -1629,6 +1664,9 @@ func (s *Server) observeLocked(sess *Session, screen string) *dispatch {
 	}
 	for _, t := range s.reg.Tasks {
 		if t.Session == sess.ID && t.Status == TaskQueued {
+			if !s.guardTextTaskLocked(t, sess) {
+				continue
+			}
 			now := time.Now()
 			t.Status, t.Started, t.lastSubmit = TaskRunning, &now, now
 			sess.ActiveAt = now
@@ -1676,9 +1714,11 @@ func (s *Server) findLocked(ref string) (*Session, error) {
 	return nil, fmt.Errorf("no session %q", ref)
 }
 
+// runningTaskLocked identifies in-flight harness work. The project broker
+// holds its own jobs even when they were addressed to an existing worker.
 func (s *Server) runningTaskLocked(sessionID string) *Task {
 	for _, t := range s.reg.Tasks {
-		if t.Session == sessionID && (t.Status == TaskRunning || t.Status == TaskWaiting) {
+		if t.ProjectJob == nil && t.Session == sessionID && (t.Status == TaskRunning || t.Status == TaskWaiting) {
 			return t
 		}
 	}
@@ -1686,9 +1726,15 @@ func (s *Server) runningTaskLocked(sessionID string) *Task {
 }
 
 func (s *Server) finishLocked(t *Task, status, reply, note string) {
+	if t.ProjectJob != nil {
+		t.ProjectJob.Content, t.ProjectJob.Before = nil, nil
+	}
 	now := time.Now()
 	t.Status, t.Reply, t.Note, t.Ended = status, reply, note, &now
 	text := reply
+	if t.ProjectJob != nil {
+		text = t.projectSummary()
+	}
 	if text == "" {
 		text = note
 	}
@@ -1696,7 +1742,9 @@ func (s *Server) finishLocked(t *Task, status, reply, note string) {
 	s.taskEndedLocked(t)
 	if sess, err := s.findLocked(t.Session); err == nil {
 		sess.ActiveAt = now
-		s.maybeTitleLocked(sess)
+		if t.ProjectJob == nil {
+			s.maybeTitleLocked(sess)
+		}
 	}
 }
 
@@ -1732,6 +1780,9 @@ func (s *Server) endSession(sess *Session, status, code, taskStatus, why string)
 	for _, t := range s.reg.Tasks {
 		if t.Session != sess.ID || !t.open() {
 			continue
+		}
+		if t.ProjectJob != nil && t.Status == TaskRunning {
+			continue // the verified Docker process owns this job's lifetime
 		}
 		if t.Channel != "" && t.Status == TaskQueued {
 			// Never delivered: back to its channel's queue, for a new session.

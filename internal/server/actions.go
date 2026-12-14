@@ -262,6 +262,7 @@ func (s *Server) Requests() []ActionRequest {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.pruneRequestsLocked()
+	s.expireProjectRequestsLocked()
 	out := []ActionRequest{}
 	for _, sess := range s.reg.Sessions {
 		if sess.StopAsked != nil && sess.live() {
@@ -272,6 +273,11 @@ func (s *Server) Requests() []ActionRequest {
 	}
 	for _, r := range s.reg.Requests {
 		out = append(out, *r)
+	}
+	for _, p := range s.projectApprovals {
+		if s.projectRequestValidLocked(p) == nil {
+			out = append(out, p.card)
+		}
 	}
 	sort.SliceStable(out, func(i, j int) bool { return out[i].Asked.Before(out[j].Asked) })
 	return out
@@ -330,6 +336,13 @@ func (s *Server) answerAction(id string, allow, voice bool, device string) (Acti
 		return r, err
 	}
 	s.mu.Lock()
+	if p := s.projectApprovals[id]; p != nil {
+		defer s.mu.Unlock()
+		if voice {
+			return ActionRequest{}, errors.New("select the exact project action")
+		}
+		return s.answerProjectLocked(p, allow, false, device)
+	}
 	for _, r := range s.reg.Requests {
 		if r.ID == id && r.Kind == ActEnrollMachine {
 			defer s.mu.Unlock()
@@ -453,6 +466,12 @@ func (s *Server) CancelTask(id string) (Task, error) {
 	if !t.open() {
 		s.mu.Unlock()
 		return Task{}, fmt.Errorf("task %s is already %s", t.ID, t.Status)
+	}
+	if t.ProjectJob != nil {
+		err := s.cancelProjectJobLocked(t, noteCancelled)
+		out := *t
+		s.mu.Unlock()
+		return out, err
 	}
 	var send func() error
 	sess, _ := s.findLocked(t.Session)

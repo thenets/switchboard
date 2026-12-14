@@ -408,7 +408,7 @@ func (s *Server) observeStructuredLocked(sess *Session) {
 	}
 	def := s.cfg.Agents[sess.Agent]
 	for _, t := range s.reg.Tasks {
-		if t.Session != sess.ID || t.Status != TaskQueued {
+		if t.Session != sess.ID || t.Status != TaskQueued || !s.guardTextTaskLocked(t, sess) {
 			continue
 		}
 		now := time.Now()
@@ -454,6 +454,10 @@ func (s *Server) interruptStructuredLocked(sess *Session) error {
 // answerStructuredLocked answers the harness's permission request: allow
 // once, or reject.
 func (s *Server) answerStructuredLocked(sess *Session, allow bool, request string) (string, error) {
+	if s.quarantineLegacyMainLocked(sess) {
+		s.saveLocked()
+		return "", guardedTextError()
+	}
 	if request == "" && len(sess.Permissions) != 1 {
 		return "", fmt.Errorf("select a specific permission for session %s", sess.ID)
 	}

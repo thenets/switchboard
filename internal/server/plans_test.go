@@ -161,8 +161,8 @@ func TestMigrationFromTheLastGoodCopy(t *testing.T) {
 	}
 }
 
-// A server on the migrated file runs the old schedules as before, and
-// /schedules still answers in the old shape.
+// A migrated schedule keeps its Main provenance, including when its
+// first post-upgrade timer fires.
 func TestMigratedSchedulesRun(t *testing.T) {
 	h := newFakeHost()
 	dir := t.TempDir()
@@ -180,11 +180,11 @@ func TestMigratedSchedulesRun(t *testing.T) {
 			run = &ts[i]
 		}
 	}
-	if run == nil || run.Text != "check the backups" || run.Schedule != "sc1" || run.Plan != "sc1" || run.LimitMin != 45 {
+	if run == nil || run.Text != "check the backups" || run.Schedule != "sc1" || run.Plan != "sc1" || run.LimitMin != 45 || run.Origin != OriginMain || run.Status != TaskFailed || len(h.started) != 0 {
 		t.Fatalf("no run of the migrated schedule: %+v", ts)
 	}
 	scheds := s.Schedules(luiz)
-	if len(scheds) != 2 || scheds[0].ID != "sc1" || scheds[0].LastTask != run.ID || scheds[1].On != "done:c1" {
+	if len(scheds) != 2 || scheds[0].ID != "sc1" || scheds[0].LastTask == "" || scheds[1].On != "done:c1" {
 		t.Fatalf("schedules %+v", scheds)
 	}
 }

@@ -48,7 +48,7 @@ func (s *Server) messageTargetLocked(ref string) (*Session, error) {
 // start (even one since stopped) supersedes a loss with the same identity.
 func (s *Server) recoverableLocked(old *Session) bool {
 	if old.Status != SessLost || old.RecoveryAttempted || old.ReplacedBy != "" ||
-		old.PendingStart || old.MachineRemoved {
+		old.PendingStart || old.MachineRemoved || old.StartedBy == OriginMain {
 		return false
 	}
 	if s.cfg.RecoveryWindow < 0 || s.now().Sub(endedAt(old)) > s.cfg.RecoveryWindow {

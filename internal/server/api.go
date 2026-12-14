@@ -67,6 +67,26 @@ func (s *Server) Handler() http.Handler {
 	}
 	// The recognizer's word lists (vocab.go, docs/vocab.md): Luiz's phone
 	// and CLI only.
+	handle("GET /project-permissions/rules", owner, func(w http.ResponseWriter, r *http.Request) {
+		rules, err := s.ProjectRules(callerOf(r))
+		reply(w, rules, err)
+	})
+	handle("POST /project-permissions/rules", owner, func(w http.ResponseWriter, r *http.Request) {
+		var rule ProjectRule
+		if decode(w, r, &rule) {
+			out, err := s.SetProjectRule(rule, false, callerOf(r))
+			reply(w, out, err)
+		}
+	})
+	handle("DELETE /project-permissions/rules/{id}", owner, func(w http.ResponseWriter, r *http.Request) {
+		out, err := s.SetProjectRule(ProjectRule{ID: r.PathValue("id")}, true, callerOf(r))
+		reply(w, out, err)
+	})
+	handle("GET /project-actions/{id}", read, func(w http.ResponseWriter, r *http.Request) {
+		c := callerOf(r)
+		t, err := s.projectJobForCaller(r.PathValue("id"), c.Device, c.Role == auth.Owner)
+		reply(w, t, err)
+	})
 	handle("GET /vocab", owner, s.serveVocab)
 	handle("POST /vocab/fixes", owner, s.serveVocabFix)
 	handle("DELETE /vocab/fixes", owner, s.serveVocabFix)
@@ -280,8 +300,9 @@ func (s *Server) Handler() http.Handler {
 			return
 		}
 		var in struct {
-			Text  string
-			Voice bool // dictated: cleaned first (owner only: only the phone dictates)
+			Action *projectActionInput `json:"action"`
+			Text   string
+			Voice  bool // dictated: cleaned first (owner only: only the phone dictates)
 			// Conversation: a turn of a voice conversation (voice mode),
 			// where a spoken goodbye ends it (goodbye.go). Needs voice.
 			Conversation bool
@@ -293,6 +314,15 @@ func (s *Server) Handler() http.Handler {
 			Heard string
 		}
 		if !decode(w, r, &in) {
+			return
+		}
+		if in.Action != nil {
+			if in.Text != "" || in.Voice {
+				reply(w, nil, errors.New("a project action takes one structured action and no message text"))
+				return
+			}
+			t, err := s.queueProjectJob(r.PathValue("id"), false, ProjectAction(*in.Action), callerOf(r))
+			reply(w, t, err)
 			return
 		}
 		send := s.Send
@@ -390,7 +420,7 @@ func (s *Server) Handler() http.Handler {
 			out := []Task{}
 			for _, t := range ts {
 				if t.Channel == "" {
-					out = append(out, t)
+					out = append(out, t.sharedProjectTask())
 				}
 			}
 			ts = out
@@ -429,12 +459,21 @@ func (s *Server) Handler() http.Handler {
 			aq.Limit = n
 		}
 		ts, err := s.ArchivedTasks(aq)
+		if callerOf(r).Role != auth.Owner {
+			for i := range ts {
+				ts[i] = ts[i].sharedProjectTask()
+			}
+		}
 		reply(w, ts, err)
 	})
 	handle("GET /tasks/{id}", read, func(w http.ResponseWriter, r *http.Request) {
 		t, err := s.Task(r.PathValue("id"))
-		if err == nil && t.Channel != "" && callerOf(r).Role != auth.Owner {
-			t, err = Task{}, fmt.Errorf("no task %q", r.PathValue("id"))
+		if err == nil && callerOf(r).Role != auth.Owner {
+			if t.Channel != "" {
+				t, err = Task{}, fmt.Errorf("no task %q", r.PathValue("id"))
+			} else {
+				t = t.sharedProjectTask()
+			}
 		}
 		reply(w, t, err)
 	})
@@ -443,6 +482,13 @@ func (s *Server) Handler() http.Handler {
 	handle("POST /tasks/{id}/cancel", owner, func(w http.ResponseWriter, r *http.Request) {
 		t, err := s.CancelTask(r.PathValue("id"))
 		reply(w, t, err)
+	})
+	handle("POST /tasks/{id}/resend", owner, func(w http.ResponseWriter, r *http.Request) {
+		var in struct{ Session string }
+		if decode(w, r, &in) {
+			t, err := s.resendLegacyTask(r.PathValue("id"), in.Session, callerOf(r))
+			reply(w, t, err)
+		}
 	})
 	handle("POST /tasks/{id}/resolve", owner, func(w http.ResponseWriter, r *http.Request) {
 		t, err := s.ResolveTask(r.PathValue("id"))
@@ -492,11 +538,21 @@ func (s *Server) Handler() http.Handler {
 	})
 	handle("POST /channels/{id}/tasks", drive, func(w http.ResponseWriter, r *http.Request) {
 		var in struct {
+			Action                           *projectActionInput `json:"action"`
 			Text, Mode, Why                  string
 			Voice, Conversation, Interrupted bool   // dictated: cleaned first (owner only)
 			Heard                            string // the dictation before hand fixes (vocab.go)
 		}
 		if !decode(w, r, &in) {
+			return
+		}
+		if in.Action != nil {
+			if in.Text != "" || in.Voice {
+				reply(w, nil, errors.New("a project action takes one structured action and no message text"))
+				return
+			}
+			t, err := s.queueProjectJob(r.PathValue("id"), true, ProjectAction(*in.Action), callerOf(r))
+			reply(w, t, err)
 			return
 		}
 		if callerOf(r).Role != auth.Owner {
@@ -534,7 +590,9 @@ func (s *Server) Handler() http.Handler {
 	handle("POST /channels/{id}/stop", owner, channelOp(s.StopChannel))
 	handle("POST /channels/{id}/archive", owner, channelOp(s.ArchiveChannel))
 	// Re-opening is harmless and reversible: the main session may too.
-	handle("POST /channels/{id}/unarchive", drive, channelOp(s.UnarchiveChannel))
+	handle("POST /channels/{id}/unarchive", drive, func(w http.ResponseWriter, r *http.Request) {
+		reply(w, ok(), s.unarchiveChannel(r.PathValue("id"), callerOf(r)))
+	})
 	// Renaming a channel and setting its topic: the main session may.
 	handle("POST /channels/{id}/rename", drive, func(w http.ResponseWriter, r *http.Request) {
 		var in struct{ Name string }
@@ -595,15 +653,9 @@ func (s *Server) Handler() http.Handler {
 		sch, err := s.PauseSchedule(r.PathValue("id"), why)
 		reply(w, sch, err)
 	})
-	// The main session may resume only a schedule it paused itself.
+	// Main may resume its own schedules that it previously paused.
 	handle("POST /schedules/{id}/resume", drive, func(w http.ResponseWriter, r *http.Request) {
-		if callerOf(r).Role == auth.Main {
-			if err := s.pausedByMain(r.PathValue("id")); err != nil {
-				reply(w, nil, err)
-				return
-			}
-		}
-		sch, err := s.ResumeSchedule(r.PathValue("id"))
+		sch, err := s.resumeSchedule(r.PathValue("id"), callerOf(r))
 		reply(w, sch, err)
 	})
 	handle("DELETE /schedules/{id}", owner, func(w http.ResponseWriter, r *http.Request) {
@@ -737,7 +789,13 @@ func (s *Server) Handler() http.Handler {
 	})
 	answerRequest := func(allow bool) http.HandlerFunc {
 		return func(w http.ResponseWriter, r *http.Request) {
-			req, err := s.answerAction(r.PathValue("id"), allow, false, callerOf(r).Device)
+			id, caller := r.PathValue("id"), callerOf(r)
+			if r.URL.Query().Get("voice") == "true" {
+				req, err := s.answerDescribedProjectVoice(id, allow, caller)
+				reply(w, req, err)
+				return
+			}
+			req, err := s.answerAction(id, allow, false, caller.Device)
 			req.Enrollment = nil
 			reply(w, req, err)
 		}
