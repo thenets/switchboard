@@ -63,6 +63,10 @@ enum AudioRoute {
             plan.preferredInput = .headsetMic
             plan.output = "wired"
             plan.why = "wired headset with a microphone"
+        } else if outputs.contains(.usbAudio) && inputs.contains(.usbAudio) {
+            plan.preferredInput = .usbAudio
+            plan.output = "wired"
+            plan.why = "USB headset with a microphone"
         } else if bluetooth {
             plan.voiceProcessing = false
             plan.output = "bluetooth_a2dp"

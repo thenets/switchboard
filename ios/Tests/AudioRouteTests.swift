@@ -94,6 +94,17 @@ final class AudioRouteTests: XCTestCase {
         XCTAssertEqual(plan.output, "wired")
     }
 
+    func testUSBHeadsetUsesItsMicrophoneWhenAvailable() {
+        let headset = AudioRoute.plan(echoCancel: true, inputs: [.builtInMic, .usbAudio], outputs: [.usbAudio])
+        XCTAssertEqual(headset.preferredInput, .usbAudio)
+        XCTAssertEqual(headset.output, "wired")
+        XCTAssertTrue(headset.voiceProcessing)
+
+        let headphones = AudioRoute.plan(echoCancel: true, inputs: [.builtInMic], outputs: [.usbAudio])
+        XCTAssertEqual(headphones.preferredInput, .builtInMic)
+        XCTAssertEqual(headphones.output, "wired")
+    }
+
     /// Bluetooth output with no microphone of its own (A2DP only): voice
     /// processing would pull the sound off it, so it stays off.
     func testA2DPOnlyHeadphonesKeepTheSoundWithoutVoiceProcessing() {
