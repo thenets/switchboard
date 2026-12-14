@@ -848,7 +848,6 @@ struct AccessSheet: View {
                     }
                     .padding(.top, 12)
                 }
-                SSHAccessRow(api: api, pairing: pairing)
                 UpdateCard(api: api) // the server's version and self-update (UpdateCard.swift)
                 ProfileAccessRow(api: api) // name and "call me" (ProfileScreen.swift)
                 // Which build this is (make ios-install stamps the time, UTC).
@@ -868,7 +867,7 @@ struct AccessSheet: View {
         // Back from Settings: what was allowed there shows.
         .onChange(of: scenePhase) { _, p in if p == .active { reach = AccessReach.load() } }
         .fullScreenCover(item: $machinesOpen, onDismiss: { Task { await loadMachines() } }) { o in
-            MachinesPage(api: api, startAdding: o.adding)
+            MachinesPage(api: api, pairing: pairing, startAdding: o.adding)
                 .navigationTransition(.zoom(sourceID: "machines", in: machinesZoom))
         }
         .sheet(isPresented: $creating) {

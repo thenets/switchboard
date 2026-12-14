@@ -164,13 +164,18 @@ struct MachinesPage: View {
     @Environment(\.scenePhase) private var scenePhase
     @Environment(SSHRenewal.self) private var ssh: SSHRenewal?
     let api: API
+    let pairing: Pairing
     @Environment(\.dismiss) private var dismiss
     @State private var model: MachinesModel
     @State private var adding = false
     @State private var path: [String] = []
+    @State private var enrollments: [ActionRequest] = []
+    @State private var answeringEnrollment = false
+    @State private var enrollmentError: String?
 
-    init(api: API, startAdding: Bool = false) {
+    init(api: API, pairing: Pairing, startAdding: Bool = false) {
         self.api = api
+        self.pairing = pairing
         _model = State(initialValue: MachinesModel(api: api))
         _adding = State(initialValue: startAdding)
     }
@@ -180,12 +185,16 @@ struct MachinesPage: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 0) {
                     header
+                    if let ssh, ssh.supportsMachineEnrollment {
+                        MachineSSHCard(api: api, pairing: pairing, renewal: ssh)
+                    }
+                    pendingEnrollments
                     content.padding(.top, 24)
                     Color.clear.frame(height: 30)
                 }
             }
             .scrollIndicators(.hidden)
-            .refreshable { await model.load() }
+            .refreshable { await load() }
             .background(Theme.bg.ignoresSafeArea())
             .toolbar(.hidden, for: .navigationBar)
             .navigationDestination(for: String.self) { name in
@@ -197,8 +206,10 @@ struct MachinesPage: View {
         .presentationBackground(Theme.bg)
         .task(id: scenePhase) {
             guard scenePhase == .active else { return }
-            await followEvents(api, live: !model.sample, when: { $0.type.hasPrefix("machine.") }) {
-                await model.load()
+            await followEvents(api, live: !model.sample, when: {
+                $0.type.hasPrefix("machine.") || $0.type.hasPrefix("request.")
+            }) {
+                await load()
             }
         }
         .sheet(isPresented: $adding) {
@@ -211,6 +222,72 @@ struct MachinesPage: View {
             }
         }
         .accessibilityIdentifier("machinesPage")
+    }
+
+    private func load() async {
+        async let machines: Void = model.load()
+        if !model.sample, let requests = try? await api.actionRequests(), !Task.isCancelled {
+            enrollments = ActionRequests.pending(requests).filter(\.isEnrollment)
+        }
+        await machines
+    }
+
+    @ViewBuilder
+    private var pendingEnrollments: some View {
+        if !enrollments.isEmpty {
+            MachineSectionLabel(text: "Pending SSH approvals")
+            MachineCard {
+                ForEach(Array(enrollments.enumerated()), id: \.element.id) { index, request in
+                    if index > 0 { MachineSeparator() }
+                    DisclosureGroup {
+                        Text(verbatim: ActionRequests.card(request))
+                            .typeStyle(Typography.footnote)
+                            .foregroundStyle(Theme.textSecondary)
+                            .textSelection(.enabled)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .padding(.vertical, Theme.space12)
+                        QuickReplies(options: [("Enroll account", true), ("Deny", false)],
+                                     busy: answeringEnrollment) { allow in
+                            await answer(request, allow: allow)
+                        }
+                    } label: {
+                        Label {
+                            VStack(alignment: .leading, spacing: Theme.space4) {
+                                Text(request.target).typeStyle(Typography.bodyStrong)
+                                Text("Review SSH access").typeStyle(Typography.subhead)
+                                    .foregroundStyle(Theme.textSecondary)
+                            }
+                        } icon: {
+                            Image(systemName: "key.horizontal")
+                                .foregroundStyle(Theme.textSecondary)
+                        }
+                    }
+                    .padding(Theme.groupPadH)
+                    .accessibilityIdentifier("machineEnrollment-\(request.id)")
+                }
+            }
+        }
+        if let enrollmentError {
+            Text(enrollmentError)
+                .typeStyle(Typography.footnote)
+                .foregroundStyle(Theme.destructive)
+                .padding(.horizontal, Theme.marginScreen + Theme.groupPadH)
+                .padding(.top, Theme.space12)
+        }
+    }
+
+    private func answer(_ request: ActionRequest, allow: Bool) async {
+        guard !answeringEnrollment else { return }
+        answeringEnrollment = true
+        enrollmentError = nil
+        defer { answeringEnrollment = false }
+        do {
+            try await api.answerRequest(request.id, allow: allow)
+            enrollments.removeAll { $0.id == request.id }
+        } catch {
+            enrollmentError = error.localizedDescription
+        }
+        await load()
     }
 
     private var header: some View {
@@ -310,6 +387,83 @@ struct MachinesPage: View {
     }
 }
 
+private struct MachineSSHCard: View {
+    let api: API
+    let pairing: Pairing
+    let renewal: SSHRenewal
+
+    private var nextAction: String? {
+        if renewal.confirmation != nil { return "Check confirmation" }
+        if renewal.canEnroll { return "Enroll this iPhone" }
+        if renewal.isSigningPhone(pairing) { return "Renew certificate" }
+        return nil
+    }
+
+    var body: some View {
+        MachineSectionLabel(text: "SSH access")
+        MachineCard {
+            VStack(alignment: .leading, spacing: Theme.space12) {
+                Label {
+                    VStack(alignment: .leading, spacing: Theme.space4) {
+                        Text(statusTitle).typeStyle(Typography.bodyStrong)
+                        if let expiry = renewal.expiry {
+                            Text(expiry > .now ? "Expires \(expiry.formatted(date: .abbreviated, time: .shortened))"
+                                 : "Expired \(expiry.formatted(date: .abbreviated, time: .shortened))")
+                                .typeStyle(Typography.subhead)
+                                .foregroundStyle(Theme.textSecondary)
+                        }
+                    }
+                } icon: {
+                    Image(systemName: "lock.shield")
+                        .foregroundStyle(renewal.expiry.map { $0 > .now } == true ? Theme.online : Theme.textSecondary)
+                }
+                if let confirmation = renewal.confirmation {
+                    Text("Run `switchboard ssh-confirm` on the Mac. Compare its device and CA fingerprint before copying the confirmation command.")
+                        .typeStyle(Typography.footnote)
+                        .foregroundStyle(Theme.textSecondary)
+                    LabeledContent("Device", value: confirmation.device)
+                        .typeStyle(Typography.footnote)
+                    Text(confirmation.fingerprint)
+                        .typeStyle(Typography.monoCode)
+                        .foregroundStyle(Theme.textSecondary)
+                        .textSelection(.enabled)
+                        .accessibilityLabel("CA fingerprint \(confirmation.fingerprint)")
+                    MachineCodeBlock(text: confirmation.command, id: "ssh-confirm")
+                    Button("Send confirmation again") { renewal.start(api, pairing, enroll: true) }
+                        .typeStyle(Typography.footnoteEmphasis)
+                        .disabled(renewal.busy)
+                } else if renewal.canEnroll {
+                    Text("Use this iPhone to issue 24-hour SSH certificates with Face ID or Touch ID.")
+                        .typeStyle(Typography.footnote)
+                        .foregroundStyle(Theme.textSecondary)
+                }
+                if let message = renewal.message, renewal.canEnroll || renewal.isSigningPhone(pairing) {
+                    Text(message)
+                        .typeStyle(Typography.footnote)
+                        .foregroundStyle(Theme.destructive)
+                }
+                if let nextAction {
+                    OutlinePill(title: nextAction, busy: renewal.busy) {
+                        renewal.start(api, pairing, enroll: renewal.canEnroll && renewal.confirmation == nil)
+                    }
+                    .accessibilityIdentifier("machineSSHAction")
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(Theme.groupPadH)
+        }
+        .accessibilityIdentifier("machineSSHAccess")
+    }
+
+    private var statusTitle: String {
+        if renewal.confirmation != nil { return "Waiting for Mac confirmation" }
+        if renewal.canEnroll { return "Set up this iPhone" }
+        if !renewal.isSigningPhone(pairing) { return "Another device signs for this server" }
+        if let expiry = renewal.expiry { return expiry > .now ? "SSH certificate active" : "SSH certificate expired" }
+        return "SSH certificate needed"
+    }
+}
+
 private struct MachineEnrollmentGuide: View {
     @Environment(\.dismiss) private var dismiss
     let canEnrollPhone: Bool
@@ -324,7 +478,7 @@ private struct MachineEnrollmentGuide: View {
             if canEnrollPhone {
                 Text("Enroll a signing iPhone in Access → Machine SSH first.")
             }
-            Text("Ask the main session to enroll the machine, then review the approval card on the signing iPhone.")
+            Text("Ask the main session to add the machine. Its request will appear under Pending SSH approvals here.")
             Text("To use an existing key or password yourself, run `switchboard machines add --help` on the Mac server.")
                 .textSelection(.enabled)
         }

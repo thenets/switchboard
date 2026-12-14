@@ -6,6 +6,13 @@ private struct SSHBinding: Codable {
     let point: Data
 }
 
+struct SSHConfirmation {
+    let device: String
+    let fingerprint: String
+
+    var command: String { "switchboard ssh-confirm \(device) \(fingerprint)" }
+}
+
 private struct SSHStatus: Decodable {
     let device, server_id, ca_fingerprint: String
     let serial: UInt64
@@ -38,11 +45,12 @@ struct SSHOpenGate {
     private var status: SSHStatus?
     private(set) var prompt: String?
     private(set) var message: String?
-    private(set) var confirmation: String?
+    private(set) var confirmation: SSHConfirmation?
     var busy: Bool { job != nil }
     var supportsMachineEnrollment: Bool { status != nil }
     var canEnroll: Bool { status?.device == "" }
     var expiry: Date? { status?.expires_at.flatMap { ISO8601DateFormatter().date(from: $0) } }
+    func isSigningPhone(_ pairing: Pairing) -> Bool { status?.device == pairing.device }
 
     func scene(_ phase: ScenePhase, api: API, pairing: Pairing) {
         if phase == .background { stop() }
@@ -88,10 +96,16 @@ struct SSHOpenGate {
     private func refresh(_ api: API, _ pairing: Pairing, enroll: Bool) async throws {
         let storage = "ssh.ca." + pairing.pin
         let defaults = UserDefaults.standard
+        let saved = defaults.data(forKey: storage).flatMap { try? JSONDecoder().decode(SSHBinding.self, from: $0) }
         let current: SSHStatus = try await api.call("GET", "/ssh/status")
         try foreground()
         status = current
         if current.device.isEmpty {
+            if let saved, saved.device == pairing.device {
+                confirmation = SSHConfirmation(device: saved.device, fingerprint: saved.ca_fingerprint)
+            } else {
+                confirmation = nil
+            }
             if enroll {
                 let point = try SSHSigningKey.enroll(pin: pairing.pin)
                 let binding: SSHBinding = try await api.call("POST", "/ssh/enrollments", body: ["point": point])
@@ -101,7 +115,7 @@ struct SSHOpenGate {
                       UUID(uuidString: binding.server_id)?.uuidString.lowercased() == binding.server_id
                 else { throw SSHCertificate.Failure.invalid }
                 defaults.set(try JSONEncoder().encode(binding), forKey: storage)
-                confirmation = "Run switchboard ssh-confirm on the server. If the device and CA fingerprint match, run\nswitchboard ssh-confirm \(pairing.device) \(fp)"
+                confirmation = SSHConfirmation(device: pairing.device, fingerprint: fp)
             }
             return
         }
@@ -110,8 +124,7 @@ struct SSHOpenGate {
             message = "Another device signs for this server."
             return
         }
-        guard let data = defaults.data(forKey: storage),
-              let pin = try? JSONDecoder().decode(SSHBinding.self, from: data),
+        guard let pin = saved,
               pin.device == pairing.device, pin.server_id == current.server_id,
               pin.ca_fingerprint == current.ca_fingerprint else { throw SSHSigningKey.Failure.unavailable }
 
@@ -164,31 +177,5 @@ struct SSHOpenGate {
               receipt.ca_fingerprint == pin.ca_fingerprint, receipt.device == pin.device,
               receipt.expires_at != nil else { throw SSHCertificate.Failure.invalid }
         status = receipt
-    }
-}
-
-struct SSHAccessRow: View {
-    @Environment(SSHRenewal.self) private var renewal
-    let api: API
-    let pairing: Pairing
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            Text("Machine SSH").typeStyle(Typography.sectionLabel)
-            if let expiry = renewal.expiry {
-                Text("SSH access expires at \(expiry.formatted())")
-            }
-            if let message = renewal.message { Text(message) }
-            if let confirmation = renewal.confirmation { Text(confirmation).textSelection(.enabled) }
-            if renewal.canEnroll {
-                Button("Enroll this signing iPhone") { renewal.start(api, pairing, enroll: true) }
-            }
-            Button(renewal.confirmation == nil ? "Retry renewal" : "Check confirmation") {
-                renewal.start(api, pairing)
-            }
-        }
-        .disabled(renewal.busy)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(Theme.marginScreen)
     }
 }
