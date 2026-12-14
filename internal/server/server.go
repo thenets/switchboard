@@ -133,6 +133,8 @@ type Config struct {
 	ChannelIdleStop time.Duration
 	// Titler names sessions from their work (titles.go); nil: no titles.
 	Titler Titler
+	// ProjectRisk optionally rates held project actions for the owner.
+	ProjectRisk ProjectRiskClassifier
 	// Cleaner fixes speech-to-text mistakes in spoken messages
 	// (cleanup.go); nil: they go on as heard. CleanupTimeout is its hard
 	// budget (CleanupTimeout by default).
@@ -232,9 +234,10 @@ type Server struct {
 	voc *vocabState
 	// pendingEnds: end_calls read from the main session's outbox, said
 	// at the end of the Tick (goodbye.go). Under mu.
-	pendingEnds      []pendingEnd
-	projectApprovals map[string]*projectApproval
-	projectGoRunning bool
+	pendingEnds         []pendingEnd
+	projectApprovals    map[string]*projectApproval
+	projectGoRunning    bool
+	projectRiskInFlight int // under mu
 }
 
 // New loads the registry and reconciles it with the terminals that are

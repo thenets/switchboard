@@ -698,6 +698,7 @@ func serve(args []string) (err error) {
 		MainKeyFile: filepath.Join(configDir(), "anthropic-api-key"),
 		ConfigDir:   configDir(),
 		Titler:      server.HaikuTitler{KeyFile: filepath.Join(configDir(), "anthropic-api-key")},
+		ProjectRisk: server.HaikuProjectRisk{KeyFile: filepath.Join(configDir(), "anthropic-api-key")},
 		Cleaner:     server.HaikuCleaner{KeyFile: filepath.Join(configDir(), "anthropic-api-key")},
 		Farewell:    server.HaikuFarewell{KeyFile: filepath.Join(configDir(), "anthropic-api-key")},
 		Lines:       server.HaikuLines{KeyFile: filepath.Join(configDir(), "anthropic-api-key")},

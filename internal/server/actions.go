@@ -48,6 +48,7 @@ const noteCancelled = "cancelled by Luiz"
 // ActionRequest is one request waiting for Luiz.
 type ActionRequest struct {
 	Enrollment *machines.Enrollment `json:"enrollment,omitempty"`
+	Advisory   *ActionRisk          `json:"advisory,omitempty"`
 	ID         string               `json:"id"`
 	Kind       string               `json:"kind"`
 	Target     string               `json:"target"` // the channel's, task's, schedule's or session's id

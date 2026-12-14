@@ -770,8 +770,11 @@ func (s *Server) Handler() http.Handler {
 		})
 		for i := range all {
 			all[i].Enrollment = nil
+			if caller.Role != auth.Owner {
+				all[i].Advisory = nil
+			}
 		}
-		if callerOf(r).Role != auth.Owner {
+		if caller.Role != auth.Owner {
 			// A task's step approvals are about a channel's work: Luiz's.
 			all = slices.DeleteFunc(all, func(q ActionRequest) bool { return q.Kind == ActApproveStep })
 		}

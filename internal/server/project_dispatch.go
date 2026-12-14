@@ -143,12 +143,14 @@ func (s *Server) holdProjectRemovalLocked(t *Task, where projectLocation, rule P
 	card := ActionRequest{
 		ID: id, Kind: ActProjectPermission, Target: target, Label: label,
 		Title: "Remove " + target + "?", Asked: s.now(), Why: reason,
-		Detail: fmt.Sprintf("Project %s, worker %s. One file will be removed.", projectLabel(where.project), label),
+		Advisory: &ActionRisk{Level: "unrated", Reason: "The automated risk check has no result."},
+		Detail:   fmt.Sprintf("Project %s, worker %s. One file will be removed.", projectLabel(where.project), label),
 	}
 	s.projectApprovals[id] = &projectApproval{card: card, task: t, job: *t.ProjectJob, where: where, file: v, rule: rule.ID}
 	t.Status, t.Started = TaskWaiting, &card.Asked
 	s.emit(Event{Type: "task.status", Session: t.Session, Task: t.ID, Status: TaskWaiting})
 	s.emit(Event{Type: "request.filed", Request: id, Status: ActProjectPermission, Text: card.Title})
+	s.rateProjectRemovalLocked(id, target)
 }
 
 func projectLabel(path string) string {

@@ -48,8 +48,14 @@ struct ActionRequest: Decodable, Identifiable, Hashable, Sendable {
     let detail: String?
     let why: String?
     let asked: String?
+    var advisory: ActionRisk? = nil
     var isEnrollment: Bool { kind == "machine.enroll" }
     var isProjectPermission: Bool { kind == "worker.permission" }
+}
+
+struct ActionRisk: Decodable, Hashable, Sendable {
+    let level: String
+    let reason: String
 }
 
 enum ActionRequests {
@@ -80,7 +86,9 @@ enum ActionRequests {
         let reason = why.isEmpty ? "The main session asks for this." : why
         let detail = r.detail?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         if r.isEnrollment { return detail }
-        return detail.isEmpty ? reason : "\(reason)\n\n\(detail)"
+        let description = detail.isEmpty ? reason : "\(reason)\n\n\(detail)"
+        guard r.isProjectPermission, let advisory = r.advisory else { return description }
+        return "\(description)\n\nAdvisory risk: \(advisory.level.capitalized). \(advisory.reason)"
     }
 }
 
