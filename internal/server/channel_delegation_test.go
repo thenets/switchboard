@@ -274,6 +274,26 @@ func TestAgentInteractionLocalDiagnostics(t *testing.T) {
 			}
 		}
 	}
+	// Voice cleanup can change a repeated filler. The operation itself
+	// must be identical in both transcripts.
+	for _, tc := range []struct{ raw, want string }{
+		{"Send to Codex that you want wanted to run pwd.", TaskDone},
+		{"Send to Codex that you want to run df.", TaskWaiting},
+		{"Send to Codex that you want to run pwd and edit files.", TaskWaiting},
+	} {
+		pending, err := s.sendChannel("ch", "Send to Codex that you want to run pwd.", "", "", luiz, &spoken{raw: tc.raw, conversation: true}, "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		s.WaitVoice()
+		got := s.taskLocked(pending.ID)
+		if got.Status != tc.want {
+			t.Errorf("cleanup diagnostic status %s, want %s", got.Status, tc.want)
+		}
+		if got.Status == TaskWaiting {
+			_, _ = s.AnswerAction(delegationCard(got).ID, false, false)
+		}
+	}
 	for _, request := range []string{"Run pwd && edit files", "Run df -h /private", "Don't run pwd", "Run pwd\nthen push", "Run df > output", "Ask the worker to edit files"} {
 		turn := interactionTurn(t, a, request, true)
 		if turn.Status != TaskWaiting || turn.Delegation == nil {

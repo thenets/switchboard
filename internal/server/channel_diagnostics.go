@@ -12,7 +12,7 @@ import (
 // substring of a larger operation. Punctuation that can join shell commands
 // must survive normalization. The capture selects a fixed operation only.
 var diagnosticRequest = regexp.MustCompile("^(?:(?:okay|ok|nice|now|please|can you|could you) )*" +
-	`(?:(?:ask|tell) (?:the )?(?:harness|worker|codex|it) to |send to (?:the )?(?:harness|worker|codex) that you want (?:want )?to )?` +
+	`(?:(?:ask|tell) (?:the )?(?:harness|worker|codex|it) to |send to (?:the )?(?:harness|worker|codex) that you (?:want(?:ed)? ){1,2}to )?` +
 	`(?:(?:run|execute|show) (?:the )?)?(pwd|df(?: -h)?)(?: command)?` +
 	`(?: and (?:show me the output|see what will be returned)| i want to see (?:the amount of data available|how much space is available)(?: df)?)?(?: please)?$`)
 
