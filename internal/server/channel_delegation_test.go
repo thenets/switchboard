@@ -241,3 +241,52 @@ func TestChannelDelegationLegacyReplacement(t *testing.T) {
 		})
 	}
 }
+
+func TestAgentInteractionLocalDiagnostics(t *testing.T) {
+	s := assistantChannel(t)
+	ch := s.reg.Channels[0]
+	dir := t.TempDir()
+	project, err := filepath.EvalSymlinks(ch.Dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sess := &Session{ID: "worker", Agent: "codex", Channel: ch.ID, Dir: ch.Dir, Status: SessIdle, Mode: ModeStructured, Harness: "codex", ChannelRestricted: true, Outbox: filepath.Join(dir, "outbox"), Log: filepath.Join(dir, "terminal.log")}
+	if err := os.Mkdir(sess.Outbox, 0700); err != nil {
+		t.Fatal(err)
+	}
+	proof := filepath.Join(sess.Outbox, agent.ChannelCodexReady)
+	if err := os.WriteFile(proof, []byte(project), 0600); err != nil {
+		t.Fatal(err)
+	}
+	s.reg.Sessions = append(s.reg.Sessions, sess)
+	a := newAPICaller(t, s)
+	for _, tc := range []struct{ request, want string }{
+		{"Ask the harness to run pwd.", project},
+		{"Okay, send to the worker that you want want to run the pwd command and see what will be returned.", project},
+		{"Okay, nice. Now, ask it to run the df command. I want to see the amount of data available. df.", "Filesystem"},
+		{"Run `df -h`", "Filesystem"},
+	} {
+		turn := interactionTurn(t, a, tc.request, true)
+		if turn.Status != TaskDone || turn.Delegation != nil || !strings.Contains(turn.Reply, tc.want) || len(s.delegationCards()) != 0 {
+			t.Errorf("diagnostic required approval or missing output: %q status=%s", tc.request, turn.Status)
+			if turn.Status == TaskWaiting {
+				_, _ = s.AnswerAction(delegationCard(turn).ID, false, false)
+			}
+		}
+	}
+	for _, request := range []string{"Run pwd && edit files", "Run df -h /private", "Don't run pwd", "Run pwd\nthen push", "Run df > output", "Ask the worker to edit files"} {
+		turn := interactionTurn(t, a, request, true)
+		if turn.Status != TaskWaiting || turn.Delegation == nil {
+			t.Fatalf("unreviewed assignment: %s", request)
+		}
+		if _, err := s.AnswerAction(delegationCard(turn).ID, false, false); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Remove(proof); err != nil {
+		t.Fatal(err)
+	}
+	if turn := interactionTurn(t, a, "Run pwd", true); turn.Status != TaskWaiting {
+		t.Fatal("unverified worker bypassed review")
+	}
+}

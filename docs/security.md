@@ -397,3 +397,12 @@ certificate is self-signed and trusted by pin; with only
 failed system trust" before the pin check runs (checked in the simulator).
 Plain HTTP is refused in the app's own code: every call and every pairing
 link must be `https://` (`ServerTrustTests.testNoPlainHTTP`).
+
+### Local channel diagnostics
+
+An owner can ask for `pwd`, `df` or `df -h` in a verified local Codex
+workspace. Switchboard runs a fixed system binary with a clean environment
+in the worker directory. This gives the model no new turn or permissions.
+The full request and any original voice transcript must agree. Additional
+arguments, compound instructions and model-generated commands have no
+shortcut through assignment review.

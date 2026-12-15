@@ -86,7 +86,7 @@ func (s *Server) runAssistant(t *Task, session string, generation uint64, planRe
 		s.mu.Unlock()
 		return
 	}
-	if s.localBugReceiptLocked(t) || s.resolveChannelResponseLocked(t) {
+	if s.localBugReceiptLocked(t) || s.resolveChannelResponseLocked(t) || s.localDiagnosticLocked(t, session, generation) {
 		s.saveLocked()
 		s.mu.Unlock()
 		return
