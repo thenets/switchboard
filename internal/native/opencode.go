@@ -86,7 +86,7 @@ type Signal struct {
 	Outcome, Final string
 	// waiting: the permission asked.
 	Prompt *Prompt
-	// fatal, failed_command
+	// fatal, failed_command, or an idle failure with a recognized cause
 	Error string
 }
 
@@ -189,11 +189,19 @@ func (f *fold) event(raw json.RawMessage) {
 	case "session.execution.started":
 		f.started(sid)
 	case "session.execution.succeeded":
-		f.ended(sid, "done", e.ID)
+		f.ended(sid, "done", e.ID, "")
 	case "session.execution.failed":
-		f.ended(sid, "failed", e.ID)
+		failure := obj(d, "error")
+		reason := ""
+		// Share a fixed message with Main instead of forwarding provider
+		// diagnostics, which can contain private account details.
+		if str(failure, "type") == "provider.auth" &&
+			strings.HasPrefix(str(failure, "message"), "The OpenCode Go subscription for this API key's workspace has ended.") {
+			reason = "The OpenCode Go subscription for this workspace has ended."
+		}
+		f.ended(sid, "failed", e.ID, reason)
 	case "session.execution.interrupted":
-		f.ended(sid, "interrupted", e.ID)
+		f.ended(sid, "interrupted", e.ID, "")
 	case "session.reasoning.started":
 		f.part(sid, d, "r", "thinking", "")
 	case "session.reasoning.delta":
@@ -364,7 +372,7 @@ func (f *fold) started(sid string) {
 	}
 }
 
-func (f *fold) ended(sid, outcome, evt string) {
+func (f *fold) ended(sid, outcome, evt, reason string) {
 	parent, ok := f.owner(sid)
 	if !ok {
 		return
@@ -393,7 +401,7 @@ func (f *fold) ended(sid, outcome, evt string) {
 		turn["duration"] = d
 	}
 	f.addItem(turn, "")
-	f.sig = append(f.sig, Signal{Kind: "idle", Outcome: outcome, Final: final})
+	f.sig = append(f.sig, Signal{Kind: "idle", Outcome: outcome, Final: final, Error: reason})
 }
 
 // closeRunning settles what a finished turn left open: streamed parts are

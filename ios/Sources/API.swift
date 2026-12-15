@@ -50,6 +50,7 @@ struct AgentSession: Decodable, Identifiable, Hashable, Sendable {
     var mode: String? = nil
     /// Why a session asked for structured mode runs in the terminal.
     var mode_note: String? = nil
+    var start_error: String? = nil
     var replaced_by: String? = nil
 
     var isStructured: Bool { mode == "structured" }

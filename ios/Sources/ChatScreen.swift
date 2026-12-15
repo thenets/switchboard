@@ -233,12 +233,13 @@ enum ChatBuilder {
                                  session: t.session,
                                  detail: SentDetail(text: t.text, date: t.date, folder: s?.folder ?? "")))
             }
-            appendAnswer(t, sessions: sessions, into: &out)
+            appendAnswer(t, sessions: sessions, channelNotes: true, into: &out)
         }
         return out
     }
 
-    private static func appendAnswer(_ t: ChatTask, sessions: [String: AgentSession], into out: inout [ChatLine]) {
+    private static func appendAnswer(_ t: ChatTask, sessions: [String: AgentSession], channelNotes: Bool = false,
+                                     into out: inout [ChatLine]) {
         let s = sessions[t.session]
         let waiting = t.open && (t.status == "waiting" || s?.status == "waiting")
         if waiting {
@@ -249,13 +250,18 @@ enum ChatBuilder {
         } else if waiting, let s, s.pendingPermissions.isEmpty, let summary = PromptSummary.text(s.prompt_text), !summary.isEmpty {
             // No reply yet: what the agent said just above its question (chat.md §7.5 item 3).
             out.append(.card(id: "c-\(t.id)", text: summary, voice: false))
-        } else if !waiting {
+        } else if !waiting && !(channelNotes && t.status == "failed") {
             switch t.status {
-            case "queued": out.append(.status(id: "st-\(t.id)", text: "Queued", busy: false))
+            case "queued":
+                let note = channelNotes ? ChannelFailure.note(for: t) : nil
+                out.append(.status(id: "st-\(t.id)", text: note ?? "Queued", busy: false))
             case "running": out.append(.status(id: "st-\(t.id)", text: "Working…", busy: true))
             case "done": break
             default: out.append(.status(id: "st-\(t.id)", text: t.note ?? t.status.capitalized, busy: false))
             }
+        }
+        if channelNotes && t.status == "failed" {
+            out.append(.status(id: "st-\(t.id)", text: ChannelFailure.note(for: t) ?? "Failed", busy: false))
         }
         if waiting, let s, s.status == "waiting", s.isLive {
             out.append(.chips(id: "ch-\(t.id)", session: s.id, start: s.prompt == "start"))
@@ -366,37 +372,60 @@ extension EnvironmentValues {
 
 /// Kept outside the message scroll so the destination stays visible while typing.
 struct HarnessCaption: View {
+    let agent: String
+    let machine: String
+
+    init(channel: Channel) {
+        agent = channel.agent
+        machine = channel.machineTitle
+    }
+
+    init(main: HarnessState) {
+        agent = main.display == "Claude Agent SDK" ? main.display : main.name
+        machine = "This server"
+    }
+
+    // Template assets from @lobehub/icons-static-svg 1.107.0 (LobeIcons-LICENSE.txt).
+    private var logo: Image {
+        switch agent {
+        case "claude": Image("HarnessClaudeCode")
+        case "Claude Agent SDK": Image("HarnessClaude")
+        case "codex": Image("HarnessCodex")
+        case "opencode": Image("HarnessOpencode")
+        default: Image(systemName: "terminal")
+        }
+    }
+
+    var body: some View {
+        HStack(spacing: 5) {
+            logo.resizable().scaledToFit().frame(width: 15, height: 15)
+            Text(machine).font(.caption).lineLimit(1).truncationMode(.middle)
+        }
+        .foregroundStyle(Theme.textSecondary)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(machine)
+        .accessibilityValue(agent)
+    }
+}
+
+private struct MainHarnessCaption: View {
     let api: API
-    let channel: String?
-    var sample = false
-    @State private var preview: HarnessPreview?
+    @State private var worker: HarnessState?
 
     var body: some View {
         VStack(spacing: 0) {
-            if let preview {
-                Text(preview.caption)
-                    .font(.caption)
-                    .foregroundStyle(Theme.textSecondary)
-                    .multilineTextAlignment(.center)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .padding(.bottom, 4)
-            }
+            if let worker { HarnessCaption(main: worker) }
         }
-        .task(id: channel) {
-            preview = nil
+        .task {
             #if DEBUG
-            if sample {
-                let worker = channel == nil ? HarnessState(name: "main", display: "Claude Agent SDK")
-                    : HarnessState(name: "opencode")
-                let pick = channel == "demo" ? HarnessState(name: "claude", display: "Claude Code")
-                    : HarnessState(name: "codex", display: "Codex CLI", model: "gpt-test")
-                preview = HarnessPreview(worker: worker, defaultHarness: pick)
+            if ChatDemo.answersStage != nil {
+                worker = HarnessState(name: "main", display: "Claude Agent SDK")
                 return
             }
             #endif
             await followEvents(api, live: true, when: HarnessRules.refreshes) {
-                if let next = await api.harnessPreview(channel: channel), !Task.isCancelled {
-                    preview = next
+                if let next = await api.harnessPreview(channel: nil), !Task.isCancelled {
+                    worker = next.worker
                 }
             }
         }
@@ -430,6 +459,9 @@ struct ChatScreen: View {
     @State private var pendingChannels: [Channel] = []
     @State private var loaded = false
     @State private var error: String?
+    @State private var channelFailures = ChannelFailureState()
+    @State private var channelFailureDetails: ChannelFailure?
+    @State private var channelRefresh = 0
     @State private var answering = false
     @State private var showingApprovals = false
     #if DEBUG
@@ -462,8 +494,15 @@ struct ChatScreen: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            HarnessCaption(api: api, channel: channel?.id,
-                           sample: channel == nil ? ChatDemo.answersStage != nil : channel?.id == ChatDemo.channel.id)
+            Group {
+                if let channel {
+                    HarnessCaption(channel: channel)
+                } else {
+                    MainHarnessCaption(api: api)
+                }
+            }
+                .accessibilityIdentifier("channelWorker")
+                .padding(.bottom, 4)
                 .padding(.horizontal, Theme.marginScreen)
                 .frame(maxWidth: .infinity)
                 .background(Theme.bg)
@@ -506,12 +545,10 @@ struct ChatScreen: View {
             .overlay {
                 FloatingSessions(api: api, workers: workers, anchorTop: floatingTop)
             }
-            Composer(api: api, sessionID: channel == nil ? mainID : nil, channelID: channel?.id,
-                     placeholder: channel == nil ? "Message Switchboard" : "Message",
-                     call: channel.map { .to(.channel($0.id)) } ?? .main,
-                     callCaption: channel.map { "Talking to #\($0.name)" }) {
-                await load()
+            if let failure = channelFailures.visible {
+                channelFailureBanner(failure)
             }
+            composer
         }
         .environment(\.chatSessions, sessions)
         .environment(\.openURL, OpenURLAction { url in
@@ -566,12 +603,60 @@ struct ChatScreen: View {
         .onChange(of: pendingCount) { _, count in
             if count == 0 { showingApprovals = false }
         }
+        .alert(item: $channelFailureDetails) { failure in
+            Alert(title: Text(failure.title), message: Text(verbatim: failure.message))
+        }
         .task(id: callSessionID) {
             await poll(every: 1.5) { await load() }
         }
     }
 
     // MARK: rows
+
+    private var composer: some View {
+        let sendFailure: ((String) -> Void)? = channel.map { _ in
+            { message in
+                channelFailures.action = ChannelFailure(source: .send, title: "Couldn’t send message", message: message)
+            }
+        }
+        return Composer(api: api, sessionID: channel == nil ? mainID : nil, channelID: channel?.id,
+                        placeholder: channel == nil ? "Message Switchboard" : "Message",
+                        call: channel.map { .to(.channel($0.id)) } ?? .main,
+                        callCaption: channel.map { "Talking to #\($0.name)" },
+                        onSendFailure: sendFailure) {
+            if channelFailures.action?.source == .send { channelFailures.action = nil }
+            await load()
+        }
+    }
+
+    private func channelFailureBanner(_ failure: ChannelFailure) -> some View {
+        HStack(spacing: Theme.space8) {
+            Button { channelFailureDetails = failure } label: {
+                VStack(alignment: .leading, spacing: Theme.space4) {
+                    Text(failure.title).typeStyle(Typography.calloutEmphasis)
+                    Text(verbatim: failure.message)
+                        .typeStyle(Typography.footnote)
+                        .foregroundStyle(Theme.textPrimary)
+                        .lineLimit(3)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.vertical, Theme.space8)
+            }
+            .buttonStyle(.plain)
+            .accessibilityIdentifier("channelFailure")
+            .accessibilityHint("Shows the full message")
+            Button { channelFailures.dismiss() } label: {
+                Image(systemName: "xmark").frame(width: 44, height: 44)
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Dismiss error")
+        }
+        .foregroundStyle(Theme.destructive)
+        .padding(.leading, Theme.space12)
+        .background(Theme.cardGrouped, in: RoundedRectangle(cornerRadius: Theme.space12))
+        .padding(.horizontal, Theme.marginScreen)
+        .padding(.bottom, Theme.space8)
+    }
 
     private var pendingIndicator: some View {
         Button { showingApprovals = true } label: {
@@ -745,6 +830,31 @@ struct ChatScreen: View {
 
     // MARK: data
 
+    private func loadChannel(_ channel: Channel) async {
+        channelRefresh += 1
+        let refresh = channelRefresh
+        do {
+            async let sessionReply = api.sessions()
+            async let taskReply = api.chatChannelTasks(channel.id)
+            let (all, tasks) = try await (sessionReply, taskReply)
+            guard refresh == channelRefresh, !Task.isCancelled else { return }
+            let byID = Dictionary(all.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
+            let channelSessions = all.filter { $0.channel == channel.id }
+            lines = ChatBuilder.channel(tasks: tasks, sessions: byID)
+            sessions = ChatSessions(byID: byID)
+            workers = channelSessions.filter { $0.isLive && $0.launching != true
+                && !($0.status == "waiting" && $0.prompt == "start") }
+            if ChatDemo.floating { workers = ChatDemo.floatWorkers + workers }
+            channelFailures.refresh(ChannelFailure.current(tasks: tasks, sessions: channelSessions))
+            loaded = true
+            error = nil
+        } catch {
+            guard refresh == channelRefresh, !Task.isCancelled else { return }
+            self.error = error.localizedDescription
+            if ChatDemo.floating && workers.isEmpty { workers = ChatDemo.floatWorkers }
+        }
+    }
+
     private func load() async {
         #if DEBUG
         if ProcessInfo.processInfo.environment["SB_OFFLINE"] == "1", channel?.id.hasPrefix("sample-") == true {
@@ -770,6 +880,10 @@ struct ChatScreen: View {
             error = nil
             return
         }
+        if let channel, channel.id != ChatDemo.channel.id {
+            await loadChannel(channel)
+            return
+        }
         do {
             let all = try await api.sessions()
             let byID = Dictionary(all.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
@@ -778,16 +892,6 @@ struct ChatScreen: View {
                 lines = ChatBuilder.channel(tasks: ChatDemo.tasks, sessions: ChatDemo.sessions)
                 sessions = ChatSessions(byID: ChatDemo.sessions.merging(byID) { a, _ in a })
                 workers = all.filter { $0.isLive && $0.agent != "main" && $0.channel == nil }
-                asks = []
-                stops = []
-                actions = []
-                pendingChannels = []
-            } else if let channel {
-                let tasks = try await api.chatChannelTasks(channel.id)
-                lines = ChatBuilder.channel(tasks: tasks, sessions: byID)
-                sessions = ChatSessions(byID: byID)
-                workers = all.filter { $0.isLive && $0.channel == channel.id && $0.launching != true
-                    && !($0.status == "waiting" && $0.prompt == "start") }
                 asks = []
                 stops = []
                 actions = []
@@ -866,9 +970,15 @@ struct ChatScreen: View {
         defer { answering = false }
         do {
             try await api.answer(session: session, allow: allow, prompt: prompt, request: request)
+            if channelFailures.action?.source == .answer { channelFailures.action = nil }
             await load()
         } catch {
-            self.error = error.localizedDescription
+            if channel != nil {
+                let title = prompt == "start" && allow ? "Couldn’t start session" : "Couldn’t send answer"
+                channelFailures.action = ChannelFailure(source: .answer, title: title, message: error.localizedDescription)
+            } else {
+                self.error = error.localizedDescription
+            }
         }
     }
 }
@@ -1430,22 +1540,25 @@ struct MessageDetailsSheet: View {
 
 // MARK: - The channel pill's menu
 
-/// The channel pill's menu (chat.md §7.5 item 2): Merge into <folder>, and
-/// Stop while the channel works. The top bar wraps its pill in it:
-/// `ChannelPillMenu(api: api, channel: channel) { pill }`.
 struct ChannelPillMenu<Label: View>: View {
     let api: API
     let channel: Channel
     @ViewBuilder let label: () -> Label
 
     @State private var fresh: Channel?
+    @State private var revision = 0
+    @State private var working = false
     @State private var confirmMerge = false
-    @State private var confirmStop = false
+    @State private var confirmClose = false
+    @State private var closing: Channel?
+    @State private var starting: Channel?
     @State private var result: ChannelOpResult?
 
-    private var c: Channel { fresh ?? channel }
+    private var c: Channel {
+        if let fresh, fresh.id == channel.id { return fresh }
+        return channel
+    }
     private var canMerge: Bool { !(c.branch ?? "").isEmpty }
-    private var busy: Bool { c.running != nil }
 
     var body: some View {
         Menu {
@@ -1455,46 +1568,109 @@ struct ChannelPillMenu<Label: View>: View {
                 }
                 .accessibilityIdentifier("channelMerge")
             }
-            if busy {
-                Button(role: .destructive) { confirmStop = true } label: {
-                    SwiftUI.Label("Stop", systemImage: "stop.fill")
+            if c.canStartNewSession {
+                Button { starting = c } label: {
+                    SwiftUI.Label("New session", systemImage: "plus")
                 }
-                .accessibilityIdentifier("channelMenuStop")
+                .accessibilityIdentifier("channelMenuNewSession")
             }
-            if !canMerge && !busy {
-                Text("Works in \(c.folder) directly: nothing to merge")
+            if c.liveSessionID != nil {
+                Button(role: .destructive) {
+                    closing = c
+                    confirmClose = true
+                } label: {
+                    SwiftUI.Label(closeLabel(c), systemImage: c.sessionNeedsStop ? "stop.fill" : "xmark")
+                }
+                .accessibilityIdentifier(c.sessionNeedsStop ? "channelMenuStop" : "channelMenuCloseSession")
+            }
+            if !canMerge && !c.canStartNewSession && c.liveSessionID == nil {
+                Text("No session actions available")
             }
         } label: {
             label()
         }
+        .disabled(working)
         .confirmationDialog("Merge #\(c.name) into \(c.folder)?", isPresented: $confirmMerge, titleVisibility: .visible) {
-            Button("Merge") { run("merge") }
+            Button("Merge") { merge(c) }
         } message: {
             Text("Its branch is merged into the folder's current branch. Nothing is pushed.")
         }
-        .confirmationDialog("Stop #\(c.name)?", isPresented: $confirmStop, titleVisibility: .visible) {
-            Button("Stop", role: .destructive) { run("stop") }
-        } message: {
-            Text("Its session ends and the running task fails. The queue goes on.")
+        .confirmationDialog(closing.map { closeLabel($0) + "?" } ?? "Close session?",
+                            isPresented: $confirmClose, titleVisibility: .visible, presenting: closing) { target in
+            Button(closeLabel(target), role: .destructive) { close(target) }
+        } message: { target in
+            if target.sessionNeedsStop {
+                Text("The session ends and any running task fails. Queued tasks can start another session.")
+            } else {
+                Text("The next task in #\(target.name) can start a new session.")
+            }
+        }
+        .sheet(item: $starting) { target in
+            ChannelSessionPicker(api: api, channel: target, started: publish)
         }
         .alert(item: $result) { r in
             Alert(title: Text(r.title), message: Text(r.message))
         }
         .task(id: channel.id) {
-            await poll(every: 5) { fresh = try? await api.channel(channel.id) }
+            await poll(every: 5) {
+                guard !working else { return }
+                let observedRevision = revision
+                guard let updated = try? await api.channel(channel.id),
+                      !Task.isCancelled, !working, observedRevision == revision else { return }
+                fresh = updated
+            }
         }
     }
 
-    private func run(_ op: String) {
+    private func closeLabel(_ target: Channel) -> String {
+        target.sessionNeedsStop ? "Stop" : "Close session"
+    }
+
+    private func publish(_ updated: Channel) {
+        revision += 1
+        fresh = updated
+        NotificationCenter.default.post(name: .channelSessionChanged, object: updated)
+    }
+
+    private func merge(_ target: Channel) {
+        working = true
         Task {
+            defer { working = false }
             do {
-                let out = try await api.channelOp(c.id, op)
-                if op == "merge" {
-                    result = ChannelOpResult(title: "Merged", message: (out ?? "").isEmpty ? "#\(c.name) is merged into \(c.folder)." : out!)
+                let output = try await api.channelOp(target.id, "merge")
+                let message = output.flatMap { $0.isEmpty ? nil : $0 } ?? "#\(target.name) is merged into \(target.folder)."
+                result = ChannelOpResult(title: "Merged", message: message)
+                if let updated = try? await api.channel(target.id) {
+                    fresh = updated
                 }
-                fresh = try? await api.channel(c.id)
             } catch {
-                result = ChannelOpResult(title: op == "merge" ? "Can't merge" : "Can't stop", message: error.localizedDescription)
+                result = ChannelOpResult(title: "Can't merge", message: error.localizedDescription)
+            }
+        }
+    }
+
+    private func close(_ target: Channel) {
+        guard let session = target.liveSessionID else { return }
+        working = true
+        Task {
+            defer { working = false }
+            do {
+                let current = try await api.channel(target.id)
+                guard current.liveSessionID == session, !current.sessionNeedsStop || target.sessionNeedsStop else {
+                    publish(current)
+                    result = ChannelOpResult(title: "Session changed", message: "Open the channel menu again to review the current session.")
+                    return
+                }
+                try await api.stopChannelSession(target.id, session: session, idle: !target.sessionNeedsStop)
+            } catch {
+                let title = target.sessionNeedsStop ? "Can't stop" : "Can't close session"
+                result = ChannelOpResult(title: title, message: error.localizedDescription)
+                return
+            }
+            do {
+                publish(try await api.channel(target.id))
+            } catch {
+                result = ChannelOpResult(title: "Session closed", message: "Couldn't refresh #\(target.name). \(error.localizedDescription)")
             }
         }
     }

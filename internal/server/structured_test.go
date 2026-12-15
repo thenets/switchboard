@@ -227,6 +227,44 @@ func TestStructuredSessionRoundTrip(t *testing.T) {
 	}
 }
 
+func TestDelegatedChannelReportsExpiredOpenCodeSubscription(t *testing.T) {
+	s := newStructuredServer(t, t.TempDir(), newFakeHost(), true)
+	if _, err := s.CreateChannel("work", t.TempDir(), "", "oc", luiz); err != nil {
+		t.Fatal(err)
+	}
+	task, err := s.SendChannel("work", "check the project", "fresh", "project work", mainCaller)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tick(s)
+	sess := channelSession(t, s, "work")
+	appendRaw(t, sess, `{"kind":"ready","session":"root","version":"2.5.1"}`)
+	tick(s)
+	if got := commands(t, sess); len(got) != 1 || got[0].ID != task.ID || got[0].Op != "prompt" {
+		t.Fatalf("delegated prompt: %+v", got)
+	}
+
+	events, cancel := s.Subscribe()
+	defer cancel()
+	appendRaw(t, sess,
+		`{"kind":"event","event":{"id":"start","type":"session.execution.started","data":{"sessionID":"root"}}}`,
+		`{"kind":"event","event":{"id":"step","type":"session.step.failed","data":{"sessionID":"root","error":{"type":"provider.auth","message":"The OpenCode Go subscription for this API key's workspace has ended. An owner or admin can get it back at https://example.test/private-workspace."}}}}`,
+		`{"kind":"event","event":{"id":"end","type":"session.execution.failed","data":{"sessionID":"root","error":{"type":"provider.auth","message":"The OpenCode Go subscription for this API key's workspace has ended. An owner or admin can get it back at https://example.test/private-workspace."}}}}`,
+	)
+	const reason = "The OpenCode Go subscription for this workspace has ended."
+	tick(s)
+	for len(events) > 0 {
+		e := <-events
+		if e.Type == "channel.status" && e.Status == ChanFailed {
+			if e.Text != "work: "+reason {
+				t.Fatalf("Main's channel failure = %q, want %q", e.Text, "work: "+reason)
+			}
+			return
+		}
+	}
+	t.Fatal("Main did not receive a channel failure")
+}
+
 func TestStructuredFallsBackToTheTerminal(t *testing.T) {
 	h := newFakeHost()
 	s := newStructuredServer(t, t.TempDir(), h, false) // an image without sb-relay

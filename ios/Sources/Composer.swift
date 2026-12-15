@@ -150,6 +150,7 @@ struct Composer: View {
     /// Who the round button talks to.
     var call: ComposerCall = .main
     var callCaption: String? = nil
+    var onSendFailure: ((String) -> Void)? = nil
     /// Called after something was sent, to refresh the conversation.
     let onSent: () async -> Void
 
@@ -563,7 +564,11 @@ struct Composer: View {
             error = nil
             await onSent()
         } catch {
-            self.error = error.localizedDescription
+            if let onSendFailure {
+                onSendFailure(error.localizedDescription)
+            } else {
+                self.error = error.localizedDescription
+            }
         }
     }
 

@@ -51,7 +51,7 @@ func (s *Server) recoverableLocked(old *Session) bool {
 		old.PendingStart || old.MachineRemoved {
 		return false
 	}
-	if s.cfg.RecoveryWindow < 0 || s.now().Sub(endedAt(old)) > s.cfg.RecoveryWindow {
+	if s.cfg.RecoveryWindow < 0 || s.now().Sub(lastSessionActivity(old)) > s.cfg.RecoveryWindow {
 		return false
 	}
 	def := s.cfg.Agents[old.Agent]

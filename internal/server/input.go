@@ -9,7 +9,7 @@ import (
 var inputKey = regexp.MustCompile(`^(Enter|BSpace|Escape|Tab|BTab|Up|Down|Left|Right|PPage|NPage|Home|End|DC|C-[a-z])$`)
 
 // terminalOf finds a live session's terminal and the host it is on.
-func (s *Server) terminalOf(ref string) (string, Host, error) {
+func (s *Server) terminalOf(ref string, typing bool) (string, Host, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	sess, err := s.findLocked(ref)
@@ -19,13 +19,18 @@ func (s *Server) terminalOf(ref string) (string, Host, error) {
 	if !sess.live() || sess.PendingStart {
 		return "", nil, fmt.Errorf("session %s has no terminal", sess.ID)
 	}
+	// Reserve the activity before dropping the lock to send the keystroke.
+	if typing {
+		sess.ActiveAt = s.now()
+		s.dirty = true
+	}
 	return sess.Terminal, s.hostFor(sess), nil
 }
 
 // ScreenAll is Screen plus up to history lines above it, and whether a
 // full-screen app has the alternate screen (which keeps no history).
 func (s *Server) ScreenAll(ref string, history int) (above, screen string, alt bool, err error) {
-	term, h, err := s.terminalOf(ref)
+	term, h, err := s.terminalOf(ref, false)
 	if err != nil {
 		return "", "", false, err
 	}
@@ -44,7 +49,7 @@ func (s *Server) Input(ref, text, key string) error {
 	if key != "" && !inputKey.MatchString(key) {
 		return fmt.Errorf("unknown key %q", key)
 	}
-	term, h, err := s.terminalOf(ref)
+	term, h, err := s.terminalOf(ref, true)
 	if err != nil {
 		return err
 	}
@@ -64,7 +69,7 @@ func (s *Server) Scroll(ref string, lines int) error {
 	if lines == 0 {
 		return nil
 	}
-	term, h, err := s.terminalOf(ref)
+	term, h, err := s.terminalOf(ref, false)
 	if err != nil {
 		return err
 	}

@@ -1,7 +1,7 @@
 import Foundation
 
 // The Sessions tab's model (TN-499): every worker sorted into Needs you,
-// Running and Finished from the server's own state (status, the prompt's
+// Open and Finished from the server's own state (status, the prompt's
 // name, pending_start, stop_asked), never from "your turn". The view is
 // SessionsTab in SessionsSheet.swift.
 
@@ -17,13 +17,13 @@ struct SessionBoard {
     /// Blocked on Luiz: a prompt, an approval, a question, a start or a
     /// close the main session asked for.
     var needsYou: [AgentSession] = []
-    /// Working right now (or starting).
-    var running: [AgentSession] = []
-    /// Done and waiting for the next instruction, or stopped: by day, newest first.
+    /// All other live workers, including idle sessions.
+    var open: [AgentSession] = []
+    /// Exited or lost: by day, newest first.
     var finished: [Day] = []
 
     var finishedCount: Int { finished.reduce(0) { $0 + $1.sessions.count } }
-    var isEmpty: Bool { needsYou.isEmpty && running.isEmpty && finished.isEmpty }
+    var isEmpty: Bool { needsYou.isEmpty && open.isEmpty && finished.isEmpty }
 
     /// Workers only: the main session is the chat itself.
     static func build(_ sessions: [AgentSession], now: Date, calendar: Calendar = .current) -> SessionBoard {
@@ -35,8 +35,8 @@ struct SessionBoard {
         for s in newest {
             if s.ask != nil {
                 board.needsYou.append(s)
-            } else if s.isWorking {
-                board.running.append(s)
+            } else if s.isLive {
+                board.open.append(s)
             } else {
                 done.append(s)
             }
@@ -148,15 +148,15 @@ extension AgentSession {
         return place
     }
 
-    /// The row's line under the title: the ask, "Working", "Finished 12
+    /// The row's line under the title: the ask, "Working", "Last active 12
     /// min ago" or "Stopped 4 hr ago", then where it runs. A lost machine
     /// says so instead (sessions.md §6d).
     func rowDetail(now: Date = Date()) -> String {
         if isStale { return "\(ask.map { "\($0) · " } ?? "")\(placeLine(now: now))" }
         if let ask { return "\(ask) · \(place)" }
         if isWorking { return "Working · \(place)" }
-        let word = isLive ? "Finished" : "Stopped"
+        let word = isLive ? "Last active" : "Stopped"
         if let at = ServerTime.parse(active_at) { return "\(word) \(Ago.text(at, now: now)) · \(place)" }
-        return "\(word) · \(place)"
+        return isLive ? "Idle · \(place)" : "Stopped · \(place)"
     }
 }

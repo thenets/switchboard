@@ -107,12 +107,16 @@ func pipeCommand(pipe []string) string {
 
 // Status reports whether the terminal exists and whether its program exited.
 func (t Tmux) Status(name string) (exists, exited bool, exitCode string) {
-	out, err := t.run("display-message", "-p", "-t", name, "#{pane_dead} #{pane_dead_status}")
+	out, err := t.run("display-message", "-p", "-t", "="+name+":", "#{pane_dead} #{pane_dead_status}")
 	if err != nil {
 		return false, false, ""
 	}
 	f := strings.Fields(out)
-	if len(f) > 0 && f[0] == "1" {
+	// tmux can exit successfully with an empty expansion for a missing pane.
+	if len(f) == 0 {
+		return false, false, ""
+	}
+	if f[0] == "1" {
 		code := ""
 		if len(f) > 1 {
 			code = f[1]

@@ -135,7 +135,11 @@ For each unarchived, approved channel, under the lock:
 - with an open task on a session (queued there, running or waiting), the
   channel is busy: nothing else happens;
 - otherwise take its oldest queued task that is due (`RetryAt` passed);
-  with none, a session idle for 30 minutes is stopped.
+  with none, the worker stays available for the next task. The watcher
+  closes channel and standalone workers after more than 24 hours idle.
+  New work takes priority. The watcher skips the main chat, pending
+  approvals, active helpers and unreachable machines. Closed sessions
+  remain in history until normal retention removes them.
 
 1. **Pick the session.**
    - If `Continues` names the channel's live session, use it (unless the
@@ -165,8 +169,18 @@ For each unarchived, approved channel, under the lock:
    no record (it never had a terminal), and the next task waits for the
    next tick, so a broken setup doesn't spin.
 
-When a channel session ends, its tasks still queued on it (never delivered)
-go back to the channel's queue; the running one ends with the reason.
+If the worker exits during startup, its assigned task fails with the harness,
+machine and exit code when available. This prevents a broken executable from
+creating a new session every tick. Other undelivered tasks return to the
+channel queue when their session ends. Running tasks end with the reason.
+
+In the iPhone chat, tap the channel name and choose **New session** to pick a
+harness on that channel's machine. The server checks the destination before
+closing an idle session. It keeps the folder and channel history and saves the
+new harness after launch. Use **Close session** to end an idle session without
+choosing a replacement. A busy session or one waiting for input requires an
+explicit **Stop**. Failed sends keep the draft, and the chat shows the reason
+for a failed start or a blocked queue above the composer.
 
 Talking to a channel while a task runs: the message is just another queued
 task, also when it is sent straight to the channel's session (decision 3).
@@ -319,7 +333,8 @@ written atomically as today.
 | `POST /channels/{id}/withdraw` | main only | drop a channel it asked for that is still pending. `channel.withdrawn` |
 | `POST /channels/{id}/merge` | owner | fetch `sb/<name>` into the repo and merge it |
 | `POST /channels/{id}/tasks` | drive | `{text, mode: auto\|continue\|fresh, why, voice}`. Origin is `luiz` for the owner, `main` for the main session. `voice: true` (owner only): dictated, cleaned first (docs/voice-cleanup.md). |
-| `POST /channels/{id}/stop` | owner | the main session asks (`channel.stop` request) |
+| `POST /channels/{id}/session` | owner | `agent` and expected `session` ID (empty if none), returns the updated channel |
+| `POST /channels/{id}/stop` | owner | optional expected `session` ID and `idle` guard, the main session asks (`channel.stop` request) |
 | `POST /tasks/{id}/cancel` | owner | end a queued or running task, "cancelled by Luiz" (the main session asks: `task.cancel`) |
 | `GET /tasks?channel=<id>\|all` | owner | the channel's tasks, newest first |
 | `POST /tasks/{id}/resolve` | owner | sets the task's `resolved` flag (the app's Resolved section); the task itself goes on |

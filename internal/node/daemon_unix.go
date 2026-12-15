@@ -442,6 +442,18 @@ func (d *Daemon) request(a *aconn, m *Msg) *Msg {
 		if err != nil {
 			return fail(m, err)
 		}
+		if h := m.Harness; h != nil && h.Command != "" {
+			// Recheck in the login shell used for the actual session. A
+			// package upgrade can remove the executable after connection.
+			cmd := shQuote(h.Command)
+			check := "command -v " + cmd
+			switch h.Name {
+			case "codex", "claude", "opencode":
+				check += " >/dev/null && " + cmd + " --version"
+			}
+			_, err := inLogin(5*time.Second, check)
+			ok.Harness = &Harness{Name: h.Name, Found: err == nil}
+		}
 		ok.Dir = dir
 		return ok
 	case "folders":

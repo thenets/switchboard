@@ -48,7 +48,7 @@ func (f *fakeHub) HasAgent(name, agent string) error {
 	}
 	return errors.New(agent + " isn't installed for dev on lab")
 }
-func (f *fakeHub) CheckDir(name, dir string) (string, error) {
+func (f *fakeHub) CheckDir(name, dir, agent string) (string, error) {
 	if !strings.HasPrefix(dir, "/home/dev/work/") {
 		return "", errors.New("not inside a root")
 	}

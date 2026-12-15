@@ -95,7 +95,7 @@ func (f *fold) codexEvent(data []byte) {
 		default:
 			return
 		}
-		f.ended(f.root(), outcome, p.Turn.ID)
+		f.ended(f.root(), outcome, p.Turn.ID, "")
 		if outcome != "done" && len(f.sig) > 0 {
 			f.sig[len(f.sig)-1].Final = ""
 		}

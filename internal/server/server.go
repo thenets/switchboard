@@ -126,8 +126,8 @@ type Config struct {
 	// FolderRoots are where GET /folders looks for project folders, one
 	// level down (default ~/projects).
 	FolderRoots []string
-	// ChannelIdleStop: a channel session idle this long is stopped (30 min).
-	ChannelIdleStop time.Duration
+	// WorkerIdleStop closes idle workers, including channel sessions (default 24 hours).
+	WorkerIdleStop time.Duration
 	// Titler names sessions from their work (titles.go); nil: no titles.
 	Titler Titler
 	// Cleaner fixes speech-to-text mistakes in spoken messages
@@ -249,8 +249,8 @@ func New(cfg Config) (*Server, error) {
 	if cfg.SizeLease == 0 {
 		cfg.SizeLease = 10 * time.Second
 	}
-	if cfg.ChannelIdleStop == 0 {
-		cfg.ChannelIdleStop = 30 * time.Minute
+	if cfg.WorkerIdleStop == 0 {
+		cfg.WorkerIdleStop = 24 * time.Hour
 	}
 	if cfg.Limits.SmallBody == 0 {
 		cfg.Limits = DefaultLimits()
@@ -1483,6 +1483,7 @@ func (s *Server) Tick() {
 			s.readOutboxLocked(sess)
 			s.pumpLocked(sess)
 			s.observeStructuredLocked(sess)
+			s.stopIdleWorkerLocked(sess)
 		default:
 			s.readOutboxLocked(sess)
 			if d := s.observeLocked(sess, screen); d != nil {
@@ -1678,7 +1679,42 @@ func (s *Server) observeLocked(sess *Session, screen string) *dispatch {
 			return &dispatch{task: t.ID, terminal: sess.Terminal, text: text, submit: def.Keys.Submit, host: s.hostFor(sess), machine: sess.Machine, primed: primed}
 		}
 	}
+	// Unknown or unreadable screens can retain an old idle status.
+	if r.State == agent.Idle {
+		s.stopIdleWorkerLocked(sess)
+	}
 	return nil
+}
+
+// Check after observation and dispatch, so fresh activity and queued work
+// take precedence over the persisted idle time, including after a restart.
+func (s *Server) stopIdleWorkerLocked(sess *Session) {
+	if sess.Status != SessIdle || sess.Launching || sess.PendingStart || sess.Recovering ||
+		sess.StopAsked != nil || sess.Prompt != "" || len(sess.Permissions) != 0 || len(sess.answering) != 0 {
+		return
+	}
+	if def := s.cfg.Agents[sess.Agent]; def == nil || def.IsMain() {
+		return
+	}
+	last := lastSessionActivity(sess)
+	if last.IsZero() || s.now().Sub(last) <= s.cfg.WorkerIdleStop {
+		return
+	}
+	for _, t := range s.reg.Tasks {
+		if t.Session == sess.ID && t.open() {
+			return
+		}
+	}
+	if sess.structured() {
+		j := s.journals[sess.ID]
+		if j == nil {
+			return
+		}
+		if state := j.State(); state.Busy || state.Running > 0 || state.Status == SessWaiting {
+			return
+		}
+	}
+	s.killLocked(sess, TaskFailed, fmt.Sprintf("idle for over %g hours", s.cfg.WorkerIdleStop.Hours()))
 }
 
 // ---- helpers (call with s.mu held) ----
@@ -1743,6 +1779,21 @@ func (s *Server) endSession(sess *Session, status, code, taskStatus, why string)
 		sess.ModeNote = "recovery failed before ready: " + why
 		why = sess.ModeNote
 	}
+	// The process may have been created successfully but exited before
+	// the first task could be delivered (e.g. a missing executable).
+	startFailed := sess.Status == SessStarting && status == SessExited && (why == "agent exited" || code != "" && code != "0")
+	if startFailed {
+		where := "this server"
+		if sess.Machine != "" {
+			where = sess.Machine
+		}
+		exit := ""
+		if code != "" {
+			exit = " (exit " + code + ")"
+		}
+		why = fmt.Sprintf("%s failed to start on %s%s. Check the harness installation and sign-in", agent.DisplayName(sess.Agent), where, exit)
+		sess.StartError = why
+	}
 	sess.Recovering = false
 	if status == SessLost {
 		sess.LostPrompt = sess.LostPrompt || sess.Status == SessWaiting || len(sess.Permissions) > 0
@@ -1755,7 +1806,7 @@ func (s *Server) endSession(sess *Session, status, code, taskStatus, why string)
 		if t.Session != sess.ID || !t.open() {
 			continue
 		}
-		if t.Channel != "" && t.Status == TaskQueued {
+		if t.Channel != "" && t.Status == TaskQueued && !startFailed {
 			// Never delivered: back to its channel's queue, for a new session.
 			t.Session, t.Continues = "", ""
 			s.emit(Event{Type: "task.requeued", Task: t.ID, Status: t.Status})

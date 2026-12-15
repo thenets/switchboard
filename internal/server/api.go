@@ -532,7 +532,35 @@ func (s *Server) Handler() http.Handler {
 	channelOp := func(op func(string) error) http.HandlerFunc {
 		return func(w http.ResponseWriter, r *http.Request) { reply(w, ok(), op(r.PathValue("id"))) }
 	}
-	handle("POST /channels/{id}/stop", owner, channelOp(s.StopChannel))
+	handle("POST /channels/{id}/stop", owner, func(w http.ResponseWriter, r *http.Request) {
+		var in struct {
+			Session *string
+			Idle    bool
+		}
+		if r.ContentLength != 0 && !decode(w, r, &in) {
+			return
+		}
+		if in.Idle && in.Session == nil {
+			reply(w, nil, errors.New("include the expected session ID to close an idle session"))
+			return
+		}
+		reply(w, ok(), s.stopChannel(r.PathValue("id"), in.Session, in.Idle))
+	})
+	handle("POST /channels/{id}/session", owner, func(w http.ResponseWriter, r *http.Request) {
+		var in struct {
+			Agent   string
+			Session *string
+		}
+		if !decode(w, r, &in) {
+			return
+		}
+		if in.Session == nil {
+			reply(w, nil, errors.New("include the expected session ID, or an empty string if there is no session"))
+			return
+		}
+		v, err := s.ReplaceChannelSession(r.PathValue("id"), in.Agent, *in.Session)
+		reply(w, v, err)
+	})
 	handle("POST /channels/{id}/archive", owner, channelOp(s.ArchiveChannel))
 	// Re-opening is harmless and reversible: the main session may too.
 	handle("POST /channels/{id}/unarchive", drive, channelOp(s.UnarchiveChannel))
@@ -1248,6 +1276,9 @@ func reply(w http.ResponseWriter, v any, err error) {
 		if m := err.Error(); strings.HasPrefix(m, "no session") || strings.HasPrefix(m, "no task") || strings.HasPrefix(m, "no machine") ||
 			strings.HasPrefix(m, "no channel") || strings.HasPrefix(m, "no schedule") || strings.HasPrefix(m, "no request") {
 			code = http.StatusNotFound
+		}
+		if errors.Is(err, errChannelSessionChanged) || errors.Is(err, errChannelSessionActive) {
+			code = http.StatusConflict
 		}
 		w.WriteHeader(code)
 		body := map[string]string{"error": err.Error()}

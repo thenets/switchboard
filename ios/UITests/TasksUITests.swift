@@ -142,7 +142,7 @@ final class TasksUITests: XCTestCase {
         sleep(1)
         shot("tasks-7-new-task-picker")
         infra.tap()
-        XCTAssertTrue(app.staticTexts["opencode · Default: Codex CLI · gpt-test"].waitForExistence(timeout: 5))
+        XCTAssertTrue(any("taskWorker").waitForExistence(timeout: 5))
         let field = any("composerField")
         XCTAssertTrue(field.waitForExistence(timeout: 5))
         field.tap()

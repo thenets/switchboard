@@ -168,6 +168,7 @@ struct AppShell: View {
             guard channel == nil, let name = ProcessInfo.processInfo.environment["SB_CHANNEL"],
                   !name.isEmpty else { return }
             if name == "demo" { channel = ChatDemo.channel; return }
+            if name == "demo-idle" { channel = SidebarView.sampleChannels.first; return }
             let all = (try? await api.channels()) ?? []
             channel = all.first { name == "*" ? !$0.isArchived : ($0.name == name || $0.id == name) }
         }
@@ -182,6 +183,10 @@ struct AppShell: View {
         }
         .sessionPageSlideUp(item: $slidePage) { p in
             sessionPage(p)
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .channelSessionChanged)) { notification in
+            guard let updated = notification.object as? Channel, updated.id == channel?.id else { return }
+            channel = updated
         }
         .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillShowNotification)) { _ in
             keyboardUp = true

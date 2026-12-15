@@ -7,6 +7,20 @@ import (
 	"testing"
 )
 
+func TestTmuxStatusTreatsMissingTargetAsMissing(t *testing.T) {
+	bin := t.TempDir()
+	t.Setenv("PATH", bin)
+	const script = `#!/bin/sh
+printf '%s\n' '  '
+`
+	if err := os.WriteFile(filepath.Join(bin, "tmux"), []byte(script), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if exists, _, _ := (Tmux{Socket: "test"}).Status("missing"); exists {
+		t.Fatal("tmux's empty response reported a missing session as live")
+	}
+}
+
 func TestTmuxExitedRelay(t *testing.T) {
 	bin := t.TempDir()
 	t.Setenv("PATH", bin)

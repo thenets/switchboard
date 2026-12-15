@@ -142,6 +142,8 @@ type Msg struct {
 	Exited bool   `json:"exited,omitempty"`
 	Code   string `json:"code,omitempty"`
 
+	// Optional launch preflight. Old daemons only check the directory.
+	Harness *Harness `json:"harness,omitempty"`
 	Folders []Folder `json:"folders,omitempty"`
 }
 

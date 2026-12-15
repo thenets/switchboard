@@ -856,14 +856,18 @@ func (m *Manager) HasAgent(name, agent string) error {
 }
 
 // CheckDir asks sb-node whether dir may hold a session, and returns it cleaned.
-func (m *Manager) CheckDir(name, dir string) (string, error) {
+func (m *Manager) CheckDir(name, dir, agent string) (string, error) {
 	l, err := m.link(name, "")
 	if err != nil {
 		return "", err
 	}
-	r, err := l.request(&node.Msg{Op: "checkdir", Dir: dir, Roots: m.Roots(name)}, 15*time.Second)
+	r, err := l.request(&node.Msg{Op: "checkdir", Dir: dir, Roots: m.Roots(name),
+		Harness: &node.Harness{Name: agent, Command: m.harnessCommand(agent)}}, 15*time.Second)
 	if err != nil {
 		return "", err
+	}
+	if r.Harness != nil && !r.Harness.Found {
+		return "", fmt.Errorf("%s could not run on %s. Check its installation and PATH, then check the machine again", agent, name)
 	}
 	return r.Dir, nil
 }

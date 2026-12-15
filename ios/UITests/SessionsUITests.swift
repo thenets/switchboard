@@ -2,7 +2,7 @@ import XCTest
 
 /// The Sessions tab (TN-499) on sample data (SB_SAMPLE_SESSIONS=1,
 /// SB_OFFLINE=1: no server reached): a page under the top bar and over
-/// the tab bar, no drawer; Needs you rows name the ask, Running, and
+/// the tab bar, no drawer; Needs you rows name the ask, Open, and
 /// Finished folded by day; every row shows its channel. SB_SHOTS: a
 /// folder to also write screenshots to.
 @MainActor
@@ -32,7 +32,7 @@ final class SessionsUITests: XCTestCase {
         // The three groups.
         let any = app.descendants(matching: .any)
         XCTAssertTrue(any["sessions-needsYou"].firstMatch.waitForExistence(timeout: 10), "Needs you")
-        XCTAssertTrue(any["sessions-running"].firstMatch.exists, "Running")
+        XCTAssertTrue(any["sessions-open"].firstMatch.exists, "Open")
         let finished = app.buttons["sessions-finished"]
         XCTAssertTrue(finished.exists, "Finished")
 
@@ -56,7 +56,7 @@ final class SessionsUITests: XCTestCase {
         XCTAssertTrue(app.buttons["session-sample-2"].label.contains("Everything"))
         XCTAssertTrue(app.buttons["session-sample-3"].label.contains("Approve starting this session"))
         XCTAssertFalse(app.staticTexts["Your turn"].exists)
-        // Running.
+        // Open includes both working and idle sessions.
         XCTAssertTrue(app.buttons["session-sample-4"].label.contains("Working"))
         XCTAssertTrue(app.buttons["session-sample-4"].label.contains("switchboard"))
         // Above the tab bar, not under it: the first rows are hittable.
@@ -64,14 +64,13 @@ final class SessionsUITests: XCTestCase {
         shot(app, "sessions-1-tab")
 
         // Finished: folded, then by day.
-        XCTAssertFalse(app.buttons["session-sample-6"].exists, "Finished is folded")
+        XCTAssertTrue(app.buttons["session-sample-6"].label.contains("Last active"))
+        XCTAssertFalse(app.buttons["session-sample-7"].exists, "Finished is folded")
+        if !finished.isHittable { app.swipeUp() }
         finished.tap()
-        let today = any["sessions-day-Today"].firstMatch
-        XCTAssertTrue(today.waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["session-sample-7"].waitForExistence(timeout: 5))
         app.swipeUp(velocity: .slow)
-        XCTAssertTrue(app.buttons["session-sample-6"].waitForExistence(timeout: 5))
-        XCTAssertTrue(app.buttons["session-sample-6"].label.contains("Finished"))
-        XCTAssertTrue(any["sessions-day-Yesterday"].firstMatch.exists)
+        XCTAssertTrue(app.buttons["session-sample-7"].label.contains("Stopped"))
         // The chrome is still there after scrolling.
         XCTAssertTrue(menu.exists)
         shot(app, "sessions-2-finished")

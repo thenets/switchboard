@@ -8,6 +8,15 @@ final class ChannelsTests: XCTestCase {
         try JSONDecoder().decode(T.self, from: Data(json.utf8))
     }
 
+    func testChannelMachineTitle() throws {
+        var channel = try decode(Channel.self, """
+        {"id":"c1","name":"build","repo":"/repo","dir":"/repo","machine":"lab","agent":"codex","status":"idle","queued":0}
+        """)
+        XCTAssertEqual(channel.machineTitle, "lab")
+        channel.machine = ""
+        XCTAssertEqual(channel.machineTitle, "This server")
+    }
+
     func testChannelForTheOwner() throws {
         let c = try decode(Channel.self, """
         {"id":"c1269b6","name":"docs","topic":"the docs","repo":"/Users/luiz/projects/switchboard",

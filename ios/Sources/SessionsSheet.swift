@@ -57,7 +57,7 @@ private struct RowPress: ButtonStyle {
 
 /// The Sessions tab (TN-499): a page under the top bar, over the tab bar,
 /// like Tasks. "+ New session", then Needs you (each row names the ask),
-/// Running, and Finished, folded, by day. Each row carries its channel.
+/// Open, and Finished, folded, by day. Each row carries its channel.
 struct SessionsTab: View {
     let api: API
     let open: (AgentSession) -> Void
@@ -92,7 +92,7 @@ struct SessionsTab: View {
                 }
                 if loaded || sampleSessions {
                     group("Needs you", id: "needsYou", board.needsYou, empty: "Nothing is waiting on you.", strong: true)
-                    group("Running", id: "running", board.running, empty: "Nothing is running.")
+                    group("Open", id: "open", board.open, empty: "No other open sessions.")
                     finished(board)
                 }
             }
@@ -306,7 +306,7 @@ private struct CodeTile: View {
 
 /// A row: the tile top-aligned 15 pt down, the title `bodyLarge` (or
 /// `headline` when it needs him), then its channel's badge and the line
-/// under it (the ask, Working, Finished...), the chevron 27 pt from the
+/// under it (the ask, Working, Last active...), the chevron 27 pt from the
 /// card's edge (sessions.md §1, TN-499).
 private struct SessionSheetRow: View {
     let session: AgentSession

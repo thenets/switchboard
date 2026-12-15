@@ -24,6 +24,12 @@ struct Channel: Decodable, Identifiable, Hashable, Sendable {
     var instructions: String? = nil
     var icon: String? = nil
     var color: String? = nil
+    var machine: String? = nil
+
+    var machineTitle: String {
+        guard let machine, !machine.isEmpty else { return "This server" }
+        return machine
+    }
 
     var isArchived: Bool { archived ?? false }
     var isPending: Bool { pending ?? false }
@@ -186,7 +192,7 @@ struct ChannelView: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            HarnessCaption(api: api, channel: channelID)
+            if let channel { HarnessCaption(channel: channel) }
             ScrollViewReader { proxy in
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 12) {

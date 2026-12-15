@@ -443,11 +443,25 @@ func (s *Server) queueLocked(t *Task) {
 // "stopped by Luiz"; the queue goes on with a new session, so nothing the
 // old one says leaks into the next task.
 func (s *Server) StopChannel(ref string) error {
+	return s.stopChannel(ref, nil, false)
+}
+
+func (s *Server) stopChannel(ref string, expected *string, idle bool) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	ch, err := s.findChannelLocked(ref)
 	if err != nil {
 		return err
+	}
+	if expected != nil {
+		if idle {
+			_, err = s.channelReplaceableLocked(ch, *expected)
+		} else {
+			_, err = s.channelSessionExpectedLocked(ch.ID, *expected)
+		}
+		if err != nil {
+			return err
+		}
 	}
 	for _, sess := range s.reg.Sessions {
 		if sess.Channel == ch.ID && sess.live() {
@@ -725,9 +739,6 @@ func (s *Server) dispatchLocked(now time.Time) []*Session {
 			}
 		}
 		if t == nil && lost == nil {
-			if sess != nil && sess.Status == SessIdle && now.Sub(sess.Updated) > s.cfg.ChannelIdleStop {
-				s.killLocked(sess, TaskFailed, fmt.Sprintf("idle for %s", s.cfg.ChannelIdleStop.Round(time.Minute)))
-			}
 			continue
 		}
 		if sess != nil {
@@ -754,12 +765,7 @@ func (s *Server) dispatchLocked(now time.Time) []*Session {
 			}
 			continue
 		}
-		id := newID("s")
-		ns := &Session{
-			ID: id, Name: "#" + ch.Name, Agent: ch.Agent, Dir: ch.Dir, Channel: ch.ID, Machine: ch.Machine,
-			Terminal: "sb-" + id, Log: filepath.Join(s.cfg.StateDir, "sessions", id, "terminal.log"),
-			Status: SessStarting, Launching: true, StartedBy: "channel", Created: now, Updated: now, ActiveAt: now,
-		}
+		ns := s.newChannelSession(ch, ch.Agent, now)
 		if lost != nil {
 			if err := restoreLaunch(ns, lost, def); err != nil {
 				s.failRecoveryLocked(lost, err)
@@ -772,12 +778,9 @@ func (s *Server) dispatchLocked(now time.Time) []*Session {
 		}
 		s.reg.Sessions = append(s.reg.Sessions, ns)
 		if lost == nil {
-			s.emit(Event{Type: "session.launching", Session: id, Text: ch.Agent + " in " + ch.Dir})
+			s.emitChannelLaunchingLocked(ns)
 		}
 		if t != nil {
-			if strings.HasPrefix(t.Note, "waiting for ") {
-				t.Note = ""
-			}
 			if lost != nil {
 				t.Session = ns.ID
 			} else {
@@ -806,6 +809,9 @@ func (s *Server) wantsFreshLocked(t *Task) bool {
 }
 
 func (s *Server) assignLocked(t *Task, sess *Session) {
+	if t.StartTries > 0 || strings.HasPrefix(t.Note, "waiting for ") {
+		t.Note = ""
+	}
 	t.Session = sess.ID
 	s.emit(Event{Type: "task.assigned", Session: sess.ID, Task: t.ID, Status: t.Status})
 }
@@ -864,12 +870,21 @@ func (s *Server) killLocked(sess *Session, taskStatus, why string) {
 
 // launchChannel starts a session the dispatcher made, off the lock.
 func (s *Server) launchChannel(sess *Session) {
+	_, _ = s.launchChannelSession(sess, nil)
+}
+
+// A channel supplied here has already passed preflight. Its selected harness
+// becomes the channel default once the launch succeeds.
+func (s *Server) launchChannelSession(sess *Session, ch *Channel) (ChannelView, error) {
 	s.mu.Lock()
 	work := *sess // launch fills in fields; never touch the registry's copy unlocked
 	containerRecovery := work.Recovering && s.recoveryNeedsDockerLocked(&work)
 	s.mu.Unlock()
 	def := s.cfg.Agents[work.Agent]
-	err := s.checkWorker(def, work.Machine, work.Dir)
+	var err error
+	if ch == nil {
+		err = s.checkWorker(def, work.Machine, work.Dir)
+	}
 	// A Docker outage can surface as a failed image or room check before
 	// launch reaches Prepare. Probe outside the registry lock, before any
 	// process could have started.
@@ -890,7 +905,7 @@ func (s *Server) launchChannel(sess *Session) {
 			}
 		}
 		sess.Launching = false
-		return
+		return ChannelView{}, errors.New("the channel session was stopped while it was starting")
 	}
 	sess.Launching = false
 	if work.Recovering {
@@ -907,12 +922,12 @@ func (s *Server) launchChannel(sess *Session) {
 					}
 				}
 				s.removeUnlaunchedLocked(sess)
-				return
+				return ChannelView{}, err
 			}
 			s.emit(Event{Type: "session.replaced", Session: old.ID, Text: sess.ID, Channel: sess.Channel})
 			break
 		}
-		s.emit(Event{Type: "session.launching", Session: sess.ID, Text: sess.Agent + " in " + sess.Dir})
+		s.emitChannelLaunchingLocked(sess)
 		for _, t := range s.reg.Tasks {
 			if t.Session == sess.ID && t.Status == TaskQueued {
 				s.assignLocked(t, sess)
@@ -934,8 +949,8 @@ func (s *Server) launchChannel(sess *Session) {
 				t.StartTries++
 				at := now.Add(startBackoff(t.StartTries))
 				t.RetryAt = &at
-				s.emit(Event{Type: "task.deferred", Task: t.ID, Channel: t.Channel, Status: t.Status,
-					Text: err.Error() + "; trying again at " + at.Format("15:04")})
+				t.Note = err.Error() + "; trying again at " + at.Format("15:04")
+				s.emit(Event{Type: "task.deferred", Task: t.ID, Channel: t.Channel, Status: t.Status, Text: t.Note})
 			} else {
 				s.finishLocked(t, TaskFailed, "", "could not start: "+err.Error())
 			}
@@ -944,18 +959,24 @@ func (s *Server) launchChannel(sess *Session) {
 		if sess.Recovering {
 			sess.NodeDone = true
 			s.failRecoveryLocked(sess, err)
-			return
+			return ChannelView{}, err
 		}
 		s.emit(Event{Type: "session.status", Session: sess.ID, Status: SessExited, Text: "could not start: " + err.Error()})
 		// It never had a terminal: no record of it is kept.
 		s.removeUnlaunchedLocked(sess)
-		return
+		return ChannelView{}, err
 	}
 	sess.Container, sess.Outbox, sess.MainDevice = work.Container, work.Outbox, work.MainDevice
 	sess.Mode, sess.ModeNote, sess.Harness = work.Mode, work.ModeNote, work.Harness
 	sess.Persistent = work.Persistent
 	sess.LogPipe = work.LogPipe
 	s.started(sess)
+	if ch == nil {
+		return ChannelView{}, nil
+	}
+	ch.Agent = sess.Agent
+	s.emit(Event{Type: "channel.updated", Channel: ch.ID, Text: ch.Name})
+	return s.channelViewLocked(ch, true), nil
 }
 
 func (s *Server) removeUnlaunchedLocked(sess *Session) {

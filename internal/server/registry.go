@@ -65,12 +65,13 @@ type Session struct {
 	Log      string `json:"log"`      // full terminal output
 	// LogPipe is what writes Log for a local session: "pipe-log" (capped,
 	// rotated: retention.go) or "" (the old `cat >>`, replaced at start).
-	LogPipe   string `json:"log_pipe,omitempty"`
-	Status    string `json:"status"`
-	Prompt    string `json:"prompt,omitempty"`      // name of the prompt waiting on Luiz
-	PromptTxt string `json:"prompt_text,omitempty"` // what it says on screen
-	Primed    bool   `json:"primed"`                // standing instruction already sent
-	ExitCode  string `json:"exit_code,omitempty"`
+	LogPipe    string `json:"log_pipe,omitempty"`
+	Status     string `json:"status"`
+	Prompt     string `json:"prompt,omitempty"`      // name of the prompt waiting on Luiz
+	PromptTxt  string `json:"prompt_text,omitempty"` // what it says on screen
+	Primed     bool   `json:"primed"`                // standing instruction already sent
+	ExitCode   string `json:"exit_code,omitempty"`
+	StartError string `json:"start_error,omitempty"`
 	// Local workers share an outbox with the server, read up to OutboxRead bytes.
 	legacyHost bool   // reattached without the session's switchboard shim
 	Container  string `json:"container,omitempty"`

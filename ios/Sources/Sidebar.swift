@@ -222,6 +222,11 @@ struct SidebarView: View {
             .frame(maxHeight: .infinity, alignment: .top)
             .background(Theme.bg.ignoresSafeArea())
             .task { await load() }
+            .onReceive(NotificationCenter.default.publisher(for: .channelSessionChanged)) { notification in
+                guard let updated = notification.object as? Channel,
+                      let index = channels.firstIndex(where: { $0.id == updated.id }) else { return }
+                channels[index] = updated
+            }
             .onAppear { if open { drawn = true; reveal() } }
             .onChange(of: open) { _, now in
                 if now {
@@ -292,20 +297,24 @@ struct SidebarView: View {
                 .opacity(shown ? 1 : 0)
                 .animation(entrance(0), value: shown)
 
-            everythingRow
-                .padding(.top, 13)
-                .padding(.bottom, 2)
-                .opacity(shown ? 1 : 0)
-                .animation(entrance(1), value: shown)
-            ForEach(Array(visible.enumerated()), id: \.element.id) { i, c in
-                channelRow(c)
-                    .opacity(shown ? 1 : 0)
-                    .animation(entrance(2 + i), value: shown)
+            ScrollView {
+                VStack(alignment: .leading, spacing: 0) {
+                    everythingRow
+                        .padding(.top, 13)
+                        .padding(.bottom, 2)
+                        .opacity(shown ? 1 : 0)
+                        .animation(entrance(1), value: shown)
+                    ForEach(Array(visible.enumerated()), id: \.element.id) { i, c in
+                        channelRow(c)
+                            .opacity(shown ? 1 : 0)
+                            .animation(entrance(2 + i), value: shown)
+                    }
+                    newChannelRow
+                        .opacity(shown ? 1 : 0)
+                        .animation(entrance(2 + visible.count), value: shown)
+                }
             }
-            newChannelRow
-                .opacity(shown ? 1 : 0)
-                .animation(entrance(2 + visible.count), value: shown)
-            Spacer(minLength: 0)
+            .scrollBounceBehavior(.basedOnSize)
             // Offers: a glass button where the tab bar's left end was (x 16–64, y 788–836).
             Button {} label: {
                 SidebarTicket()
@@ -396,19 +405,16 @@ struct SidebarView: View {
                         Text(SidebarStore.title(c))
                             .typeStyle(Typography.rowTitleLarge)
                             .foregroundStyle(Theme.textPrimary)
-                        Text(SidebarStore.subtitle(c))
-                            .typeStyle(Typography.caption2)
-                            .foregroundStyle(Theme.textSecondary)
-                            .lineLimit(1)
+                        HarnessCaption(channel: c)
                     }
                     .padding(.leading, 12)
                     .padding(.trailing, 12)
                     Spacer(minLength: 0)
                 }
-                .frame(height: 52)
+                .frame(minHeight: 52)
                 .background(highlight(isOn))
             }
-            .frame(height: 56)
+            .padding(.vertical, 2)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)

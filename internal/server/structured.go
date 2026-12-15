@@ -270,11 +270,17 @@ func (s *Server) pumpLocked(sess *Session) {
 		}
 		return
 	}
+	wasRunning := tr.State.Running > 0
 	oc := s.folders[sess.ID]
 	for _, line := range bytes.Split(data[:end], []byte("\n")) {
 		for _, sig := range oc.Fold(tr, j.Add, line) {
 			s.signalLocked(sess, sig)
 		}
+	}
+	// Helpers may keep running after the parent has gone idle.
+	if wasRunning && tr.State.Running == 0 && sess.Status == SessIdle {
+		sess.ActiveAt = s.now()
+		s.dirty = true
 	}
 	if tr.State.Status == "waiting" || len(sess.Permissions) > 0 || len(sess.answering) > 0 {
 		before := sess.Permissions
@@ -348,7 +354,7 @@ func (s *Server) signalLocked(sess *Session, sig native.Signal) {
 		case "interrupted":
 			s.finishLocked(t, TaskDone, "", "Stopped.")
 		case "failed":
-			s.finishLocked(t, TaskFailed, "", "the agent's turn failed; see the session")
+			s.finishLocked(t, TaskFailed, "", firstNonEmpty(sig.Error, "the agent's turn failed; see the session"))
 		default:
 			// The spoken reply (`switchboard speak`) finished it already
 			// when it came; otherwise the exact last answer, when short.

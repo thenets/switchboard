@@ -388,12 +388,12 @@ func prunable(sess *Session, cutoff time.Time, busy map[string]bool) bool {
 	if sess.live() || sess.PendingStart || sess.Launching || sess.StopAsked != nil || sess.Prompt != "" || busy[sess.ID] {
 		return false
 	}
-	return endedAt(sess).Before(cutoff)
+	return lastSessionActivity(sess).Before(cutoff)
 }
 
-// endedAt is when a session ended: the later of its last activity and its
-// last update (endSession sets both).
-func endedAt(sess *Session) time.Time {
+// lastSessionActivity includes status changes and task activity. For a
+// stopped session both timestamps record when it ended.
+func lastSessionActivity(sess *Session) time.Time {
 	if sess.Updated.After(sess.ActiveAt) {
 		return sess.Updated
 	}
@@ -711,7 +711,7 @@ func DryRunPrune(stateDir string, agents map[string]*agent.Def, days int, now ti
 	}
 	for _, sess := range plan.Sessions {
 		ps := PruneSession{ID: sess.ID, Agent: sess.Agent, Name: sess.Name, Title: sess.Title, Status: sess.Status,
-			Channel: sess.Channel, Ended: endedAt(sess), Tasks: count[sess.ID]}
+			Channel: sess.Channel, Ended: lastSessionActivity(sess), Tasks: count[sess.ID]}
 		if dir := sessionDir(stateDir, sess.ID); dir != "" {
 			ps.Bytes = dirSize(dir)
 		}

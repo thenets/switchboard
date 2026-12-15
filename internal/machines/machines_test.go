@@ -269,7 +269,7 @@ func TestConnectCopyProbeAndSessionRoundTrip(t *testing.T) {
 	if err != nil || len(fs) != 1 || fs[0].Name != "api" {
 		t.Fatalf("folders %+v %v", fs, err)
 	}
-	if _, err := m.CheckDir("lab", "/etc"); err == nil {
+	if _, err := m.CheckDir("lab", "/etc", "ghost"); err == nil {
 		t.Fatal("a folder outside the roots passed")
 	}
 	if err := m.HasAgent("lab", "ghost"); err == nil || !strings.Contains(err.Error(), "isn't installed for dev on lab") {

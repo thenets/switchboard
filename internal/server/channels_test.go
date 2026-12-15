@@ -454,7 +454,7 @@ func TestNoRoomLeavesTheTaskQueued(t *testing.T) {
 	}
 }
 
-func TestChannelSessionIdleFor30MinutesStops(t *testing.T) {
+func TestChannelSessionIdleStop(t *testing.T) {
 	h := newFakeHost()
 	s := newChannelServer(t, h)
 	s.CreateChannel("work", t.TempDir(), "", "fake", luiz)
@@ -469,11 +469,19 @@ func TestChannelSessionIdleFor30MinutesStops(t *testing.T) {
 		t.Fatal("stopped right away")
 	}
 	s.mu.Lock()
-	s.reg.Sessions[0].Updated = time.Now().Add(-31 * time.Minute)
+	last := lastSessionActivity(s.reg.Sessions[0])
+	s.clock = func() time.Time { return last.Add(24 * time.Hour) }
+	s.mu.Unlock()
+	tick(s)
+	if got, _ := s.Session(sess.ID); !got.live() {
+		t.Fatal("stopped before more than 24 hours idle")
+	}
+	s.mu.Lock()
+	s.clock = func() time.Time { return last.Add(24*time.Hour + time.Second) }
 	s.mu.Unlock()
 	tick(s)
 	if got, _ := s.Session(sess.ID); got.live() {
-		t.Fatal("idle channel session still live after 30 minutes")
+		t.Fatal("idle channel session still live after 24 hours")
 	}
 }
 

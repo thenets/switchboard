@@ -62,8 +62,8 @@ session-page status dot (`#1B661B`), the Customize icon grid and swatch geometry
 > (a prompt, a structured approval, a question, a pending start, or a close
 > the main session asked for; each row names the ask: "Approve a file
 > change", "Approve a command", "Trust this folder", "Answer a question",
-> "Approve starting this session"), **Running** (busy, starting), and
-> **Finished** (idle, exited, lost), folded by default and grouped by day.
+> "Approve starting this session"), **Open** (busy, starting, or idle), and
+> **Finished** (exited or lost), folded by default and grouped by day.
 > Every row carries a badge with its channel's name, or Everything for the
 > main session's own workers. The measurements below still hold for the
 > rows and the New session capsule.

@@ -106,17 +106,19 @@ final class SessionBoardTests: XCTestCase {
         let board = SessionBoard.build(all, now: now, calendar: utc)
         // Newest first.
         XCTAssertEqual(board.needsYou.map(\.id), ["start", "wait", "close"])
-        XCTAssertEqual(board.running.map(\.id), ["boot", "busy"])
-        XCTAssertEqual(board.finished.map(\.title), ["Today", "Yesterday", "Wednesday, Dec 9"])
-        XCTAssertEqual(board.finished.map { $0.sessions.map(\.id) }, [["idle"], ["exit"], ["lost"]])
-        XCTAssertEqual(board.finishedCount, 3)
+        XCTAssertEqual(board.open.map(\.id), ["boot", "busy", "idle"])
+        XCTAssertEqual(board.finished.map(\.title), ["Yesterday", "Wednesday, Dec 9"])
+        XCTAssertEqual(board.finished.map { $0.sessions.map(\.id) }, [["exit"], ["lost"]])
+        XCTAssertEqual(board.finishedCount, 2)
     }
 
-    /// Done and waiting for the next instruction is finished, not "your turn".
-    func testIdleIsFinishedNotNeedsYou() {
+    /// An idle session can still take another message.
+    func testIdleStaysOpen() {
         let board = SessionBoard.build([session("i", "idle", activeAt: "2026-12-12T14:59:00Z")], now: now, calendar: utc)
         XCTAssertTrue(board.needsYou.isEmpty)
-        XCTAssertEqual(board.finished.first?.sessions.map(\.id), ["i"])
+        XCTAssertEqual(board.open.map(\.id), ["i"])
+        XCTAssertTrue(board.finished.isEmpty)
+        XCTAssertFalse(board.isEmpty)
     }
 
     /// A stopped session the main session asked to close is not asking anything.
@@ -132,9 +134,9 @@ final class SessionBoardTests: XCTestCase {
         XCTAssertEqual(board.finished.map(\.title), ["Nov 2, 2025", "Earlier"])
     }
 
-    func testLaunchingIsRunning() {
+    func testLaunchingIsOpen() {
         let board = SessionBoard.build([session("l", "idle", launching: true)], now: now, calendar: utc)
-        XCTAssertEqual(board.running.map(\.id), ["l"])
+        XCTAssertEqual(board.open.map(\.id), ["l"])
     }
 
     // MARK: the row's line and badge
@@ -143,10 +145,10 @@ final class SessionBoardTests: XCTestCase {
         XCTAssertEqual(session("a", "waiting", prompt: "bash").rowDetail(now: now), "Approve a command · mymac")
         XCTAssertEqual(session("a", "busy").rowDetail(now: now), "Working · mymac")
         XCTAssertEqual(session("a", "idle", activeAt: "2026-12-12T14:48:00Z").rowDetail(now: now),
-                       "Finished 12 min ago · mymac")
+                       "Last active 12 min ago · mymac")
         XCTAssertEqual(session("a", "exited", activeAt: "2026-12-12T11:00:00Z").rowDetail(now: now),
                        "Stopped 4 hr ago · mymac")
-        XCTAssertEqual(session("a", "idle").rowDetail(now: now), "Finished · mymac")
+        XCTAssertEqual(session("a", "idle").rowDetail(now: now), "Idle · mymac")
     }
 
     func testChannelBadge() {

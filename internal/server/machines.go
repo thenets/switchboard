@@ -27,7 +27,7 @@ type MachineHub interface {
 	State(name string) (string, time.Time)
 	Exe(name string) string
 	HasAgent(name, agent string) error
-	CheckDir(name, dir string) (string, error)
+	CheckDir(name, dir, agent string) (string, error)
 	Folders(name string) ([]node.Folder, error)
 	GitClone(name, repo, channel string) (dir, branch string, err error)
 	GitMerge(name, repo, dir, branch string) (string, error)
@@ -112,7 +112,7 @@ func (s *Server) checkMachine(agentName, machine, dir string) (string, error) {
 	if err := s.cfg.Machines.HasAgent(machine, agentName); err != nil {
 		return "", err
 	}
-	return s.cfg.Machines.CheckDir(machine, dir)
+	return s.cfg.Machines.CheckDir(machine, dir, agentName)
 }
 
 // ---- machines.Sink ----

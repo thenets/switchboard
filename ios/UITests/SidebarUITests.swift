@@ -5,6 +5,24 @@ import XCTest
 /// SB_SHOT_DIR (TEST_RUNNER_SB_SHOT_DIR) saves screenshots there.
 @MainActor
 final class SidebarUITests: XCTestCase {
+    func testChannelWorker() {
+        let app = XCUIApplication()
+        app.launchEnvironment = ["SB_SAMPLE_CHANNELS": "1", "SB_OFFLINE": "1"]
+        app.launch()
+        let menu = app.buttons["Channels"].firstMatch
+        XCTAssertTrue(menu.waitForExistence(timeout: 15))
+        menu.tap()
+        let row = app.buttons["sidebar-channel-dednets"]
+        XCTAssertTrue(row.waitForExistence(timeout: 5))
+        XCTAssertTrue(row.label.contains("This server"))
+        XCTAssertFalse(app.staticTexts["One active session per channel"].exists)
+        row.tap()
+        let worker = app.descendants(matching: .any)["channelWorker"].firstMatch
+        XCTAssertTrue(worker.waitForExistence(timeout: 5))
+        XCTAssertEqual(worker.label, "This server")
+        XCTAssertEqual(worker.value as? String, "opencode")
+    }
+
     /// Swiping from the left edge toward the centre opens the sidebar; a
     /// short swipe springs back closed.
     func testEdgeSwipeOpensSidebar() throws {

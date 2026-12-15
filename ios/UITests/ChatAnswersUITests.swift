@@ -9,7 +9,11 @@ final class ChatAnswersUITests: XCTestCase {
         let app = XCUIApplication()
         app.launchEnvironment = ["SB_OFFLINE": "1", "SB_CHANNEL": "demo"]
         app.launch()
-        XCTAssertTrue(app.staticTexts["opencode · Default: Claude Code"].waitForExistence(timeout: 15))
+        let worker = app.descendants(matching: .any)["channelWorker"].firstMatch
+        XCTAssertTrue(worker.waitForExistence(timeout: 15))
+        XCTAssertEqual(worker.label, "This server")
+        XCTAssertEqual(worker.value as? String, "opencode")
+        XCTAssertFalse(app.staticTexts["One active session per channel"].exists)
     }
 
     func testPendingApprovalsOpenFromChatHeader() {
@@ -45,7 +49,7 @@ final class ChatAnswersUITests: XCTestCase {
         let atreo = app.descendants(matching: .any)["answer-a-a"].firstMatch
         XCTAssertTrue(vita.waitForExistence(timeout: 15), "no #vita answer")
         XCTAssertFalse(app.buttons["chatPendingApprovals"].exists)
-        XCTAssertTrue(app.staticTexts["Claude Agent SDK · Default: Codex CLI · gpt-test"].exists)
+        XCTAssertEqual(app.descendants(matching: .any)["channelWorker"].firstMatch.value as? String, "Claude Agent SDK")
         XCTAssertEqual(vita.value as? String, "folded")
         XCTAssertEqual(atreo.value as? String, "folded")
         shot(app, "tap-1-folded")

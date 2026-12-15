@@ -30,18 +30,18 @@ final class ServerFieldsTests: XCTestCase {
         XCTAssertEqual(session("busy").rowDetail(now: now), "Working · mymac")
         XCTAssertEqual(session("starting").rowDetail(now: now), "Working · mymac")
         XCTAssertEqual(session("idle", activeAt: "2026-12-12T11:47:59.5Z").rowDetail(now: now),
-                       "Finished 12 min ago · mymac")
+                       "Last active 12 min ago · mymac")
         XCTAssertEqual(session("exited", activeAt: "2026-12-12T08:00:00Z").rowDetail(now: now),
                        "Stopped 4 hr ago · mymac")
         // An older server sends no active_at.
-        XCTAssertEqual(session("idle").rowDetail(now: now), "Finished · mymac")
+        XCTAssertEqual(session("idle").rowDetail(now: now), "Idle · mymac")
         XCTAssertEqual(session("lost").rowDetail(now: now), "Stopped · mymac")
     }
 
     func testDecodesActiveAt() throws {
         let json = #"{"id":"s1","agent":"fake","dir":"/x/y","status":"idle","active_at":"2026-12-12T11:00:00Z"}"#
         let s = try JSONDecoder().decode(AgentSession.self, from: Data(json.utf8))
-        XCTAssertEqual(s.rowDetail(now: now), "Finished 1 hr ago · y")
+        XCTAssertEqual(s.rowDetail(now: now), "Last active 1 hr ago · y")
     }
 
     private func channel(_ id: String, instructions: String? = nil, icon: String? = nil, color: String? = nil) -> Channel {

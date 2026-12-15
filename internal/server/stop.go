@@ -87,6 +87,7 @@ func (s *Server) answerStopLocked(sess *Session, allow, voice bool) error {
 		how = " by voice"
 	}
 	if !allow {
+		sess.ActiveAt = s.now()
 		s.emit(Event{Type: "session.stop_answered", Session: sess.ID, Status: "deny",
 			Text: "Luiz declined closing " + label(sess) + how + "."})
 		s.saveLocked()
