@@ -276,16 +276,14 @@ switchboard machines default <test-machine> claude
 ## 6. Adapters: the same steps, results and approvals
 
 All three local harnesses use structured mode by default. Host workers
-always use the native relay. The default avoids stopping a whole turn
-for a batch of routine commands (TN-514).
+always use the native relay.
 
-- **Codex**, on the host and in a container, starts with `on-request`,
-  `workspace-write` and network access. It can work in the project and
-  request escalation when it needs more access.
-- **Claude Code** on the host uses `acceptEdits` with local settings.
-  Claude decides which shell commands need approval. Its classifier-based
-  [auto mode](https://code.claude.com/docs/en/permission-modes) can deny
-  an action itself. Using `acceptEdits` keeps prompts available over stdio.
+- **Codex** starts with approvals set to `never` and `danger-full-access`.
+- **Claude Code** starts with `bypassPermissions`.
+- These modes apply to new and resumed Switchboard workers on the host,
+  in containers, and over SSH. Container workers still run inside their
+  Docker containers. Switchboard-managed MCP calls use the connection's
+  own approval policy.
 - **OpenCode** on the host keeps its own [permission rules](https://opencode.ai/docs/permissions/).
   The relay adds prompts for outside directories and common destructive
   shell patterns including `rm`, `sudo`, hard resets, cleans and force pushes.
@@ -320,13 +318,9 @@ commands with output and exit status, and file changes with diffs.
 `turn/interrupt`. Account notifications and initialization replies are
 excluded from the journal.
 
-With the built-in `ask = []`, the relay enables network access through
-`thread/start` using `config.sandbox_workspace_write.network_access`.
-A nonempty `ask` selects the CLI's untrusted policy with a read-only
-sandbox for the whole thread. Codex decides which actions require review.
-Command and file approval requests become the same approval cards as the
-other harnesses. Answers return `accept` once or `decline` with the
-original RPC ID.
+The relay applies the same Codex policy on `thread/start` and
+`thread/resume`. If the harness sends an approval request, the relay
+keeps its original RPC ID when returning an answer.
 
 | | opencode | Claude Code |
 |---|---|---|
@@ -339,16 +333,14 @@ original RPC ID.
 | Interrupt | abort | `control_request interrupt` |
 
 The relay drops Claude's `control_response` lines, so the account details in
-its initialize answer never reach `raw.jsonl`. In a container with an empty `ask`,
-Claude runs with `--permission-mode bypassPermissions` (the container is the
-boundary, as for opencode).
+its initialize answer never reach `raw.jsonl`.
 
 Tests replay recorded streams with no secrets
 (`internal/native/testdata/claude-*.jsonl`, `opencode-*.jsonl`).
 
 ## 7. Images
 
-`make agent-images` builds `switchboard-codex:0.177.4` from
+`make agent-images` builds `switchboard-codex:0.177.4-relay2` from
 `containers/codex` with Node 22, pinned `@openai/codex@0.177.4`, the same
 `sb-relay` and identical `switchboard` script (speak, plan, step, notes,
 history). `make agent-images-push` publishes both architectures. Recreate

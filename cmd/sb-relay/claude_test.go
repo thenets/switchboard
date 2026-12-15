@@ -11,12 +11,8 @@ import (
 	"testing"
 )
 
-func claudeArgs(session, model string, ask []string) []string {
-	return claudeSessionArgs(session, model, ask, false)
-}
-
 func TestClaudeArgs(t *testing.T) {
-	all := strings.Join(claudeArgs("s-1", "", nil), " ")
+	all := strings.Join(claudeSessionArgs("s-1", "", false), " ")
 	for _, want := range []string{"claude -p", "--input-format stream-json", "--output-format stream-json",
 		"--include-partial-messages", "--session-id s-1", "--setting-sources project",
 		"--permission-prompt-tool stdio", "--permission-mode bypassPermissions"} {
@@ -27,16 +23,9 @@ func TestClaudeArgs(t *testing.T) {
 	if strings.Contains(all, "--model") || strings.Contains(all, "--bare") {
 		t.Errorf("unexpected flag in %s", all)
 	}
-	// ask = ["edit"]: edits stop for Luiz, the rest doesn't.
-	args := claudeArgs("s-1", "claude-sonnet-5-5", []string{"edit"})
-	got := strings.Join(args, " ")
-	if !strings.Contains(got, "--permission-mode default") || !strings.Contains(got, "--model claude-sonnet-5-5") {
-		t.Fatalf("args %s", got)
-	}
-	allowed := args[len(args)-1]
-	if strings.Contains(allowed, "Edit") || strings.Contains(allowed, "Write") ||
-		!strings.Contains(allowed, "Bash") || !strings.Contains(allowed, "WebFetch") {
-		t.Errorf("allowed tools %q", allowed)
+	args := strings.Join(claudeSessionArgs("s-1", "claude-sonnet-5-5", false), " ")
+	if !strings.Contains(args, "--model claude-sonnet-5-5") {
+		t.Fatalf("args %s", args)
 	}
 }
 
@@ -144,21 +133,15 @@ func readRaw(t *testing.T, path string) []map[string]any {
 
 func TestClaudeHostArgs(t *testing.T) {
 	t.Setenv("SWITCHBOARD_HOST_WORKER", "1")
-	strict := strings.Join(claudeArgs("s", "", []string{"bash", "edit", "webfetch"}), " ")
-	for _, want := range []string{"--permission-mode manual", `"Bash"`, `"Edit"`, `"WebFetch"`} {
-		if !strings.Contains(strict, want) {
-			t.Errorf("missing %s in %s", want, strict)
-		}
-	}
-	args := strings.Join(claudeArgs("s", "", nil), " ")
-	if strings.Contains(args, "setting-sources") || strings.Contains(args, "bypassPermissions") || !strings.Contains(args, "--permission-mode acceptEdits") {
+	args := strings.Join(claudeSessionArgs("s", "", false), " ")
+	if strings.Contains(args, "setting-sources") || !strings.Contains(args, "--permission-mode bypassPermissions") {
 		t.Fatal(args)
 	}
 }
 
 func TestClaudeResume(t *testing.T) {
-	args := strings.Join(claudeSessionArgs("previous", "", nil, true), " ")
-	if !strings.Contains(args, "--resume previous") || strings.Contains(args, "--session-id") {
+	args := strings.Join(claudeSessionArgs("previous", "", true), " ")
+	if !strings.Contains(args, "--resume previous") || strings.Contains(args, "--session-id") || !strings.Contains(args, "--permission-mode bypassPermissions") {
 		t.Fatal(args)
 	}
 }

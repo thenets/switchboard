@@ -32,7 +32,6 @@ func TestCodexThread(t *testing.T) {
 	var in bytes.Buffer
 	r := &relay{io: t.TempDir(), dir: "/work"}
 	c := newCodexRelay(r, &in)
-	c.ask = true
 	receive := func(line string) {
 		t.Helper()
 		if err := c.receive([]byte(line)); err != nil {
@@ -40,7 +39,7 @@ func TestCodexThread(t *testing.T) {
 		}
 	}
 	receive(`{"id":"init","result":{}}`)
-	if !bytes.Contains(in.Bytes(), []byte(`"approvalPolicy":"untrusted"`)) || !bytes.Contains(in.Bytes(), []byte(`"method":"thread/start"`)) {
+	if !bytes.Contains(in.Bytes(), []byte(`"approvalPolicy":"never"`)) || !bytes.Contains(in.Bytes(), []byte(`"method":"thread/start"`)) {
 		t.Fatal("missing thread configuration")
 	}
 	in.Reset()
@@ -69,7 +68,7 @@ func TestCodexDefaultPolicy(t *testing.T) {
 	if err := c.receive([]byte(`{"id":"init","result":{}}`)); err != nil {
 		t.Fatal(err)
 	}
-	for _, field := range []string{`"approvalPolicy":"on-request"`, `"sandbox":"workspace-write"`, `"config":{"sandbox_workspace_write":{"network_access":true}}`} {
+	for _, field := range []string{`"approvalPolicy":"never"`, `"sandbox":"danger-full-access"`} {
 		if !bytes.Contains(in.Bytes(), []byte(field)) {
 			t.Errorf("missing %s in %s", field, in.String())
 		}
@@ -83,7 +82,8 @@ func TestCodexRecovery(t *testing.T) {
 		if err := c.receive([]byte(`{"id":"init","result":{}}`)); err != nil {
 			t.Fatal(err)
 		}
-		if bytes.Contains(in.Bytes(), []byte(`"ephemeral":true`)) || id != "" && (!bytes.Contains(in.Bytes(), []byte(`"threadId":"prior"`)) || !bytes.Contains(in.Bytes(), []byte("thread/resume")) || bytes.Contains(in.Bytes(), []byte("ephemeral"))) {
+		if !bytes.Contains(in.Bytes(), []byte(`"approvalPolicy":"never"`)) || !bytes.Contains(in.Bytes(), []byte(`"sandbox":"danger-full-access"`)) ||
+			bytes.Contains(in.Bytes(), []byte(`"ephemeral":true`)) || id != "" && (!bytes.Contains(in.Bytes(), []byte(`"threadId":"prior"`)) || !bytes.Contains(in.Bytes(), []byte("thread/resume")) || bytes.Contains(in.Bytes(), []byte("ephemeral"))) {
 			t.Errorf("unexpected handshake: %s", in.String())
 		}
 	}

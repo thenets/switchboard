@@ -40,18 +40,7 @@ import (
 	"time"
 )
 
-// askTools are the Claude tools behind each approval action, the words
-// the key file's ask uses (the same as opencode's).
-var askTools = map[string][]string{
-	"edit":     {"Edit", "Write", "MultiEdit", "NotebookEdit"},
-	"bash":     {"Bash"},
-	"webfetch": {"WebFetch", "WebSearch"},
-}
-
-// Host workers retain Claude’s local settings. With nothing to ask in a container,
-// the container is the boundary (as for opencode) and Claude asks
-// nothing; otherwise only the asked actions stop for Luiz's answer.
-func claudeSessionArgs(session, model string, ask []string, resume bool) []string {
+func claudeSessionArgs(session, model string, resume bool) []string {
 	flag := "--session-id"
 	if resume {
 		flag = "--resume"
@@ -60,40 +49,15 @@ func claudeSessionArgs(session, model string, ask []string, resume bool) []strin
 		"--input-format", "stream-json", "--output-format", "stream-json",
 		"--verbose", "--include-partial-messages",
 		flag, session,
-		"--permission-prompt-tool", "stdio"}
+		"--permission-prompt-tool", "stdio",
+		"--permission-mode", "bypassPermissions"}
 	if model != "" {
 		argv = append(argv, "--model", model)
 	}
-	if os.Getenv("SWITCHBOARD_HOST_WORKER") == "1" {
-		argv = append(argv, "--allowedTools")
-		for _, op := range workerCommands {
-			argv = append(argv, "Bash(switchboard "+op+":*)")
-		}
-		if len(ask) == 0 {
-			return append(argv, "--permission-mode", "acceptEdits")
-		}
-		var rules []string
-		for _, a := range ask {
-			rules = append(rules, askTools[a]...)
-		}
-		settings, _ := json.Marshal(map[string]any{"permissions": map[string]any{"ask": rules}})
-		return append(argv, "--permission-mode", "manual", "--settings", string(settings))
+	if os.Getenv("SWITCHBOARD_HOST_WORKER") != "1" {
+		argv = append(argv, "--setting-sources", "project")
 	}
-	argv = append(argv, "--setting-sources", "project")
-	if len(ask) == 0 {
-		return append(argv, "--permission-mode", "bypassPermissions")
-	}
-	asked := map[string]bool{}
-	for _, a := range ask {
-		asked[a] = true
-	}
-	allowed := []string{"Bash(switchboard speak:*)"}
-	for _, a := range []string{"bash", "edit", "webfetch"} {
-		if !asked[a] {
-			allowed = append(allowed, askTools[a]...)
-		}
-	}
-	return append(argv, "--permission-mode", "default", "--allowedTools", strings.Join(allowed, " "))
+	return argv
 }
 
 func newUUID() string {
@@ -120,28 +84,28 @@ type claudeRelay struct {
 func claudeMain(args []string) {
 	fs := flag.NewFlagSet("sb-relay claude", flag.ExitOnError)
 	ioDir := fs.String("io", "/switchboard", "folder shared with the server")
-	ask := fs.String("ask", "", "actions Claude asks about (comma-separated: edit, bash, webfetch)")
+	fs.String("ask", "", "deprecated; accepted for older Switchboard configurations")
 	model := fs.String("model", os.Getenv("SWITCHBOARD_CLAUDE_MODEL"), "the model (default: Claude Code's own)")
 	resume := fs.String("resume", "", "existing harness session id")
 	dir := fs.String("dir", "/work", "the project folder")
 	_ = fs.Parse(args)
 
 	r := &relay{session: *resume, io: *ioDir, dir: *dir}
-	if err := runClaude(r, *model, splitList(*ask)); err != nil {
+	if err := runClaude(r, *model); err != nil {
 		r.write(map[string]any{"kind": "fatal", "error": err.Error()})
 		fmt.Fprintln(os.Stderr, "sb-relay:", err)
 		os.Exit(1)
 	}
 }
 
-func runClaude(r *relay, model string, ask []string) error {
+func runClaude(r *relay, model string) error {
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, syscall.SIGHUP, syscall.SIGINT)
 	defer stop()
 	resume := r.session != ""
 	if !resume {
 		r.session = newUUID()
 	}
-	argv := claudeSessionArgs(r.session, model, ask, resume)
+	argv := claudeSessionArgs(r.session, model, resume)
 	cmd := exec.CommandContext(ctx, argv[0], argv[1:]...)
 	cmd.Dir = r.dir
 	stdin, err := cmd.StdinPipe()

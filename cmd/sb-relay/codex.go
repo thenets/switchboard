@@ -25,7 +25,6 @@ type codexRelay struct {
 	lock          sync.Mutex
 	enc           *json.Encoder
 	version, turn string
-	ask           bool
 	pending       map[string]command
 	approvals     map[string]json.RawMessage
 	ready         chan struct{}
@@ -40,17 +39,17 @@ func codexMain(args []string) {
 	folder := fs.String("io", "/switchboard", "folder shared with the server")
 	resume := fs.String("resume", "", "existing harness session id")
 	dir := fs.String("dir", "/work", "project folder")
-	ask := fs.String("ask", "", "use Codex's untrusted policy when non-empty")
+	fs.String("ask", "", "deprecated; accepted for older Switchboard configurations")
 	_ = fs.Parse(args)
 	r := &relay{session: *resume, io: *folder, dir: *dir}
-	if err := runCodex(r, *ask != ""); err != nil {
+	if err := runCodex(r); err != nil {
 		r.write(map[string]any{"kind": "fatal", "error": err.Error()})
 		fmt.Fprintln(os.Stderr, "sb-relay:", err)
 		os.Exit(1)
 	}
 }
 
-func runCodex(r *relay, ask bool) error {
+func runCodex(r *relay) error {
 	ctx, cancel := signal.NotifyContext(context.Background(), syscall.SIGTERM, syscall.SIGHUP, syscall.SIGINT)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, "codex", "app-server")
@@ -64,7 +63,6 @@ func runCodex(r *relay, ask bool) error {
 		return err
 	}
 	c := newCodexRelay(r, in)
-	c.ask = ask
 	if v, err := exec.CommandContext(ctx, "codex", "--version").Output(); err == nil {
 		c.version = strings.TrimPrefix(strings.TrimSpace(string(v)), "codex-cli ")
 	}
@@ -193,7 +191,7 @@ func (c *codexRelay) receive(line []byte) error {
 			if err := c.enc.Encode(map[string]string{"method": "initialized"}); err != nil {
 				return err
 			}
-			params := map[string]any{"cwd": c.dir, "approvalPolicy": "on-request", "sandbox": "workspace-write"}
+			params := map[string]any{"cwd": c.dir, "approvalPolicy": "never", "sandbox": "danger-full-access"}
 			method := "thread/start"
 			if c.session != "" {
 				method = "thread/resume"
@@ -201,26 +199,14 @@ func (c *codexRelay) receive(line []byte) error {
 			} else {
 				params["ephemeral"] = false
 			}
-			config := map[string]any{}
-			if c.ask {
-				params["approvalPolicy"], params["sandbox"] = "untrusted", "read-only"
-			} else {
-				// ThreadStartParams.config takes Codex config keys (0.177.4).
-				workspace := map[string]any{"network_access": true}
-				if os.Getenv("SWITCHBOARD_HOST_WORKER") == "1" {
-					// Only tool I/O, never the relay's in.jsonl or raw.jsonl.
-					workspace["writable_roots"] = []string{filepath.Join(c.io, "outbox.jsonl"), filepath.Join(c.io, "replies")}
-				}
-				config["sandbox_workspace_write"] = workspace
-			}
 			if os.Getenv("SWITCHBOARD_HOST_WORKER") == "1" {
 				// A login shell can put the real CLI ahead of the shim.
-				config["allow_login_shell"] = false
-				config["shell_environment_policy"] = map[string]any{"set": map[string]string{
-					"PATH": os.Getenv("PATH"), "SWITCHBOARD_OUTBOX": filepath.Join(c.io, "outbox.jsonl")}}
-			}
-			if len(config) > 0 {
-				params["config"] = config
+				params["config"] = map[string]any{
+					"allow_login_shell": false,
+					"shell_environment_policy": map[string]any{"set": map[string]string{
+						"PATH": os.Getenv("PATH"), "SWITCHBOARD_OUTBOX": filepath.Join(c.io, "outbox.jsonl"),
+					}},
+				}
 			}
 			return c.enc.Encode(map[string]any{"id": "start", "method": method, "params": params})
 		case "start":
