@@ -49,6 +49,7 @@ extension API {
 struct ChannelSessionPicker: View {
     let api: API
     let channel: Channel
+    let switching: Bool
     let started: (Channel) -> Void
 
     @Environment(\.dismiss) private var dismiss
@@ -98,7 +99,7 @@ struct ChannelSessionPicker: View {
             }
             .scrollContentBackground(.hidden)
             .background(Theme.sheet)
-            .navigationTitle("New session")
+            .navigationTitle(switching ? "Switch harness" : "New session")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
@@ -108,7 +109,7 @@ struct ChannelSessionPicker: View {
             }
             .confirmationDialog("Replace the current session?", isPresented: $confirmReplacement,
                                 titleVisibility: .visible, presenting: replacement) { harness in
-                Button("Replace session", role: .destructive) { start(harness) }
+                Button(switching ? "Switch harness" : "Replace session", role: .destructive) { start(harness) }
             } message: { harness in
                 Text("The current session will close and a fresh \(harness.display) session will start in #\(channel.name).")
             }
@@ -119,6 +120,7 @@ struct ChannelSessionPicker: View {
     }
 
     private func harnessRow(_ harness: HarnessState, on machine: MachineHarnesses) -> some View {
+        let current = switching && harness.name == channel.agent
         let problem = HarnessRules.problem(harness.name, on: machine)
             ?? machine.state.flatMap { $0 == "online" ? nil : "Machine status: \($0)." }
         return Button {
@@ -130,7 +132,15 @@ struct ChannelSessionPicker: View {
             }
         } label: {
             VStack(alignment: .leading, spacing: 4) {
-                Text(harness.ready ? harness.menuTitle : harness.display)
+                HStack {
+                    Text(harness.ready ? harness.menuTitle : harness.display)
+                    if current {
+                        Spacer()
+                        Image(systemName: "checkmark")
+                            .font(.body.weight(.semibold))
+                            .accessibilityLabel("Current")
+                    }
+                }
                 if let problem {
                     Text(problem)
                         .font(.footnote)
@@ -138,7 +148,7 @@ struct ChannelSessionPicker: View {
                 }
             }
         }
-        .disabled(problem != nil || starting)
+        .disabled(current || problem != nil || starting)
         .accessibilityIdentifier("channelSessionHarness.\(harness.name)")
     }
 

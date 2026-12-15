@@ -1634,7 +1634,13 @@ struct ChannelPillMenu<Label: View>: View {
     @State private var confirmMerge = false
     @State private var confirmClose = false
     @State private var closing: Channel?
-    @State private var starting: Channel?
+    private struct SessionChoice: Identifiable {
+        let channel: Channel
+        let switching: Bool
+        var id: String { channel.id }
+    }
+
+    @State private var starting: SessionChoice?
     @State private var result: ChannelOpResult?
 
     private var c: Channel {
@@ -1652,7 +1658,11 @@ struct ChannelPillMenu<Label: View>: View {
                 .accessibilityIdentifier("channelMerge")
             }
             if c.canStartNewSession {
-                Button { starting = c } label: {
+                Button { starting = SessionChoice(channel: c, switching: true) } label: {
+                    SwiftUI.Label("Switch harness", systemImage: "arrow.left.arrow.right")
+                }
+                .accessibilityIdentifier("channelMenuSwitchHarness")
+                Button { starting = SessionChoice(channel: c, switching: false) } label: {
                     SwiftUI.Label("New session", systemImage: "plus")
                 }
                 .accessibilityIdentifier("channelMenuNewSession")
@@ -1689,7 +1699,7 @@ struct ChannelPillMenu<Label: View>: View {
             }
         }
         .sheet(item: $starting) { target in
-            ChannelSessionPicker(api: api, channel: target, started: publish)
+            ChannelSessionPicker(api: api, channel: target.channel, switching: target.switching, started: publish)
         }
         .alert(item: $result) { r in
             Alert(title: Text(r.title), message: Text(r.message))
