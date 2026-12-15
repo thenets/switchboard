@@ -30,6 +30,7 @@ final class Voice {
     private let engine = AVAudioEngine()
     private let synth = AVSpeechSynthesizer()
     private var recordingID: UUID?
+    private var audioSessionActive = false
     private var inputOpen: OSAllocatedUnfairLock<Bool>?
     private var request: SFSpeechAudioBufferRecognitionRequest?
     private var task: SFSpeechRecognitionTask?
@@ -124,6 +125,15 @@ final class Voice {
             try session.setCategory(.playAndRecord, mode: .measurement,
                                     options: [.defaultToSpeaker, .allowBluetoothHFP])
             try session.setActive(true, options: .notifyOthersOnDeactivation)
+            audioSessionActive = true
+
+            let input = engine.inputNode
+            let format = input.outputFormat(forBus: 0)
+            guard format.sampleRate > 0, format.channelCount > 0 else {
+                problem = "The microphone is not available right now."
+                resetListening()
+                return
+            }
 
             let req = SFSpeechAudioBufferRecognitionRequest()
             req.shouldReportPartialResults = true
@@ -138,7 +148,7 @@ final class Voice {
             level.reset()
             let inputOpen = OSAllocatedUnfairLock(initialState: true)
             self.inputOpen = inputOpen
-            Self.feed(engine.inputNode, into: req, level: level, host: host, inputOpen: inputOpen)
+            Self.feed(input, format: format, into: req, level: level, host: host, inputOpen: inputOpen)
             engine.prepare()
             try engine.start()
             state = .listening
@@ -180,6 +190,7 @@ final class Voice {
         task?.cancel()
         task = nil
         request = nil
+        deactivateAudioSession()
         let fallback = transcript
         var text = fallback
         if let host {
@@ -252,6 +263,11 @@ final class Voice {
         engine.inputNode.removeTap(onBus: 0)
         self.inputOpen = nil
         level.reset()
+    }
+
+    private func deactivateAudioSession() {
+        guard audioSessionActive else { return }
+        audioSessionActive = false
         try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
     }
 
@@ -268,6 +284,7 @@ final class Voice {
         task?.cancel()
         task = nil
         request = nil
+        deactivateAudioSession()
         hostFinish?.cancel()
         hostFinish = nil
         host = nil
@@ -308,12 +325,13 @@ final class Voice {
         }
     }
 
-    nonisolated private static func feed(_ input: AVAudioInputNode, into req: SFSpeechAudioBufferRecognitionRequest,
+    nonisolated private static func feed(_ input: AVAudioInputNode, format: AVAudioFormat,
+                                         into req: SFSpeechAudioBufferRecognitionRequest,
                                          level: AudioLevel, host: HostRecognition?,
                                          inputOpen: OSAllocatedUnfairLock<Bool>) {
         nonisolated(unsafe) let req = req
-        input.installTap(onBus: 0, bufferSize: 1024, format: input.outputFormat(forBus: 0)) { buffer, _ in
-            inputOpen.withLock { open in
+        input.installTap(onBus: 0, bufferSize: 1024, format: format) { buffer, _ in
+            inputOpen.withLockUnchecked { open in
                 guard open else { return }
                 level.measure(buffer)
                 req.append(buffer)
