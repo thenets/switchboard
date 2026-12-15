@@ -937,7 +937,13 @@ struct SessionPage: View {
             .lineLimit(1...6)
             .padding(.vertical, 14.5)
             .accessibilityIdentifier("sessionField")
-            Button { Task { await toggleDictation() } } label: {
+            Button {
+                if listening {
+                    Task { await stopDictation() }
+                } else {
+                    Task { await startDictation() }
+                }
+            } label: {
                 Image(systemName: listening ? "waveform" : "mic")
                     .font(.system(size: Theme.glyphComposer))
                     .foregroundStyle(Theme.iconPrimary)
@@ -950,7 +956,10 @@ struct SessionPage: View {
             .padding(.trailing, trailing == .none ? 4 : 0)
             switch trailing {
             case .send:
-                Button { Task { await send() } } label: {
+                Button {
+                    let finalizingDictation = listening
+                    Task { await send(finalizingDictation: finalizingDictation) }
+                } label: {
                     Image(systemName: "arrow.up")
                         .font(.system(size: 17, weight: .medium))
                         .foregroundStyle(Theme.iconOnLight)
@@ -1078,10 +1087,12 @@ struct SessionPage: View {
         })
     }
 
-    private func send() async {
+    private func send(finalizingDictation: Bool) async {
         guard !sending else { return }
-        if listening {
+        if finalizingDictation {
             guard await stopDictation() else { return }
+        } else {
+            guard !listening else { return }
         }
         let text = draft.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty else { return }
@@ -1147,13 +1158,8 @@ struct SessionPage: View {
 
     // MARK: Dictation
 
-    /// The mic: listen, putting what is heard into the field; tap again to stop.
-    private func toggleDictation() async {
-        guard !sending else { return }
-        if listening {
-            await stopDictation()
-            return
-        }
+    private func startDictation() async {
+        guard !listening, !sending else { return }
         typing = false
         error = nil
         beforeDictation = draft

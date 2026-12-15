@@ -107,11 +107,10 @@ struct SessionView: View {
         }
         .task { await poll(every: 1.5) { await load() } }
         .task { await voiceFileTest() }
-        .onAppear {
-            voice.onPause = {
-                if voice.transcript.isEmpty { voice.cancelListening() }
-                else { await finishTalking() }
-            }
+        .onAppear { configureDictationPause() }
+        .onChange(of: sessionID) { _, _ in
+            voice.cancelListening()
+            configureDictationPause()
         }
         .onDisappear {
             voice.cancelListening()
@@ -119,7 +118,6 @@ struct SessionView: View {
             voice.stopSpeaking()
             voiceMode.stop()
         }
-        .onChange(of: sessionID) { _, _ in voice.cancelListening() }
         .task {
             if ProcessInfo.processInfo.environment["SB_CALL"] == "1" { await startVoiceMode() }
         }
@@ -267,6 +265,16 @@ struct SessionView: View {
             if !voiceMode.active { voice.speak(t.reply!) } // voice mode reads its own
         }
         heardReplies = heard
+    }
+
+    private func configureDictationPause() {
+        voice.onPause = {
+            if voice.transcript.isEmpty {
+                voice.cancelListening()
+            } else {
+                await finishTalking()
+            }
+        }
     }
 
     private func finishTalking() async {
