@@ -65,6 +65,72 @@ func createFixtureConnection(t *testing.T, b *Broker, server *httptest.Server, a
 	return conn
 }
 
+func TestLegacyGlobalApprovalsReopenAsAskAlways(t *testing.T) {
+	dir := t.TempDir()
+	b, err := New(dir, Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, mode := range []ApprovalMode{AllowReadOnly, AllowReadWrite} {
+		_, err := b.Create(Connection{
+			ID: string(mode), Name: string(mode), URL: "https://fixture.example/mcp", Auth: AuthBearer,
+			Enabled: true, Main: true, Channels: []string{"build"}, ApprovalMode: mode,
+		}, testBearer)
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	reopened, err := New(dir, Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, mode := range []ApprovalMode{AllowReadOnly, AllowReadWrite} {
+		c, err := reopened.Get(string(mode))
+		if err != nil || c.ApprovalMode != AskAlways || !c.Authenticated || !c.Enabled || !c.Main ||
+			len(c.Channels) != 1 || c.Channels[0] != "build" || len(c.AutoTools) != 0 {
+			t.Fatalf("reopened %s connection = %#v, %v", mode, c, err)
+		}
+	}
+}
+
+func TestAutomaticToolApprovalResetsWhenAccessWidens(t *testing.T) {
+	server := httptest.NewTLSServer(nil)
+	defer server.Close()
+	ca := testCA(server)
+	caBundle := ca + ca
+	for _, scenario := range []struct {
+		name       string
+		edit       func(*Connection)
+		keepsGrant bool
+	}{
+		{"new Main access", func(c *Connection) { c.Main = true }, false},
+		{"new worker access", func(c *Connection) { c.Channels = append(c.Channels, "review") }, false},
+		{"removed worker access", func(c *Connection) { c.Channels = nil }, true},
+		{"changed CA", func(c *Connection) { c.PrivateCAPEM = &caBundle }, false},
+	} {
+		t.Run(scenario.name, func(t *testing.T) {
+			b, err := New(t.TempDir(), Options{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			c, err := b.Create(Connection{
+				Name: "Fixture", URL: server.URL + "/mcp", Auth: AuthBearer, Enabled: true,
+				Private: true, PrivateCAPEM: &ca, Channels: []string{"build"},
+				AutoTools: []string{"inspect"}, AutoToolDigests: map[string]string{"inspect": "fixture-digest"},
+			}, testBearer)
+			if err != nil {
+				t.Fatal(err)
+			}
+			scenario.edit(&c)
+			updated, err := b.Update(c.ID, c, nil)
+			if err != nil || (updated.AutoToolDigests["inspect"] == "fixture-digest") != scenario.keepsGrant ||
+				(len(updated.AutoTools) != 0) != scenario.keepsGrant || !updated.Authenticated {
+				t.Fatalf("updated connection = %#v, %v", updated, err)
+			}
+		})
+	}
+}
+
 func TestModernBearerStreamableHTTP(t *testing.T) {
 	var calls atomic.Int32
 	var changed atomic.Bool

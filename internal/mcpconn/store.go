@@ -160,7 +160,8 @@ func New(stateDir string, options Options) (*Broker, error) {
 		if err := readJSON(path, &secret, maxSecretSize); err != nil && !errors.Is(err, os.ErrNotExist) {
 			return nil, fmt.Errorf("read MCP credentials: %w", err)
 		}
-		if stored.AutoToolGrant != secret.Token.GrantID {
+		if stored.AutoToolGrant != secret.Token.GrantID ||
+			c.ApprovalMode == AllowReadOnly || c.ApprovalMode == AllowReadWrite {
 			c.ResetApprovals()
 		}
 		outbound, err := b.validate(c, secret.CA)
@@ -307,9 +308,14 @@ func (b *Broker) save(c Connection, old entry, bearer *string, oauth *Token) (Co
 	} else if old.connection.ID != "" {
 		c.ResetApprovals()
 	}
-	if old.connection.ID != "" && (c.Private != old.connection.Private ||
-		(c.PrivateCAPEM != nil && strings.TrimSpace(*c.PrivateCAPEM) != old.secret.CA)) {
-		c.ResetApprovals()
+	if old.connection.ID != "" {
+		widerScope := (c.Main && !old.connection.Main) || slices.ContainsFunc(c.Channels, func(channel string) bool {
+			return !slices.Contains(old.connection.Channels, channel)
+		})
+		if widerScope || c.Private != old.connection.Private ||
+			(c.PrivateCAPEM != nil && strings.TrimSpace(*c.PrivateCAPEM) != old.secret.CA) {
+			c.ResetApprovals()
+		}
 	}
 	digests := make(map[string]string)
 	for _, tool := range c.AutoTools {

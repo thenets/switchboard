@@ -26,6 +26,8 @@ const (
 	mcpMaxStoredResult = 256 << 10
 )
 
+var mcpReviewEpoch = rand.Text()
+
 type mcpServer struct {
 	broker   *mcpconn.Broker
 	mu       sync.Mutex
@@ -59,6 +61,9 @@ func (i *mcpInvocation) reply() mcpCallReply {
 
 func (i *mcpInvocation) approval() ActionRequest {
 	detail := "Provider " + i.conn.Name + "\nTool " + i.tool.Name
+	if !i.tool.ReadOnly {
+		detail += "\nThis tool may change data."
+	}
 	if i.tool.Description != "" {
 		detail += "\n\n" + clip(i.tool.Description, 500)
 	}
@@ -277,6 +282,23 @@ func mcpToolDigest(t mcpconn.Tool) string {
 	return hex.EncodeToString(digest[:])
 }
 
+func mcpToolAutoApproved(c mcpconn.Connection, tool mcpconn.Tool) bool {
+	return c.ApprovalMode == "" && tool.ReadOnly && slices.Contains(c.AutoTools, tool.Name) &&
+		c.AutoToolDigests[tool.Name] == mcpToolDigest(tool)
+}
+
+type mcpToolReview struct {
+	mcpconn.Tool
+	ReviewToken  string `json:"review_token,omitempty"`
+	AutoApproved bool   `json:"auto_approved"`
+}
+
+func mcpToolReviewToken(c mcpconn.Connection, tool mcpconn.Tool) string {
+	review := fmt.Sprintf("%s:%s:%d:%s", mcpReviewEpoch, c.ID, c.Revision, mcpToolDigest(tool))
+	digest := sha256.Sum256([]byte(review))
+	return hex.EncodeToString(digest[:])
+}
+
 func (s *Server) mcpInvoke(ctx context.Context, c auth.Caller, id, name string, args json.RawMessage) (mcpCallReply, error) {
 	conn, err := s.mcpCallConnection(c, id)
 	if err != nil {
@@ -300,9 +322,7 @@ func (s *Server) mcpInvoke(ctx context.Context, c auth.Caller, id, name string, 
 		return mcpCallReply{}, errors.New("unknown MCP tool")
 	}
 	i := &mcpInvocation{id: mcpApprovalPrefix + rand.Text(), caller: c, conn: conn, tool: tools[at], args: args, created: time.Now(), state: "pending"}
-	if conn.ApprovalMode == mcpconn.AllowReadWrite ||
-		(conn.ApprovalMode == mcpconn.AllowReadOnly && i.tool.ReadOnly) ||
-		(conn.ApprovalMode == "" && i.tool.ReadOnly && slices.Contains(conn.AutoTools, name) && conn.AutoToolDigests[name] == mcpToolDigest(i.tool)) {
+	if mcpToolAutoApproved(conn, i.tool) {
 		i.state = "running"
 	}
 	m := s.mcp
@@ -373,13 +393,22 @@ func (s *Server) mcpRoutes(handle func(string, right, http.HandlerFunc)) {
 		reply(w, ok(), err)
 	})
 	handle("GET /mcp/connections/{id}/tools", owner, func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Cache-Control", "no-store")
 		c, err := b.Get(r.PathValue("id"))
 		if err != nil {
 			reply(w, nil, err)
 			return
 		}
 		tools, err := s.mcpTools(r.Context(), c)
-		reply(w, tools, err)
+		reviews := make([]mcpToolReview, 0, len(tools))
+		for _, tool := range tools {
+			review := mcpToolReview{Tool: tool, AutoApproved: mcpToolAutoApproved(c, tool)}
+			if tool.ReadOnly {
+				review.ReviewToken = mcpToolReviewToken(c, tool)
+			}
+			reviews = append(reviews, review)
+		}
+		reply(w, reviews, err)
 	})
 	handle("GET /mcp/tools", anyRole, func(w http.ResponseWriter, r *http.Request) {
 		list := make([]map[string]string, 0)
@@ -433,11 +462,31 @@ type mcpConnectionInput struct {
 	Channels     *[]string             `json:"channels"`
 	AutoTools    *[]string             `json:"auto_tools"`
 	ApprovalMode *mcpconn.ApprovalMode `json:"approval_mode"`
+	ToolApproval *mcpToolApproval      `json:"tool_approval"`
 	PrivateCAPEM *string               `json:"private_ca_pem"`
 	Token        *string               `json:"token"`
 	ClientID     *string               `json:"client_id"`
 	ClientSecret *string               `json:"client_secret"`
 	ClientIssuer *string               `json:"client_issuer"`
+}
+
+type mcpToolApproval struct {
+	Name        string `json:"name"`
+	ReviewToken string `json:"review_token"`
+}
+
+func (in mcpConnectionInput) validateApprovals() error {
+	if in.ApprovalMode != nil && *in.ApprovalMode != mcpconn.AskAlways {
+		return errors.New("Review and allow individual read-only MCP tools")
+	}
+	if in.ToolApproval != nil && (in.AutoTools != nil || in.ApprovalMode != nil) {
+		return errors.New("Update individual MCP tool approvals separately")
+	}
+	// Older clients can still clear a connection's automatic approvals.
+	if in.AutoTools != nil && len(*in.AutoTools) != 0 {
+		return errors.New("Test the connection and review each read-only MCP tool before allowing it")
+	}
+	return nil
 }
 
 func (in mcpConnectionInput) apply(c mcpconn.Connection) mcpconn.Connection {
@@ -462,13 +511,8 @@ func (in mcpConnectionInput) apply(c mcpconn.Connection) mcpconn.Connection {
 	if in.Channels != nil {
 		c.Channels = *in.Channels
 	}
-	if in.AutoTools != nil {
-		c.ApprovalMode = ""
-		c.AutoTools = *in.AutoTools
-	}
-	if in.ApprovalMode != nil {
+	if in.AutoTools != nil || in.ApprovalMode != nil {
 		c.ResetApprovals()
-		c.ApprovalMode = *in.ApprovalMode
 	}
 	if in.PrivateCAPEM != nil {
 		c.PrivateCAPEM = in.PrivateCAPEM
@@ -493,8 +537,12 @@ func (s *Server) mcpCreate(w http.ResponseWriter, r *http.Request) {
 	if !decode(w, r, &in) {
 		return
 	}
+	if err := in.validateApprovals(); err != nil {
+		reply(w, nil, err)
+		return
+	}
 	conn := in.apply(mcpconn.Connection{Enabled: true, Main: true, ApprovalMode: mcpconn.AskAlways})
-	if len(conn.AutoTools) > 0 {
+	if in.ToolApproval != nil {
 		reply(w, nil, errors.New("Connect the MCP server and review its tools before allowing automatic calls"))
 		return
 	}
@@ -527,6 +575,10 @@ func (s *Server) mcpUpdate(w http.ResponseWriter, r *http.Request) {
 	if !decode(w, r, &in) {
 		return
 	}
+	if err := in.validateApprovals(); err != nil {
+		reply(w, nil, err)
+		return
+	}
 	id := r.PathValue("id")
 	s.mcp.configMu.Lock()
 	defer s.mcp.configMu.Unlock()
@@ -550,22 +602,10 @@ func (s *Server) mcpUpdate(w http.ResponseWriter, r *http.Request) {
 	changedRegistration := in.ClientID != nil || in.ClientSecret != nil || in.ClientIssuer != nil
 	if next.URL != previous.URL || next.Auth != previous.Auth || in.Token != nil || changedRegistration {
 		next.ResetApprovals()
-	} else if in.AutoTools != nil && in.ApprovalMode == nil {
-		next.AutoToolDigests = make(map[string]string)
-		if len(next.AutoTools) > 0 {
-			tools, err := s.mcpTools(r.Context(), previous)
-			if err != nil {
-				reply(w, nil, err)
-				return
-			}
-			for _, name := range next.AutoTools {
-				at := slices.IndexFunc(tools, func(t mcpconn.Tool) bool { return t.Name == name && t.ReadOnly })
-				if at < 0 {
-					reply(w, nil, errors.New("Only reviewed read-only MCP tools can run automatically"))
-					return
-				}
-				next.AutoToolDigests[name] = mcpToolDigest(tools[at])
-			}
+	} else if in.ToolApproval != nil {
+		if err := s.mcpChangeToolApproval(r.Context(), &next, *in.ToolApproval); err != nil {
+			reply(w, nil, err)
+			return
 		}
 	}
 	o := s.mcp.oauth
@@ -590,6 +630,34 @@ func (s *Server) mcpUpdate(w http.ResponseWriter, r *http.Request) {
 		o.mu.Unlock()
 	}
 	reply(w, updated, err)
+}
+
+func (s *Server) mcpChangeToolApproval(ctx context.Context, c *mcpconn.Connection, review mcpToolApproval) error {
+	if review.Name == "" {
+		return errors.New("Select an MCP tool")
+	}
+	if review.ReviewToken == "" {
+		c.AutoTools = slices.DeleteFunc(c.AutoTools, func(name string) bool { return name == review.Name })
+		delete(c.AutoToolDigests, review.Name)
+		return nil
+	}
+	tools, err := s.mcpTools(ctx, *c)
+	if err != nil {
+		return err
+	}
+	at := slices.IndexFunc(tools, func(t mcpconn.Tool) bool { return t.Name == review.Name && t.ReadOnly })
+	if at < 0 || mcpToolReviewToken(*c, tools[at]) != review.ReviewToken {
+		return errors.New("Test the connection and review the current read-only MCP tool again")
+	}
+	if !slices.Contains(c.AutoTools, review.Name) {
+		c.AutoTools = append(c.AutoTools, review.Name)
+	}
+	if c.AutoToolDigests == nil {
+		c.AutoToolDigests = make(map[string]string)
+	}
+	c.AutoToolDigests[review.Name] = mcpToolDigest(tools[at])
+	c.ApprovalMode = ""
+	return nil
 }
 
 func (s *Server) mcpTools(ctx context.Context, c mcpconn.Connection) ([]mcpconn.Tool, error) {

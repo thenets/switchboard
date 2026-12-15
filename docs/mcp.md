@@ -7,20 +7,18 @@ provider's tools. Under **Available to**, turn on **Main chat and voice** or sel
 channels. You can replace the token, reconnect OAuth, disable the connection,
 or remove it from the same screen.
 
-Choose an approval policy for each connection. **Ask always** puts every call
-in **Pending approvals** in Main. **Always allow read-only** runs tools the
-provider marks read-only and asks about other calls. **Always allow read and
-write** runs every tool automatically. Only use automatic policies for
-providers you trust. Changing the endpoint or reconnecting with new credentials
-resets the policy to **Ask always**. The server makes the remote requests and
-keeps provider credentials in its private state directory.
+Tool calls require confirmation in **Pending approvals** in Main. After
+testing the connection, review a tool that the provider marks read-only and
+turn on **Run without asking** for that tool if you trust it. Use **Require
+approval for all tools** to clear every selection. A changed tool definition
+requires a new review. Changing the endpoint, credentials, or private trust
+settings, or adding Main or a worker channel to the connection, clears
+automatic approvals. Connections saved with either former server-wide
+automatic mode now require confirmation for every tool. The server makes the
+remote requests and keeps provider credentials in its private state directory.
 
 ## Deployment
 
-- Streamable HTTP supports JSON and request-scoped event streams. The broker
-  supports the 2026-07-28 protocol and earlier Streamable HTTP handshakes.
-  The disposable DedForge checkout negotiated 2025-06-18 and returned a
-  result for `list_routines` using its read-scoped API token.
 - The Mac makes the requests, so use a URL it can reach. For a private endpoint,
   select **Allow private host** and supply the private CA if the Mac does not
   already trust it. For a separate private OAuth issuer or token host, the
@@ -51,14 +49,25 @@ keeps provider credentials in its private state directory.
   Existing main and container sessions also need a new session to load
   their updated images.
 
+## Streamable HTTP compatibility
+
+| Protocol revision | Handshake | Verified coverage |
+| --- | --- | --- |
+| 2026-07-28 | `server/discover` | Bearer and OAuth fixtures. Bearer fixture covers JSON and request-scoped event streams. |
+| 2025-11-25 | `initialize` | OAuth fixture covers JSON discovery and calls, session IDs, and session cleanup. |
+| 2025-06-18 | `initialize` | Disposable DedForge checkout returned `list_routines` using a read-scoped API token. |
+| 2025-03-26 | `initialize` | Accepted by the broker. Verification against a provider is pending. |
+
 ## Verify
 
 Connect a bearer-token server and an OAuth server. Discover a harmless read-only
 tool and call it from main Chat and from an opted-in channel. Verify that an
-unselected channel cannot discover it. Check that a write waits for approval,
-that denying it makes no provider call, and that disabling the connector prevents
-new calls. To test OAuth renewal, let the fixture token expire and confirm the
-next request refreshes it or asks you to reconnect.
+unselected channel cannot discover it. Enable **Run without asking** for that
+tool and verify that other tools, including writes, still wait for approval.
+Deny a write and verify the provider never receives the call. Disable the
+connection and verify that new calls are blocked. To test OAuth renewal, let
+the fixture token expire and confirm the next request refreshes it or asks you
+to reconnect.
 
 [MCP authorization](https://modelcontextprotocol.io/specification/2026-07-28/basic/authorization)
 and [MCP transports](https://modelcontextprotocol.io/specification/2026-07-28/basic/transports).

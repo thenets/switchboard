@@ -12,7 +12,34 @@ final class MCPServersTests: XCTestCase {
         XCTAssertTrue(server.allowsPrivateHost)
         XCTAssertEqual(server.status, "Authorization needed")
         XCTAssertTrue(server.channelIDs.isEmpty)
-        XCTAssertFalse(server.usesSelectedToolApprovals)
+        XCTAssertFalse(server.hasAutomaticTools)
+    }
+
+    func testOnlyReviewedReadOnlyToolsOfferAutomaticApproval() throws {
+        let body = """
+        [{"name":"inspect","read_only":true,"review_token":"revision:metadata","auto_approved":true},
+         {"name":"query","read_only":true},
+         {"name":"mutate","read_only":false}]
+        """
+        let tools = try JSONDecoder().decode([MCPTool].self, from: Data(body.utf8))
+        XCTAssertEqual(tools.filter(\.canApproveAutomatically).map(\.id), ["inspect"])
+        XCTAssertTrue(tools[0].auto_approved == true)
+        XCTAssertNil(tools[1].auto_approved)
+    }
+
+    func testIndividualApprovalEncodesItsReviewAndRevocationOmitsIt() throws {
+        let encoder = JSONEncoder()
+        let decoder = JSONDecoder()
+        let grant = MCPToolApproval(name: "inspect", review_token: "revision:metadata")
+        let allowed = try encoder.encode(MCPServerUpdate(tool_approval: grant))
+        XCTAssertEqual(try decoder.decode([String: [String: String]].self, from: allowed),
+                       ["tool_approval": ["name": "inspect", "review_token": "revision:metadata"]])
+
+        let revoked = try encoder.encode(MCPServerUpdate(tool_approval: MCPToolApproval(name: "inspect")))
+        XCTAssertEqual(try decoder.decode([String: [String: String]].self, from: revoked),
+                       ["tool_approval": ["name": "inspect"]])
+        let cleared = try encoder.encode(MCPServerUpdate(auto_tools: []))
+        XCTAssertEqual(try decoder.decode([String: [String]].self, from: cleared), ["auto_tools": []])
     }
 
     func testOAuthSecretRequiresAClientAndTrustedHTTPSIssuer() throws {
