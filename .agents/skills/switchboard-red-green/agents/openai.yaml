@@ -1,0 +1,3 @@
+interface:
+  display_name: "Switchboard Red-Green"
+  short_description: "Reproduce Switchboard bugs and keep regression tests"
