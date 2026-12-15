@@ -1217,9 +1217,15 @@ private struct TranscriptTurn: View {
                     .padding(.top, Theme.space20)
                     .padding(.bottom, Theme.space16)
             }
+            if let activity = task.channelActivity {
+                Text(activity)
+                    .typeStyle(Typography.footnote)
+                    .foregroundStyle(Theme.textTertiary)
+                    .padding(.vertical, Theme.space4)
+            }
             if let reply = task.reply, !reply.isEmpty {
                 SessionMarkdown(source: reply)
-            } else if let note = statusNote {
+            } else if task.delegation == nil, let note = statusNote {
                 Text(note)
                     .typeStyle(Typography.footnote)
                     .foregroundStyle(Theme.textTertiary)

@@ -16,6 +16,7 @@ struct TaskPage: View {
     @Environment(\.dismiss) private var dismiss
     @State private var plan: Plan?
     @State private var messages: [PlanMessage] = []
+    @State private var delegationRequests: [String: ActionRequest] = [:]
     @State private var workers: [String: AgentSession] = [:]
     @State private var replies: [String: [String: WorkerReply]] = [:]
     @State private var toolItem: NativeItem?
@@ -413,6 +414,17 @@ struct TaskPage: View {
                             .typeStyle(Typography.footnote).foregroundStyle(Theme.textSecondary)
                         ReplyCard(text: m.text)
                     }
+                    if m.assistant == true && (m.session ?? "").isEmpty {
+                        Text("Switchboard").typeStyle(Typography.footnote).foregroundStyle(Theme.textSecondary)
+                    }
+                    if let delegation = m.delegation {
+                        Text(delegation.summary).typeStyle(Typography.footnote).foregroundStyle(Theme.textSecondary)
+                    }
+                    if let request = delegationRequests[m.id], m.delegation?.state == "awaiting_approval" {
+                        ActionApprovalCard(request: request, answering: busy) { allow in
+                            await answer(request.id, allow: allow)
+                        }
+                    }
                     NativeTranscriptView(rows: reply?.rows ?? [],
                                          onTool: { toolItem = $0 },
                                          onGroup: { commandList = CommandList(members: $0) })
@@ -437,7 +449,7 @@ struct TaskPage: View {
                     ForEach((m.incidents ?? []).filter { $0.kind != "permission" }) { incident in
                         WorkerIncidentRow(incident: incident)
                     }
-                    if turn.items.isEmpty && turn.fallback == nil && m.isOpen {
+                    if m.delegation == nil && turn.items.isEmpty && turn.fallback == nil && m.isOpen {
                         Text(m.status == "queued" ? "Queued" : "Working…")
                             .typeStyle(Typography.footnote).foregroundStyle(Theme.textTertiary)
                     } else if let n = m.note, !n.isEmpty,
@@ -642,13 +654,22 @@ struct TaskPage: View {
             async let p = source.plan(planID)
             async let m = source.messages(planID)
             async let c = source.channels()
-            plan = try await p
+            let loadedPlan = try await p
+            plan = loadedPlan
             messages = (try? await m) ?? messages
             if let chans = try? await c { allChannels = chans }
             if source.live, messages.contains(where: { !($0.session ?? "").isEmpty }),
                let sessions = try? await api.sessions() {
                 let ids = Set(messages.compactMap(\.session))
                 workers = Dictionary(uniqueKeysWithValues: sessions.filter { ids.contains($0.id) }.map { ($0.id, $0) })
+            }
+            let awaiting = Set(messages.filter { $0.delegation?.state == "awaiting_approval" }.map(\.id))
+            if awaiting.isEmpty {
+                delegationRequests = [:]
+            } else if source.live, let requests = try? await api.actionRequests() {
+                let matching = ActionRequests.pending(requests, channel: loadedPlan.channel)
+                    .filter { $0.isChannelDelegation && awaiting.contains($0.target) }
+                delegationRequests = Dictionary(matching.map { ($0.target, $0) }, uniquingKeysWith: { first, _ in first })
             }
             error = nil
         } catch {
@@ -696,12 +717,14 @@ struct TaskPage: View {
     }
 
     private func answer(_ request: String, allow: Bool) async {
+        guard !busy else { return }
         busy = true
         defer { busy = false }
         do {
             try await source.answer(request: request, allow: allow)
             await load()
         } catch {
+            await load()
             note = error.localizedDescription
         }
     }

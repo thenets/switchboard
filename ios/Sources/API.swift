@@ -140,6 +140,29 @@ enum Ago {
     }
 }
 
+struct TaskDelegation: Decodable, Hashable, Sendable {
+    let state: String
+    let objective: String
+    var worker: String? = nil
+
+    var statusLabel: String {
+        switch state {
+        case "awaiting_approval": "Delegation awaiting approval"
+        case "queued": "Delegation queued"
+        case "delivered": "Delegation delivered"
+        case "completed": "Delegation completed"
+        case "failed": "Delegation failed"
+        case "superseded": "Delegation superseded"
+        default: "Delegation \(state.replacingOccurrences(of: "_", with: " "))"
+        }
+    }
+
+    var summary: String {
+        guard let worker, !worker.isEmpty else { return statusLabel }
+        return "\(statusLabel) · \(worker)"
+    }
+}
+
 struct AgentTask: Decodable, Identifiable, Hashable, Sendable {
     let id: String
     var incidents: [WorkerIncident]? = nil
@@ -162,6 +185,14 @@ struct AgentTask: Decodable, Identifiable, Hashable, Sendable {
     var started: String? = nil
     var retry_at: String? = nil
     var hung_up: Bool? = nil
+    var assistant: Bool? = nil
+    var delegation: TaskDelegation? = nil
+
+    var channelActivity: String? {
+        let actor = assistant == true && session.isEmpty ? "Switchboard" : nil
+        let parts = [actor, delegation?.summary].compactMap { $0 }
+        return parts.isEmpty ? nil : parts.joined(separator: " · ")
+    }
 
     /// What was read aloud: the spoken form, else the reply.
     var said: String? {

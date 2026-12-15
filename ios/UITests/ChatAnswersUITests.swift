@@ -16,6 +16,41 @@ final class ChatAnswersUITests: XCTestCase {
         XCTAssertFalse(app.staticTexts["One active session per channel"].exists)
     }
 
+    func testChannelToolApproval() {
+        let app = XCUIApplication()
+        app.launchEnvironment = ["SB_OFFLINE": "1", "SB_CHANNEL": "demo-idle", "SB_MAIN_DEMO": "channel-approval"]
+        app.launch()
+
+        let indicator = app.buttons["chatPendingApprovals"]
+        XCTAssertTrue(indicator.waitForExistence(timeout: 15))
+        XCTAssertEqual(indicator.label, "1 approval pending")
+        indicator.tap()
+        XCTAssertTrue(app.navigationBars["Pending approvals"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts["Run list_issues on OpenLinear?"].firstMatch.exists)
+        XCTAssertTrue(app.buttons["quickReply-Run tool"].firstMatch.exists)
+        XCTAssertTrue(app.buttons["quickReply-Deny"].firstMatch.exists)
+    }
+
+    func testChannelDelegationShowsItsStatusAndApproval() {
+        let app = XCUIApplication()
+        app.launchEnvironment = ["SB_OFFLINE": "1", "SB_CHANNEL": "demo-idle", "SB_MAIN_DEMO": "channel-delegation"]
+        app.launch()
+
+        let indicator = app.buttons["chatPendingApprovals"]
+        XCTAssertTrue(indicator.waitForExistence(timeout: 15))
+        XCTAssertEqual(indicator.label, "1 approval pending")
+        XCTAssertTrue(app.staticTexts["Switchboard"].firstMatch.exists)
+        XCTAssertTrue(app.staticTexts["Delegation awaiting approval · codex"].exists)
+        indicator.tap()
+        XCTAssertTrue(app.navigationBars["Pending approvals"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts["Send to codex in #demo-idle?"].firstMatch.exists)
+        let assignment = NSPredicate(format: "label CONTAINS %@", "Fix the installation instructions. Keep the existing examples.")
+        XCTAssertTrue(app.staticTexts.containing(assignment).firstMatch.exists)
+        XCTAssertTrue(app.buttons["quickReply-Allow"].firstMatch.isEnabled)
+        XCTAssertTrue(app.buttons["quickReply-Deny"].firstMatch.isEnabled)
+        XCTAssertFalse(app.staticTexts["Send to codex in #other?"].exists)
+    }
+
     func testPendingApprovalsOpenFromChatHeader() {
         let app = XCUIApplication()
         app.launchEnvironment = ["SB_OFFLINE": "1", "SB_MAIN_DEMO": "approvals"]

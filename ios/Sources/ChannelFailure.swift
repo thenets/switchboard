@@ -29,7 +29,7 @@ struct ChannelFailure: Hashable, Identifiable {
            let message = detail(session.start_error), tasks.last?.open != true {
             return Self(source: .session(session.id), title: "Session failed to start", message: message)
         }
-        if let task = tasks.last, task.status == "failed", let message = note(for: task),
+        if let task = tasks.last, task.status == "failed", task.delegation?.state != "superseded", let message = note(for: task),
            !sessions.contains(where: { $0.isLive && $0.id != task.session }),
            !["stopped by Luiz", "cancelled by Luiz", "channel archived", "Luiz denied the channel"].contains(message) {
             return Self(source: .task(task.id), title: "Task failed", message: message)

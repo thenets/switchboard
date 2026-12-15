@@ -2,6 +2,16 @@ import XCTest
 @testable import Switchboard
 
 final class ChannelFailureTests: XCTestCase {
+    func testDeclinedDelegationStaysInTheTranscript() {
+        let task = ChatTask(id: "t1", session: "", text: "Update the docs", status: "failed",
+                            note: "Assignment declined.", assistant: true,
+                            delegation: TaskDelegation(state: "superseded", objective: "Fix the docs", worker: "codex"))
+        XCTAssertNil(ChannelFailure.current(tasks: [task], sessions: []))
+        let lines = ChatBuilder.channel(tasks: [task], sessions: [:])
+        XCTAssertTrue(lines.contains(.status(id: "delegation-t1", text: "Delegation superseded · codex", busy: false)))
+        XCTAssertTrue(lines.contains(.status(id: "st-t1", text: "Assignment declined.", busy: false)))
+    }
+
     func testDismissedProblemStaysDismissedDuringPolling() {
         let blocked = ChannelFailure(source: .task("t1"), title: "Task waiting to start", message: "waiting for arodef-sandbox")
         let failed = ChannelFailure(source: .task("t1"), title: "Task failed", message: "agent exited (127)")

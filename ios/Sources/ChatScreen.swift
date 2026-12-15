@@ -28,6 +28,8 @@ struct ChatTask: Decodable, Identifiable, Hashable, Sendable {
     var started: String? = nil
     /// Luiz said it (voice mode): the bubble and its reply get the ılı glyph.
     var voice: Bool? = nil
+    var assistant: Bool? = nil
+    var delegation: TaskDelegation? = nil
     /// What the main session put on the screen with its spoken reply (logs,
     /// lists, diffs; docs/voice-call.md, "Pacing"): shown under the reply,
     /// never read aloud.
@@ -173,7 +175,7 @@ enum ChatBuilder {
         var waitingOn: [String] = []
         for t in all {
             let name = t.channel.flatMap { $0.isEmpty ? nil : (channels[$0] ?? $0) }
-            if let name, t.open, t.status != "waiting", sessions[t.session]?.status != "waiting" {
+            if let name, t.delegation == nil, t.open, t.status != "waiting", sessions[t.session]?.status != "waiting" {
                 if !waitingOn.contains(name) { waitingOn.append(name) }
                 continue
             }
@@ -183,6 +185,7 @@ enum ChatBuilder {
             }
             if let name, let ch = t.channel {
                 out.append(.tag(id: "tag-\(t.id)", channel: name, channelID: ch))
+                appendChannelActivity(t, into: &out)
                 if t.status == "done", let reply = t.shownReply, !reply.isEmpty {
                     out.append(.answer(id: "a-\(t.id)", text: reply, open: false))
                 } else {
@@ -234,6 +237,7 @@ enum ChatBuilder {
             default: break
             }
             if !t.text.isEmpty { out.append(.user(id: "u-\(t.id)", text: t.text, voice: t.wasVoice)) }
+            appendChannelActivity(t, into: &out)
             let s = sessions[t.session]
             let waiting = t.open && (t.status == "waiting" || s?.status == "waiting")
             if !t.session.isEmpty && !waiting {
@@ -254,11 +258,21 @@ enum ChatBuilder {
         return out
     }
 
+    private static func appendChannelActivity(_ t: ChatTask, into out: inout [ChatLine]) {
+        if t.assistant == true && t.session.isEmpty {
+            out.append(.label(id: "assistant-\(t.id)", text: "Switchboard"))
+        }
+        if let delegation = t.delegation {
+            out.append(.status(id: "delegation-\(t.id)", text: delegation.summary, busy: t.status == "running"))
+        }
+    }
+
     private static func appendAnswer(_ t: ChatTask, sessions: [String: AgentSession], channelNotes: Bool = false,
                                      into out: inout [ChatLine]) {
         let s = sessions[t.session]
         let manualInput = t.incidents?.contains { $0.manual_input == true } == true
-        let waiting = t.open && !manualInput && (t.status == "waiting" || s?.status == "waiting")
+        let waiting = t.open && !manualInput && t.delegation?.state != "awaiting_approval"
+            && (t.status == "waiting" || s?.status == "waiting")
         if waiting {
             out.append(.needs(id: "n-\(t.id)", title: s?.label ?? t.session, session: t.session.isEmpty ? nil : t.session))
         }
@@ -267,7 +281,7 @@ enum ChatBuilder {
         } else if waiting, let s, s.pendingPermissions.isEmpty, let summary = PromptSummary.text(s.prompt_text), !summary.isEmpty {
             // No reply yet: what the agent said just above its question (chat.md §7.5 item 3).
             out.append(.card(id: "c-\(t.id)", text: summary, voice: false))
-        } else if !waiting && !(channelNotes && t.status == "failed") {
+        } else if !waiting && t.delegation == nil && !(channelNotes && t.status == "failed") {
             switch t.status {
             case "queued":
                 let note = channelNotes ? ChannelFailure.note(for: t) : nil
@@ -278,7 +292,11 @@ enum ChatBuilder {
             }
         }
         if channelNotes && t.status == "failed" {
-            out.append(.status(id: "st-\(t.id)", text: ChannelFailure.note(for: t) ?? "Failed", busy: false))
+            if let note = ChannelFailure.note(for: t) {
+                out.append(.status(id: "st-\(t.id)", text: note, busy: false))
+            } else if t.delegation == nil {
+                out.append(.status(id: "st-\(t.id)", text: "Failed", busy: false))
+            }
         }
         if waiting, let s, s.status == "waiting", s.isLive {
             out.append(.chips(id: "ch-\(t.id)", session: s.id, start: s.prompt == "start"))
@@ -502,7 +520,7 @@ struct ChatScreen: View {
 
     private var pendingCount: Int { asks.count + stops.count + actions.count + pendingChannels.count }
 
-    private var showsApprovalIndicator: Bool { channel == nil && pendingCount > 0 }
+    private var showsApprovalIndicator: Bool { pendingCount > 0 }
 
     private var floatingTop: CGFloat? {
         if showsApprovalIndicator { return nil }
@@ -813,31 +831,10 @@ struct ChatScreen: View {
             }
             .id(r.id)
         } else {
-            individualActionRows(r)
-        }
-    }
-
-    private func individualActionRows(_ r: ActionRequest) -> some View {
-        let isMCPCall = r.kind == "mcp.call"
-        let approve = isMCPCall ? "Run tool" : r.isEnrollment ? "Enroll account" : StopRequests.allow
-        let deny = isMCPCall || r.isEnrollment || r.isProjectPermission ? "Deny" : StopRequests.notNow
-        return VStack(alignment: .leading, spacing: 0) {
-            NeedsRow(title: ActionRequests.title(r)) {}
-            if r.isEnrollment || r.isProjectPermission || isMCPCall {
-                Text(verbatim: isMCPCall ? r.detail ?? "" : ActionRequests.card(r))
-                    .font(.footnote.monospaced()).textSelection(.enabled)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .padding(.top, Theme.space8)
-            } else {
-                ReplyCard(text: ActionRequests.card(r)).padding(.top, Theme.space8)
-            }
-            QuickReplies(options: [(approve, true), (deny, false)], busy: answering) { allow in
+            ActionApprovalCard(request: r, answering: answering) { allow in
                 await answerAction(r.id, allow)
             }
-            .padding(.top, Theme.space16)
         }
-        .accessibilityElement(children: .contain)
-        .accessibilityIdentifier("actionAsk-\(r.id)")
     }
 
     /// A channel main asked to create: the same needs row, card and
@@ -867,9 +864,14 @@ struct ChatScreen: View {
         do {
             async let sessionReply = api.sessions()
             async let taskReply = api.chatChannelTasks(channel.id)
+            async let requestReply = api.actionRequests()
             let (all, tasks) = try await (sessionReply, taskReply)
+            let requests = try? await requestReply
             guard refresh == channelRefresh, !Task.isCancelled else { return }
             let byID = Dictionary(all.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
+            if let requests {
+                actions = ActionRequests.pending(requests, channel: channel.id)
+            }
             let channelSessions = all.filter { $0.channel == channel.id }
             lines = ChatBuilder.channel(tasks: tasks, sessions: byID, channel: channel.id)
             sessions = ChatSessions(byID: byID)
@@ -888,7 +890,26 @@ struct ChatScreen: View {
 
     private func load() async {
         #if DEBUG
-        if ProcessInfo.processInfo.environment["SB_OFFLINE"] == "1", channel?.id.hasPrefix("sample-") == true {
+        if ProcessInfo.processInfo.environment["SB_OFFLINE"] == "1", let channel, channel.id.hasPrefix("sample-") {
+            if ChatDemo.answersStage == "channel-approval" {
+                let call = ActionRequest(id: "tool", kind: "mcp.call", target: "linear", label: "OpenLinear",
+                                         title: "Run list_issues on OpenLinear?", detail: "Arguments\n{}",
+                                         why: nil, asked: nil, channel: channel.id)
+                actions = ActionRequests.pending(ChatDemo.pendingApprovals + [call], channel: channel.id)
+            } else if ChatDemo.answersStage == "channel-delegation" {
+                let request = ActionRequest(id: "delegation", kind: "channel.delegate", target: "turn", label: "codex",
+                                            title: "Send to codex in #demo-idle?", detail: "Fix the installation instructions. Keep the existing examples.",
+                                            why: nil, asked: nil, channel: channel.id)
+                let other = ActionRequest(id: "other-delegation", kind: request.kind, target: "other", label: "codex",
+                                          title: "Send to codex in #other?", detail: "Other assignment.", why: nil,
+                                          asked: nil, channel: "other")
+                actions = ActionRequests.pending([request, other], channel: channel.id)
+                let turn = ChatTask(id: "turn", session: "", text: "Update the docs", status: "waiting", assistant: true,
+                                    delegation: TaskDelegation(state: "awaiting_approval", objective: "Fix the installation instructions.", worker: "codex"))
+                lines = ChatBuilder.channel(tasks: [turn], sessions: [:])
+                loaded = true
+                return
+            }
             lines = []
             loaded = true
             return
@@ -986,6 +1007,7 @@ struct ChatScreen: View {
     }
 
     private func answerAction(_ id: String, _ allow: Bool) async {
+        guard !answering, actions.contains(where: { $0.id == id }) else { return }
         answering = true
         defer { answering = false }
         do {
@@ -1024,6 +1046,34 @@ struct ChatScreen: View {
                 self.error = error.localizedDescription
             }
         }
+    }
+}
+
+struct ActionApprovalCard: View {
+    let request: ActionRequest
+    let answering: Bool
+    let answer: (Bool) async -> Void
+
+    var body: some View {
+        let isMCPCall = request.kind == "mcp.call"
+        let approve = isMCPCall ? "Run tool" : request.isEnrollment ? "Enroll account" : StopRequests.allow
+        let explicitDeny = isMCPCall || request.isEnrollment || request.isProjectPermission || request.isChannelDelegation
+        VStack(alignment: .leading, spacing: 0) {
+            NeedsRow(title: ActionRequests.title(request)) {}
+            if explicitDeny {
+                Text(verbatim: isMCPCall ? request.detail ?? "" : ActionRequests.card(request))
+                    .font(.footnote.monospaced()).textSelection(.enabled)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(.top, Theme.space8)
+            } else {
+                ReplyCard(text: ActionRequests.card(request)).padding(.top, Theme.space8)
+            }
+            QuickReplies(options: [(approve, true), (explicitDeny ? "Deny" : StopRequests.notNow, false)],
+                         busy: answering, pick: answer)
+                .padding(.top, Theme.space16)
+        }
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("actionAsk-\(request.id)")
     }
 }
 

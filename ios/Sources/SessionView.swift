@@ -371,20 +371,23 @@ struct Exchange: View {
                         .foregroundStyle(.white)
                 }
             }
-            HStack {
-                answer
+            HStack(alignment: .top) {
+                VStack(alignment: .leading, spacing: 4) { answer }
                 Spacer(minLength: 40)
             }
         }
     }
 
     @ViewBuilder private var answer: some View {
+        if let activity = task.channelActivity {
+            Text(activity).font(.caption).foregroundStyle(.secondary)
+        }
         if let reply = task.reply, !reply.isEmpty {
             Text(reply)
                 .padding(10)
                 .background(.quaternary, in: RoundedRectangle(cornerRadius: 16))
                 .onTapGesture { replay(reply) }
-        } else {
+        } else if task.delegation == nil {
             HStack(spacing: 6) {
                 switch task.status {
                 case "queued": Text("Queued…")

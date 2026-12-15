@@ -55,6 +55,20 @@ final class StopRequestsTests: XCTestCase {
 /// main's other requests (close, delete, stop a channel, cancel a task,
 /// remove a schedule): one card each, like a stop request.
 final class ActionRequestsTests: XCTestCase {
+    func testToolApprovalIsSharedWithOnlyItsOriginatingChannel() throws {
+        let data = Data("""
+        [
+          {"id":"one","kind":"mcp.call","target":"shared","label":"Tools","title":"Run?","channel":"c1"},
+          {"id":"two","kind":"mcp.call","target":"shared","label":"Tools","title":"Run?","channel":"c2"},
+          {"id":"main","kind":"mcp.call","target":"shared","label":"Tools","title":"Run?"}
+        ]
+        """.utf8)
+        let calls = try JSONDecoder().decode([ActionRequest].self, from: data)
+        XCTAssertEqual(ActionRequests.pending(calls).map(\.id), ["one", "two", "main"])
+        XCTAssertEqual(ActionRequests.pending(calls, channel: "c1").map(\.id), ["one"])
+        XCTAssertTrue(ActionRequests.pending(Array(calls.dropFirst()), channel: "c1").isEmpty)
+    }
+
     private func request(_ id: String, kind: String = "channel.archive", asked: String?, title: String = "Close #docs?",
                          why: String? = nil, detail: String? = nil) -> ActionRequest {
         ActionRequest(id: id, kind: kind, target: "c1", label: "#docs", title: title, detail: detail, why: why, asked: asked)

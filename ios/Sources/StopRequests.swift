@@ -48,12 +48,14 @@ struct ActionRequest: Decodable, Identifiable, Hashable, Sendable {
     let detail: String?
     let why: String?
     let asked: String?
+    var channel: String? = nil
     var advisory: ActionRisk? = nil
     var members: [ProjectReviewAction]? = nil
     var expires: String? = nil
     var isEnrollment: Bool { kind == "machine.enroll" }
     var isProjectPermission: Bool { kind == "worker.permission" }
     var isProjectReview: Bool { kind == "worker.permission.review" }
+    var isChannelDelegation: Bool { kind == "channel.delegate" }
 }
 
 struct ProjectReviewAction: Decodable, Identifiable, Hashable, Sendable {
@@ -78,8 +80,8 @@ enum ActionRequests {
     static let stopKind = "session.stop"
 
     /// The requests to show as cards, oldest first: the order main asked in.
-    static func pending(_ all: [ActionRequest]) -> [ActionRequest] {
-        all.filter { $0.kind != stopKind }
+    static func pending(_ all: [ActionRequest], channel: String? = nil) -> [ActionRequest] {
+        all.filter { $0.kind != stopKind && (channel == nil || $0.channel == channel) }
             .enumerated()
             .sorted { a, b in
                 let x = ServerTime.parse(a.element.asked), y = ServerTime.parse(b.element.asked)
@@ -97,7 +99,7 @@ enum ActionRequests {
     /// The card under the title: main's reason, then what approving does.
     static func card(_ r: ActionRequest) -> String {
         let why = r.why?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        let reason = why.isEmpty ? "The main session asks for this." : why
+        let reason = why.isEmpty ? (r.isChannelDelegation ? "Switchboard asks to delegate this work." : "The main session asks for this.") : why
         let detail = r.detail?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         if r.isEnrollment { return detail }
         let description = detail.isEmpty ? reason : "\(reason)\n\n\(detail)"

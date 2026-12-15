@@ -29,6 +29,35 @@ final class ChatTests: XCTestCase {
         ])
     }
 
+    func testChannelDelegationShowsItsStateAndWorker() throws {
+        let json = #"{"id":"t1","session":"","text":"Update the docs","status":"waiting","channel":"docs","assistant":true,"delegation":{"state":"awaiting_approval","objective":"Fix installation instructions","worker":"codex"}}"#
+        let data = Data(json.utf8)
+        let chat = try JSONDecoder().decode(ChatTask.self, from: data)
+        let task = try JSONDecoder().decode(AgentTask.self, from: data)
+        XCTAssertEqual(chat.delegation?.objective, "Fix installation instructions")
+        XCTAssertEqual(task.channelActivity, "Switchboard · Delegation awaiting approval · codex")
+        XCTAssertEqual(ChatBuilder.channel(tasks: [chat], sessions: [:]), [
+            .user(id: "u-t1", text: "Update the docs", voice: false),
+            .label(id: "assistant-t1", text: "Switchboard"),
+            .status(id: "delegation-t1", text: "Delegation awaiting approval · codex", busy: false),
+        ])
+        let main = ChatBuilder.main(tasks: [], routed: [chat], channels: ["docs": "docs"], sessions: [:])
+        XCTAssertTrue(main.contains(.status(id: "delegation-t1", text: "Delegation awaiting approval · codex", busy: false)))
+    }
+
+    @MainActor
+    func testChannelProposalAcknowledgmentKeepsItsWorkerReplyAvailable() async throws {
+        let data = Data(#"{"id":"t1","session":"","text":"Update the docs","status":"waiting","channel":"docs","assistant":true,"delegation":{"state":"awaiting_approval","objective":"Fix installation instructions"}}"#.utf8)
+        let task = try JSONDecoder().decode(AgentTask.self, from: data)
+        XCTAssertEqual(ServerLine.channelTaskEvents(task), [
+            .taskOpened(task: "t1"), .ack(task: "t1", text: "Review the delegation on screen."),
+        ])
+        let event = ServerEvent(seq: 1, type: "voice.ack", session: nil, task: "t1", status: nil,
+                                text: "Review the delegation on screen.", channel: "docs")
+        XCTAssertTrue(ServerLine.taskEvents(event, mine: ["elsewhere"]).isEmpty)
+        XCTAssertEqual(ServerLine.taskEvents(event, mine: ["t1"]), [.ack(task: "t1", text: "Review the delegation on screen.")])
+    }
+
     private func session(_ id: String, status: String = "idle", prompt: String? = nil, promptText: String? = nil,
                          title: String? = nil, channel: String? = nil) -> AgentSession {
         var json: [String: Any] = ["id": id, "agent": "opencode", "dir": "/work/x", "status": status]
@@ -79,6 +108,18 @@ final class ChatTests: XCTestCase {
         let note = AgentTask(id: "t2", session: "s1", text: "Build it", status: "done", reply: nil, note: "Stopped.")
         XCTAssertEqual(ServerLine.channelTaskEvents(note), [
             .taskClosed(task: "t2", status: "done", note: "Stopped.", spoken: false)
+        ])
+    }
+
+    @MainActor
+    func testChannelCatchUpReadsTheEntireDisplayedReply() throws {
+        let data = Data(#"{"id":"turn","session":"","channel":"ch","status":"done","text":"Restart?","reply":"I cannot restart it. The worker is idle. Nothing was sent."}"#.utf8)
+        let task = try JSONDecoder().decode(AgentTask.self, from: data)
+        let chat = try JSONDecoder().decode(ChatTask.self, from: data)
+        let visible = try XCTUnwrap(chat.shownReply)
+        XCTAssertEqual(ServerLine.channelTaskEvents(task), [
+            .reply(task: "turn", text: visible),
+            .taskClosed(task: "turn", status: "done", note: "", spoken: true)
         ])
     }
 

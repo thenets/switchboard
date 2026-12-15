@@ -184,6 +184,7 @@ struct ChannelView: View {
     @State private var error: String?
     @State private var sending = false
     @State private var answering = false
+    @State private var delegationRequests: [ActionRequest] = []
     @State private var showSchedules = false
     @State private var confirmDelete = false
     @State private var notice: String?
@@ -217,6 +218,11 @@ struct ChannelView: View {
                                         .frame(maxWidth: .infinity, alignment: .trailing)
                                 }
                                 Exchange(task: t) { voice.speak($0) }
+                            }
+                        }
+                        ForEach(delegationRequests) { request in
+                            ActionApprovalCard(request: request, answering: answering) { allow in
+                                await answerDelegation(request.id, allow: allow)
                             }
                         }
                         Color.clear.frame(height: 1).id("bottom")
@@ -328,12 +334,30 @@ struct ChannelView: View {
             async let c = api.channel(channelID)
             async let t = api.channelTasks(channelID)
             async let s = api.sessions()
+            async let requests = api.actionRequests()
             let ch = try await c
             channel = ch
             tasks = try await t
             sessions = try await s.filter { $0.channel == ch.id }
+            if let requests = try? await requests {
+                delegationRequests = ActionRequests.pending(requests, channel: ch.id).filter(\.isChannelDelegation)
+            }
             error = nil
         } catch {
+            self.error = error.localizedDescription
+        }
+    }
+
+    private func answerDelegation(_ id: String, allow: Bool) async {
+        guard !answering, delegationRequests.contains(where: { $0.id == id }) else { return }
+        answering = true
+        defer { answering = false }
+        do {
+            try await api.answerRequest(id, allow: allow)
+            delegationRequests.removeAll { $0.id == id }
+            await load()
+        } catch {
+            await load()
             self.error = error.localizedDescription
         }
     }
@@ -576,7 +600,10 @@ struct AllTasksView: View {
                                 HStack {
                                     Text(t.text).lineLimit(2)
                                     Spacer()
-                                    StatusBadge(status: t.status)
+                                    if t.delegation == nil { StatusBadge(status: t.status) }
+                                }
+                                if let activity = t.channelActivity {
+                                    Text(activity).font(.caption).foregroundStyle(.secondary)
                                 }
                                 if let r = t.reply ?? t.note, !r.isEmpty {
                                     Text(r).font(.caption).foregroundStyle(.secondary).lineLimit(3)
