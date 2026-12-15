@@ -16,12 +16,15 @@ import (
 	"sync"
 	"syscall"
 	"time"
+
+	"switchboard/internal/agent"
 )
 
 // One app-server thread per session. Requests in opposite directions have
 // separate ID spaces. Keep the original JSON ID for approval responses.
 type codexRelay struct {
 	*relay
+	restricted    *channelCodex
 	lock          sync.Mutex
 	enc           *json.Encoder
 	version, turn string
@@ -39,21 +42,34 @@ func codexMain(args []string) {
 	folder := fs.String("io", "/switchboard", "folder shared with the server")
 	resume := fs.String("resume", "", "existing harness session id")
 	dir := fs.String("dir", "/work", "project folder")
+	channelRestricted := fs.Bool("channel-restricted", false, "use the restricted local channel profile")
+	codexBin := fs.String("codex-bin", "", "absolute path of the restricted Codex CLI")
 	fs.String("ask", "", "deprecated; accepted for older Switchboard configurations")
 	_ = fs.Parse(args)
 	r := &relay{session: *resume, io: *folder, dir: *dir}
-	if err := runCodex(r); err != nil {
+	if err := runCodex(r, *channelRestricted, *codexBin); err != nil {
 		r.write(map[string]any{"kind": "fatal", "error": err.Error()})
 		fmt.Fprintln(os.Stderr, "sb-relay:", err)
 		os.Exit(1)
 	}
 }
 
-func runCodex(r *relay) error {
+func runCodex(r *relay, restricted bool, codexBin string) error {
 	ctx, cancel := signal.NotifyContext(context.Background(), syscall.SIGTERM, syscall.SIGHUP, syscall.SIGINT)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, "codex", "app-server")
 	cmd.Dir = r.dir
+	var profile *channelCodex
+	if restricted {
+		var err error
+		profile, err = prepareChannelCodex(ctx, r, codexBin)
+		if err != nil {
+			return err
+		}
+		defer os.RemoveAll(profile.home)
+		defer os.Remove(filepath.Join(r.io, agent.ChannelCodexReady))
+		cmd = profile.command(ctx, profile.home, "app-server", "--strict-config", "--listen", "stdio://")
+	}
 	in, err := cmd.StdinPipe()
 	if err != nil {
 		return err
@@ -63,14 +79,19 @@ func runCodex(r *relay) error {
 		return err
 	}
 	c := newCodexRelay(r, in)
-	if v, err := exec.CommandContext(ctx, "codex", "--version").Output(); err == nil {
+	c.restricted = profile
+	params := map[string]any{"clientInfo": map[string]string{"name": "switchboard", "version": "1"}}
+	if restricted {
+		c.version = agent.ChannelCodexVersion
+		params["capabilities"] = map[string]bool{"experimentalApi": true}
+	} else if v, err := exec.CommandContext(ctx, "codex", "--version").Output(); err == nil {
 		c.version = strings.TrimPrefix(strings.TrimSpace(string(v)), "codex-cli ")
 	}
 	if err := cmd.Start(); err != nil {
 		return err
 	}
 	defer func() { cancel(); _ = cmd.Wait() }()
-	if err := c.enc.Encode(map[string]any{"id": "init", "method": "initialize", "params": map[string]any{"clientInfo": map[string]string{"name": "switchboard", "version": "1"}}}); err != nil {
+	if err := c.enc.Encode(map[string]any{"id": "init", "method": "initialize", "params": params}); err != nil {
 		return err
 	}
 	go r.commands(ctx, c.do)
@@ -112,6 +133,10 @@ func (c *codexRelay) do(line []byte) {
 	}
 	c.lock.Lock()
 	defer c.lock.Unlock()
+	if c.restricted != nil && (c.session == "" || cmd.Op == "permission") {
+		c.reply(cmd, false)
+		return
+	}
 	params := map[string]any{"threadId": c.session}
 	var method string
 	switch cmd.Op {
@@ -162,7 +187,7 @@ func (c *codexRelay) receive(line []byte) error {
 		ID     json.RawMessage
 		Method string
 		Error  *json.RawMessage
-		Result struct{ Thread, Turn struct{ ID string } }
+		Result json.RawMessage
 		Params struct {
 			ThreadID               string
 			Command                string
@@ -191,6 +216,10 @@ func (c *codexRelay) receive(line []byte) error {
 			if err := c.enc.Encode(map[string]string{"method": "initialized"}); err != nil {
 				return err
 			}
+			if c.restricted != nil {
+				return c.enc.Encode(map[string]any{"id": "restrictedConfig", "method": "config/read",
+					"params": map[string]any{"cwd": c.dir, "includeLayers": true}})
+			}
 			params := map[string]any{"cwd": c.dir, "approvalPolicy": "never", "sandbox": "danger-full-access"}
 			method := "thread/start"
 			if c.session != "" {
@@ -209,14 +238,36 @@ func (c *codexRelay) receive(line []byte) error {
 				}
 			}
 			return c.enc.Encode(map[string]any{"id": "start", "method": method, "params": params})
+		case "restrictedConfig":
+			if c.restricted == nil || msg.Error != nil || !c.restricted.verifyConfig(msg.Result) {
+				return errors.New("restricted Codex rejected the effective configuration layers")
+			}
+			return c.enc.Encode(map[string]any{"id": "restrictedRequirements", "method": "configRequirements/read", "params": map[string]any{}})
+		case "restrictedRequirements":
+			var req struct{ Requirements json.RawMessage }
+			if c.restricted == nil || msg.Error != nil || json.Unmarshal(msg.Result, &req) != nil || string(req.Requirements) != "null" {
+				return errors.New("restricted Codex cannot verify the managed configuration")
+			}
+			return c.enc.Encode(map[string]any{"id": "start", "method": "thread/start", "params": map[string]any{
+				"cwd": c.dir, "approvalPolicy": "never", "ephemeral": true,
+			}})
 		case "start":
-			if msg.Error != nil || msg.Result.Thread.ID == "" {
+			var result struct{ Thread struct{ ID string } }
+			if msg.Error != nil || json.Unmarshal(msg.Result, &result) != nil || result.Thread.ID == "" {
 				if c.session != "" {
 					return errors.New("Codex thread resume failed")
 				}
 				return errors.New("Codex thread creation failed")
 			}
-			c.session = msg.Result.Thread.ID
+			if c.restricted != nil {
+				if !verifyChannelCodexThread(msg.Result, c.dir) {
+					return errors.New("restricted Codex reported an unexpected workspace or permission profile")
+				}
+				if err := writeChannelCodexReady(c.io, c.dir); err != nil {
+					return fmt.Errorf("write restricted Codex ready proof: %w", err)
+				}
+			}
+			c.session = result.Thread.ID
 			close(c.ready)
 			c.write(map[string]any{"kind": "ready", "session": c.session, "version": c.version})
 			fmt.Println("Codex CLI ready. Follow the session on the phone.")
@@ -224,7 +275,9 @@ func (c *codexRelay) receive(line []byte) error {
 			if cmd, ok := c.pending[id]; ok {
 				delete(c.pending, id)
 				if cmd.Op == "prompt" && msg.Error == nil {
-					c.turn = msg.Result.Turn.ID
+					var result struct{ Turn struct{ ID string } }
+					_ = json.Unmarshal(msg.Result, &result)
+					c.turn = result.Turn.ID
 				}
 				c.reply(cmd, msg.Error == nil)
 			}
@@ -234,7 +287,7 @@ func (c *codexRelay) receive(line []byte) error {
 		if len(msg.ID) == 0 {
 			return nil
 		}
-		if msg.Params.ThreadID != c.session {
+		if c.restricted != nil || msg.Params.ThreadID != c.session {
 			return c.enc.Encode(map[string]any{"id": msg.ID, "result": map[string]string{"decision": "decline"}})
 		}
 		if msg.Method == "item/commandExecution/requestApproval" && msg.Params.AdditionalPermissions == nil &&
