@@ -324,3 +324,17 @@ final class DiagTests: XCTestCase {
         XCTAssertEqual(Diag.kind(.silence), "silence")
     }
 }
+
+final class BugReportTests: XCTestCase {
+    func testReportWithCallAndTurnEvidence() throws {
+        let json = """
+        {"id":"b123","source":"server","title":"Worker error","last":"2026-12-15T12:00:00.123456789Z","count":2,
+         "timeline":[{"id":"t12","at":"2026-12-15T12:00:00Z","status":"failed","result":"No connection"}],
+         "trace":[{"at":"2026-12-15T12:00:00Z","event":"Call connection interrupted"}]}
+        """
+        let report = try JSONDecoder().decode(SessionBug.self, from: Data(json.utf8))
+        XCTAssertEqual(report.timeline?.first?.result, "No connection")
+        XCTAssertEqual(report.trace?.count, 1)
+        XCTAssertNotEqual(SessionBug.timestamp(report.last), report.last)
+    }
+}

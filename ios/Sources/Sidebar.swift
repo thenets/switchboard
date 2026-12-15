@@ -775,6 +775,7 @@ struct AccessSheet: View {
     @State private var showFolders = false
     @State private var showProjectPermissions = false
     @State private var showMainMemory = false
+    @State private var showBugReports = false
     @State private var creating = false
     // Machines (sessions.md §6d): nil until the server answers.
     @State private var machines: [Machine]?
@@ -896,6 +897,15 @@ struct AccessSheet: View {
                     }
                     .padding(.top, 12)
                 }
+                card {
+                    Button { showBugReports = true } label: {
+                        row("Bug reports", detail: "Private diagnostics from recent conversations",
+                            systemImage: "ladybug", chevron: "chevron.right")
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityIdentifier("access-bug-reports")
+                }
+                .padding(.top, 20)
                 UpdateCard(api: api) // the server's version and self-update (UpdateCard.swift)
                 ProfileAccessRow(api: api) // name and "call me" (ProfileScreen.swift)
                 // Which build this is (make ios-install stamps the time, UTC).
@@ -924,6 +934,9 @@ struct AccessSheet: View {
         }
         .sheet(isPresented: $showProjectPermissions) {
             ProjectPermissionsSheet(api: api)
+        }
+        .sheet(isPresented: $showBugReports) {
+            BugReportsPage(api: api)
         }
         .sheet(isPresented: $showMainMemory) {
             MainMemorySheet(api: api)
@@ -1245,5 +1258,145 @@ enum SidebarMenuIcons {
 
     static func symbol(_ name: String, _ color: UIColor = UIColor(Theme.text)) -> UIImage {
         (UIImage(systemName: name) ?? UIImage()).withTintColor(color, renderingMode: .alwaysOriginal)
+    }
+}
+
+// Reports load only when opened. No event subscriptions or badges during calls.
+struct SessionBug: Decodable, Identifiable, Sendable {
+    let id, title, source, last: String
+    let count: Int
+    let session, channel, plan, conversation: String?
+    let codes: [Int]?
+    let timeline: [Turn]?
+    let trace: [Trace]?
+
+    struct Turn: Decodable, Identifiable, Sendable {
+        let id, at, status: String
+        let request, result: String?
+    }
+
+    struct Trace: Decodable, Sendable {
+        let at, event: String
+    }
+
+    static func timestamp(_ value: String) -> String {
+        let date = try? Date(value, strategy: Date.ISO8601FormatStyle(includingFractionalSeconds: true))
+        return (date ?? (try? Date(value, strategy: .iso8601)))?.formatted(date: .abbreviated, time: .standard) ?? value
+    }
+}
+
+private struct BugReportsPage: View {
+    let api: API
+    @Environment(\.dismiss) private var dismiss
+    @State private var reports: [SessionBug]?
+    @State private var failure: String?
+
+    var body: some View {
+        NavigationStack {
+            List {
+                Section {
+                    if let failure {
+                        Text(failure).foregroundStyle(.red)
+                        Button("Try again") { Task { await load() } }
+                    } else if reports == nil {
+                        ProgressView()
+                    } else if reports?.isEmpty == true {
+                        ContentUnavailableView("No recent reports", systemImage: "ladybug")
+                    }
+                    ForEach(reports ?? []) { report in
+                        NavigationLink {
+                            BugReportDetail(api: api, report: report)
+                        } label: {
+                            VStack(alignment: .leading, spacing: 5) {
+                                Text(report.title).font(.headline)
+                                Text("\(report.source) · \(SessionBug.timestamp(report.last))")
+                                    .font(.caption).foregroundStyle(.secondary)
+                            }
+                            if report.count > 1 { Text("×\(report.count)").foregroundStyle(.secondary) }
+                        }
+                        .swipeActions {
+                            Button("Delete", role: .destructive) { Task { await remove(report) } }
+                        }
+                    }
+                } footer: {
+                    Text("Up to 100 reports stay on your server for seven days. Opening a report loads related chat excerpts or call events. Deleting a report leaves the original history intact.")
+                }
+            }
+            .navigationTitle("Bug reports")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
+            .task { await load() }
+            .refreshable { await load() }
+        }
+    }
+
+    private func load() async {
+        do {
+            let items: [SessionBug] = try await api.call("GET", "/bugs")
+            guard !Task.isCancelled else { return }
+            reports = items
+            failure = nil
+        } catch { if !Task.isCancelled { failure = error.localizedDescription } }
+    }
+
+    private func remove(_ report: SessionBug) async {
+        do {
+            let _: [String: Bool] = try await api.call("DELETE", "/bugs/" + report.id)
+            reports?.removeAll { $0.id == report.id }
+        } catch { failure = error.localizedDescription }
+    }
+}
+
+private struct BugReportDetail: View {
+    let api: API
+    let report: SessionBug
+    @State private var detail: SessionBug?
+    @State private var failure: String?
+
+    var body: some View {
+        List {
+            Section {
+                Text(report.title).font(.headline)
+                LabeledContent("Last seen", value: SessionBug.timestamp(report.last))
+                LabeledContent("Source", value: report.source)
+                LabeledContent("Occurrences", value: String(report.count))
+                LabeledContent("Report", value: report.id)
+                if let id = report.conversation { LabeledContent("Call", value: id) }
+                if let id = report.channel { LabeledContent("Channel", value: id) }
+                if let id = report.session { LabeledContent("Session", value: id) }
+                if let id = report.plan { LabeledContent("Task", value: id) }
+                if let codes = report.codes { LabeledContent("Error codes", value: codes.map { String($0) }.joined(separator: ", ")) }
+            }
+            if let failure { Text(failure).foregroundStyle(.red) }
+            else if detail == nil { ProgressView() }
+            if let turns = detail?.timeline {
+                Section("Related turns") {
+                    ForEach(turns) { turn in
+                        VStack(alignment: .leading, spacing: 6) {
+                            Text("\(SessionBug.timestamp(turn.at)) · \(turn.id) · \(turn.status)").font(.caption).foregroundStyle(.secondary)
+                            if let request = turn.request { Text(verbatim: request).fontWeight(.medium) }
+                            if let result = turn.result { Text(verbatim: result) }
+                        }
+                    }
+                }
+            }
+            if let trace = detail?.trace {
+                Section("Call events") {
+                    ForEach(trace.indices, id: \.self) { i in
+                        VStack(alignment: .leading) {
+                            Text(verbatim: trace[i].event)
+                            Text(SessionBug.timestamp(trace[i].at)).font(.caption).foregroundStyle(.secondary)
+                        }
+                    }
+                }
+            }
+        }
+        .textSelection(.enabled)
+        .navigationTitle("Report")
+        .navigationBarTitleDisplayMode(.inline)
+        .task {
+            do { detail = try await api.call("GET", "/bugs/" + report.id) }
+            catch { if !Task.isCancelled { failure = error.localizedDescription } }
+        }
     }
 }

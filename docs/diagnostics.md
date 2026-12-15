@@ -6,6 +6,42 @@ a reply stops halfway. The phone and the server both log what the voice path
 does, event by event, and the server keeps it, so any of these can be read
 back minutes later without the phone attached.
 
+## Private bug reports
+
+On the phone, open **Access → Bug reports** to inspect recent problems.
+Swipe a report to delete it. That leaves the original conversation and
+diagnostic files intact. With Diagnostics enabled, long-press the microphone
+during a call and choose **Report a problem** to mark that moment. This uses
+the existing diagnostic upload queue and works through a temporary outage.
+
+Main and the channel assistant can flag a Switchboard problem as part of a
+normal reply. The server removes the diagnostic marker and saves its category
+without speaking it or creating a chat turn. Separate detectors cover blocked
+Main dispatches, uncertain delivery, channel assistant failures, repeated worker
+failures and unexpected exits. Phone reports cover lost call connections,
+message send failures, audio failures and speech fallback. An ordinary pause
+that produces a no-speech result does not count. A report is evidence to
+investigate. A permission boundary may be functioning correctly.
+
+The server keeps up to 100 reports for seven days. It groups repeats in the
+same scope within ten minutes and keeps references to up to six affected
+turns per group. Only the owner can open reports. Chat excerpts are read from
+retained history on demand with credential redaction. Treat them as private.
+Call details show selected event names from 90 seconds before the last
+occurrence through 30 seconds after it, without audio or transcripts.
+Reports never start an agent, grant permissions or file external tickets.
+
+Use the owner CLI to list reports, inspect one, or capture an existing task
+or call by its full ID. Capturing a call scans the retained diagnostics and
+does not replay the conversation.
+
+```
+switchboard bugs
+switchboard bugs REPORT_ID
+switchboard bugs capture TASK_ID
+switchboard bugs capture-call CONVERSATION_ID
+```
+
 ## Reading it
 
 On the server's Mac:

@@ -190,6 +190,7 @@ Work:
   task TASK                                one task
   cancel TASK                              end a queued or running task
   events [SESSION]                         follow events as JSON lines
+  bugs [ID | capture TASK]                 private Switchboard bug reports (owner)
   diag [--client NAME] [--since 10m] [--conv ID] [--follow] [--utc]
                                            the voice diagnostics timeline: the
                                            iPhone's events and the server's,
@@ -357,6 +358,8 @@ func main() {
 		err = cmdTask(args)
 	case "events":
 		err = cmdEvents(args)
+	case "bugs":
+		err = cmdBugs(args)
 	case "diag":
 		err = cmdDiag(args)
 	case "speak":
