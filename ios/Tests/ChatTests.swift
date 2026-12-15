@@ -6,6 +6,29 @@ import SwiftUI
 /// summaries, session links and the floating card's preview and anchor
 /// (docs/design/chat.md).
 final class ChatTests: XCTestCase {
+    func testStructuredReplyKeepsTablesOutOfProse() {
+        let blocks = ReplyCard.blocks("Check `main`.\n\n| Name | Status |\n| --- | --- |\n| build | OK |\n\n1. Retry\n\nWait for review.")
+        let prose = blocks.compactMap { if case .para(let line) = $0 { return line }; return nil }
+        XCTAssertEqual(prose, ["Check `main`.", "Wait for review."], "Structured data leaked into spoken paragraphs")
+    }
+
+    func testDataOnlyReplyShowsTheSpokenCueOnce() throws {
+        let data = Data(#"{"id":"one","session":"worker","text":"Show results","status":"done","reply":"- Passed","spoken":"The details are in the chat."}"#.utf8)
+        let task = try JSONDecoder().decode(ChatTask.self, from: data)
+        XCTAssertEqual(task.shownReply, "The details are in the chat.\n\n- Passed")
+    }
+
+    func testVisualGroupsKeepWarningsAndExactValues() {
+        XCTAssertEqual(ReplyCard.groups("Check `main`.\n\n### Status\nName | Status\n:--- | ---:\nbuild | OK\n1. Retry\n```sh\nmake build\n```\nWait."), [
+            [.para("Check `main`.")],
+            [.heading("Status"), .table([["Name", "Status"], ["build", "OK"]]), .numbered("1. Retry"), .code("make build")],
+            [.para("Wait.")]
+        ])
+        XCTAssertEqual(ReplyCard.groups("## Build log\n\nFAIL at 12\n\nDo not ship."), [
+            [.heading("Build log"), .code("FAIL at 12")], [.para("Do not ship.")]
+        ])
+    }
+
     private func session(_ id: String, status: String = "idle", prompt: String? = nil, promptText: String? = nil,
                          title: String? = nil, channel: String? = nil) -> AgentSession {
         var json: [String: Any] = ["id": id, "agent": "opencode", "dir": "/work/x", "status": status]

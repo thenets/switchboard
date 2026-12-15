@@ -1081,7 +1081,9 @@ struct PreviewProse: View {
 
     @ViewBuilder private func block(_ b: ReplyCard.Block) -> some View {
         switch b {
-        case .para(let s): ReplyCard.prose(s, style: style, mono: mono, iconScale: 0.4 * scale)
+        case .table(let rows):
+            Text(rows.map { $0.joined(separator: "  ") }.joined(separator: "\n")).font(mono.font)
+        case .numbered(let s), .para(let s): ReplyCard.prose(s, style: style, mono: mono, iconScale: 0.4 * scale)
         case .heading(let s): ReplyCard.prose(s, style: style, mono: mono, iconScale: 0.4 * scale).fontWeight(.semibold)
         case .bullet(let s):
             HStack(alignment: .firstTextBaseline, spacing: 3 * scale) {

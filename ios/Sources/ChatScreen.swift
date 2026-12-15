@@ -32,19 +32,23 @@ struct ChatTask: Decodable, Identifiable, Hashable, Sendable {
     /// lists, diffs; docs/voice-call.md, "Pacing"): shown under the reply,
     /// never read aloud.
     var details: String? = nil
+    var spoken: String? = nil
     var incidents: [WorkerIncident]? = nil
 
     /// The reply as the card shows it: the spoken line, then any details
     /// in a code block.
     var shownReply: String? {
-        guard let reply, !reply.isEmpty else { return reply }
+        guard var reply, !reply.isEmpty else { return reply }
+        if let spoken, spoken == "The details are in the chat.", spoken != reply {
+            reply = spoken + "\n\n" + reply
+        }
         guard let d = details?.trimmingCharacters(in: .whitespacesAndNewlines), !d.isEmpty else { return reply }
         return reply + "\n\n```\n" + d.replacingOccurrences(of: "```", with: "ʼʼʼ") + "\n```"
     }
 
     var date: Date? { ServerTime.parse(created) }
     var open: Bool { status == "queued" || status == "running" || status == "waiting" }
-    var spoken: Bool { voice ?? false }
+    var wasVoice: Bool { voice ?? false }
 }
 
 extension API {
@@ -185,7 +189,7 @@ enum ChatBuilder {
                     appendAnswer(t, sessions: sessions, into: &out)
                 }
             } else {
-                if !t.text.isEmpty { out.append(.user(id: "u-\(t.id)", text: t.text, voice: t.spoken)) }
+                if !t.text.isEmpty { out.append(.user(id: "u-\(t.id)", text: t.text, voice: t.wasVoice)) }
                 appendAnswer(t, sessions: sessions, into: &out)
             }
         }
@@ -229,7 +233,7 @@ enum ChatBuilder {
             case "event": out.append(.label(id: "l-\(t.id)", text: "Triggered"))
             default: break
             }
-            if !t.text.isEmpty { out.append(.user(id: "u-\(t.id)", text: t.text, voice: t.spoken)) }
+            if !t.text.isEmpty { out.append(.user(id: "u-\(t.id)", text: t.text, voice: t.wasVoice)) }
             let s = sessions[t.session]
             let waiting = t.open && (t.status == "waiting" || s?.status == "waiting")
             if !t.session.isEmpty && !waiting {
@@ -259,7 +263,7 @@ enum ChatBuilder {
             out.append(.needs(id: "n-\(t.id)", title: s?.label ?? t.session, session: t.session.isEmpty ? nil : t.session))
         }
         if let reply = t.shownReply, !reply.isEmpty {
-            out.append(.card(id: "c-\(t.id)", text: reply, voice: t.spoken))
+            out.append(.card(id: "c-\(t.id)", text: reply, voice: t.wasVoice))
         } else if waiting, let s, s.pendingPermissions.isEmpty, let summary = PromptSummary.text(s.prompt_text), !summary.isEmpty {
             // No reply yet: what the agent said just above its question (chat.md §7.5 item 3).
             out.append(.card(id: "c-\(t.id)", text: summary, voice: false))
@@ -735,7 +739,7 @@ struct ChatScreen: View {
         case .needs(_, let title, let session):
             NeedsRow(title: title) { if let session { open(Route(id: session)) } }
         case .card(_, let text, let voice):
-            ReplyCard(text: text, voice: voice)
+            ReplyCard(text: text, voice: voice, showSpeech: true)
         case .answer(let id, let text, let open):
             AnswerCard(text: text, open: open || unfolded.contains(id)) {
                 withAnimation(Motion.fade) { _ = unfolded.insert(id) }
@@ -1330,10 +1334,25 @@ struct ReplyCard: View {
     var voice = false
     @Environment(\.chatSessions) private var sessions
 
+    var showSpeech = false
+
     var body: some View {
+        let groups = Self.groups(text)
         VStack(alignment: .leading, spacing: Typography.bodyParagraphGap) {
-            ForEach(Array(Self.blocks(text).enumerated()), id: \.offset) { i, b in
-                block(b, first: i == 0)
+            ForEach(Array(groups.enumerated()), id: \.offset) { index, group in
+                if group.first?.visual == true && showSpeech {
+                    VStack(alignment: .leading, spacing: 8) {
+                        Label("On screen only", systemImage: "eye")
+                            .typeStyle(Typography.caption)
+                            .foregroundStyle(Theme.textSecondary)
+                        content(group, first: false)
+                    }
+                    .padding(10)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(Theme.cardGrouped, in: RoundedRectangle(cornerRadius: Theme.radiusTile))
+                } else {
+                    content(group, first: index == 0)
+                }
             }
         }
         .typeStyle(Typography.body)
@@ -1344,34 +1363,118 @@ struct ReplyCard: View {
         .textSelection(.enabled)
     }
 
-    enum Block: Equatable { case para(String), bullet(String), code(String), heading(String) }
+    private func content(_ group: [Block], first: Bool) -> some View {
+        ForEach(Array(group.enumerated()), id: \.offset) { i, b in
+            block(b, first: first && i == 0)
+        }
+    }
 
+    enum Block: Equatable {
+        case para(String), bullet(String), numbered(String), code(String), heading(String), table([[String]])
+
+        var visual: Bool {
+            if case .para = self { return false }
+            return true
+        }
+    }
+
+    static func groups(_ text: String) -> [[Block]] {
+        var groups: [[Block]] = []
+        for block in blocks(text) {
+            if groups.last?.first?.visual != block.visual { groups.append([]) }
+            groups[groups.count - 1].append(block)
+        }
+        return groups
+    }
+
+    static func cells(_ line: String) -> [String] {
+        var row = line[...]
+        if row.first == "|" { row = row.dropFirst() }
+        if row.last == "|" { row = row.dropLast() }
+        return row.components(separatedBy: "|").map { $0.trimmingCharacters(in: .whitespaces) }
+    }
+
+    // Keep the screen-only boundaries aligned with plainChannelSpeech on the server.
     static func blocks(_ text: String) -> [Block] {
         var out: [Block] = []
         var para: [String] = []
-        var code: [String]?
+        let raw = text.components(separatedBy: "\n")
+        let lines = raw.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+        var log = false
+        var list = false
         func flush() {
             if !para.isEmpty { out.append(.para(para.joined(separator: "\n"))); para = [] }
         }
-        for raw in text.split(separator: "\n", omittingEmptySubsequences: false).map(String.init) {
-            let line = raw.trimmingCharacters(in: .whitespaces)
-            if line.hasPrefix("```") {
-                if let c = code { out.append(.code(c.joined(separator: "\n"))); code = nil } else { flush(); code = [] }
-                continue
-            }
-            if code != nil { code!.append(raw); continue }
-            if line.isEmpty { flush(); continue }
-            if line.hasPrefix("- ") || line.hasPrefix("* ") || line.hasPrefix("• ") {
-                flush(); out.append(.bullet(String(line.dropFirst(2))))
-            } else if line.hasPrefix("#") {
-                flush(); out.append(.heading(line.drop(while: { $0 == "#" }).trimmingCharacters(in: .whitespaces)))
+        var i = 0
+        while i < lines.count {
+            let line = lines[i]
+            let original = raw[i]
+            i += 1
+            if line.hasPrefix("```") || line.hasPrefix("~~~") {
+                flush()
+                list = false
+                log = false
+                let fence = line.prefix(while: { $0 == line.first })
+                let start = i
+                while i < lines.count && !(lines[i].hasPrefix(fence) && lines[i].allSatisfy({ $0 == fence.first })) { i += 1 }
+                out.append(.code(raw[start..<i].joined(separator: "\n")))
+                if i < lines.count { i += 1 }
+            } else if let match = line.prefixMatch(of: /^#{1,6}\s+/) {
+                flush()
+                list = false
+                let title = String(line[match.range.upperBound...])
+                log = ["build log", "logs", "log"].contains(title.lowercased())
+                out.append(.heading(title))
+            } else if line.isEmpty {
+                flush()
+            } else if log {
+                let start = i - 1
+                while i < lines.count && !lines[i].isEmpty && lines[i].prefixMatch(of: /^(#{1,6}\s+|```|~~~)/) == nil {
+                    i += 1
+                }
+                out.append(.code(raw[start..<i].joined(separator: "\n")))
+                log = false
+            } else if line.contains("|"), i < lines.count,
+                      lines[i].wholeMatch(of: /\|?\s*:?[-]+:?\s*(\|\s*:?[-]+:?\s*)+\|?/) != nil {
+                flush()
+                list = false
+                var rows = [cells(line)]
+                i += 1
+                while i < lines.count && lines[i].contains("|") {
+                    rows.append(cells(lines[i]))
+                    i += 1
+                }
+                out.append(.table(rows))
+            } else if let match = line.prefixMatch(of: /^([-+*•]|[0-9]+[.)])\s+/) {
+                flush()
+                list = true
+                out.append(line.first?.isNumber == true ? .numbered(line) : .bullet(String(line[match.range.upperBound...])))
+            } else if list && (original.hasPrefix("  ") || original.hasPrefix("\t")) {
+                out.append(.numbered(line))
             } else {
+                list = false
                 para.append(line)
             }
         }
-        if let c = code { out.append(.code(c.joined(separator: "\n"))) }
         flush()
         return out
+    }
+
+    private func table(_ rows: [[String]]) -> some View {
+        ScrollView(.horizontal) {
+            Grid(alignment: .topLeading, horizontalSpacing: 16, verticalSpacing: 6) {
+                ForEach(Array(rows.enumerated()), id: \.offset) { r, row in
+                    GridRow {
+                        ForEach(Array(row.enumerated()), id: \.offset) { _, cell in
+                            Self.prose(cell, style: r == 0 ? Typography.calloutEmphasis : Typography.callout, sessions: sessions)
+                                .frame(maxWidth: 240, alignment: .leading)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                    }
+                    if r == 0 { Divider().gridCellUnsizedAxes(.horizontal) }
+                }
+            }
+        }
     }
 
     @ViewBuilder private func block(_ b: Block, first: Bool) -> some View {
@@ -1379,6 +1482,8 @@ struct ReplyCard: View {
         switch b {
         case .para(let s): Self.prose(s, style: Typography.body, sessions: sessions, lead: lead)
         case .heading(let s): Self.prose(s, style: Typography.bodyStrong, sessions: sessions, lead: lead)
+        case .table(let rows): table(rows)
+        case .numbered(let s): Self.prose(s, style: Typography.body, sessions: sessions)
         case .bullet(let s):
             HStack(alignment: .firstTextBaseline, spacing: 0) {
                 Text("•").frame(width: 18, alignment: .leading).padding(.leading, 3)
@@ -1463,7 +1568,7 @@ struct AnswerCard: View {
     var body: some View {
         Group {
             if open {
-                ReplyCard(text: text)
+                ReplyCard(text: text, showSpeech: true)
             } else {
                 Button(action: toggle) {
                     HStack(spacing: Theme.space8) {
