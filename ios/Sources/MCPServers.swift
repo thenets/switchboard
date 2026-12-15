@@ -8,6 +8,20 @@ enum MCPAuthentication: String, Codable, CaseIterable, Identifiable, Sendable {
     var title: String { self == .bearer ? "Bearer token" : "OAuth" }
 }
 
+enum MCPApprovalMode: String, Codable, CaseIterable, Sendable {
+    case ask = "ask_always"
+    case read = "allow_read_only"
+    case all = "allow_read_write"
+
+    var title: String {
+        switch self {
+        case .ask: "Ask every time"
+        case .read: "Allow read-only"
+        case .all: "Allow read and write"
+        }
+    }
+}
+
 struct MCPServer: Decodable, Identifiable, Sendable {
     let id: String
     let name: String
@@ -19,9 +33,11 @@ struct MCPServer: Decodable, Identifiable, Sendable {
     private let privateHost: Bool?
     private let channels: [String]?
     private let auto_tools: [String]?
+    private let approval_mode: MCPApprovalMode?
+    private let approval_revision: String?
 
     private enum CodingKeys: String, CodingKey {
-        case id, name, url, auth, enabled, main, channels, auto_tools
+        case id, name, url, auth, enabled, main, channels, auto_tools, approval_mode, approval_revision
         case authorizationPresent = "authenticated"
         case privateHost = "private"
     }
@@ -29,7 +45,23 @@ struct MCPServer: Decodable, Identifiable, Sendable {
     var authenticated: Bool { authorizationPresent ?? false }
     var allowsPrivateHost: Bool { privateHost ?? false }
     var channelIDs: [String] { channels ?? [] }
-    var hasAutomaticTools: Bool { !(auto_tools ?? []).isEmpty }
+    var selectedTools: Bool { approval_mode == nil && !(auto_tools ?? []).isEmpty }
+    var policy: MCPApprovalMode? { selectedTools ? nil : approval_mode ?? .ask }
+    var hasAutomaticTools: Bool { policy != .ask }
+    var canReviewTools: Bool { selectedTools || policy == .ask }
+
+    func policyUpdate(_ mode: MCPApprovalMode) -> MCPServerUpdate {
+        MCPServerUpdate(approval_mode: mode, approval_revision: mode == .ask ? nil : approval_revision)
+    }
+
+    var policyDetail: String {
+        switch policy {
+        case .all: "All tools on this server can run automatically, including new tools and tools that change data."
+        case .read: "Tools the provider marks as read-only can run automatically. Other calls require approval."
+        case .ask: "Every call requires approval. Test the connection to allow individual read-only tools."
+        case nil: "Only the read-only tools you reviewed run automatically. Changing the policy clears your selections."
+        }
+    }
 
     var status: String {
         if !enabled { return "Disabled" }
@@ -73,6 +105,8 @@ struct MCPServerUpdate: Encodable, Sendable {
     var channels: [String]?
     var auto_tools: [String]?
     var tool_approval: MCPToolApproval?
+    var approval_mode: MCPApprovalMode?
+    var approval_revision: String?
     var token: String?
     var client_id: String?
     var client_secret: String?
@@ -254,6 +288,7 @@ private struct MCPServerDetail: View {
     @State private var busy = false
     @State private var editing = false
     @State private var removing = false
+    @State private var confirmingAll = false
     @State private var failure: String?
     @State private var browser = MCPOAuthBrowser()
 
@@ -304,7 +339,28 @@ private struct MCPServerDetail: View {
                 if let failure { Text(failure).foregroundStyle(.red) }
             }
             Section {
-                if let tools {
+                Picker("Approval policy", selection: Binding(get: { server.policy }, set: choosePolicy)) {
+                    if server.selectedTools { Text("Selected tools").tag(nil as MCPApprovalMode?) }
+                    ForEach(MCPApprovalMode.allCases, id: \.self) { policy in
+                        Text(policy.title).tag(Optional(policy))
+                    }
+                }
+                .disabled(!server.authenticated)
+                if server.hasAutomaticTools {
+                    Button("Require approval for all tools") { setPolicy(.ask) }
+                }
+            } header: {
+                Text("Tool approvals")
+            } footer: {
+                Text(server.policyDetail)
+            }
+            .confirmationDialog("Allow all tools on \(server.name)?", isPresented: $confirmingAll, titleVisibility: .visible) {
+                Button("Allow read and write") { setPolicy(.all) }
+            } message: {
+                Text("Current and future tools may change data without confirmation in every conversation with access to this server.")
+            }
+            if let tools {
+                Section("Tools") {
                     ForEach(tools) { tool in
                         VStack(alignment: .leading, spacing: 6) {
                             Text(tool.name).font(.body.weight(.medium))
@@ -314,7 +370,7 @@ private struct MCPServerDetail: View {
                             Text(tool.read_only == true ? "Provider marks as read-only" : "May change data")
                                 .font(.subheadline)
                                 .foregroundStyle(.secondary)
-                            if tool.canApproveAutomatically {
+                            if server.canReviewTools && tool.canApproveAutomatically {
                                 Toggle("Run without asking", isOn: Binding(get: { tool.auto_approved == true },
                                                                             set: { setToolApproval(tool, enabled: $0) }))
                                     .tint(Theme.success)
@@ -322,17 +378,6 @@ private struct MCPServerDetail: View {
                             }
                         }
                     }
-                }
-                if server.hasAutomaticTools {
-                    Button("Require approval for all tools", action: resetToolApprovals)
-                }
-            } header: {
-                Text("Tool approvals")
-            } footer: {
-                if tools == nil {
-                    Text("Test the connection to review its tools.")
-                } else {
-                    Text("Allow automatic calls only for trusted read-only tools. Other calls require approval in Main.")
                 }
             }
             Section {
@@ -371,9 +416,14 @@ private struct MCPServerDetail: View {
         }
     }
 
-    private func resetToolApprovals() {
+    private func choosePolicy(_ mode: MCPApprovalMode?) {
+        guard let mode, mode != server.policy else { return }
+        if mode == .all { confirmingAll = true } else { setPolicy(mode) }
+    }
+
+    private func setPolicy(_ mode: MCPApprovalMode) {
         perform {
-            update(try await api.saveMCPServer(MCPServerUpdate(auto_tools: []), id: server.id))
+            update(try await api.saveMCPServer(server.policyUpdate(mode), id: server.id))
             if tools != nil { try await refreshTools() }
         }
     }

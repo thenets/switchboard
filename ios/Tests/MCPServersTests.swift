@@ -15,6 +15,25 @@ final class MCPServersTests: XCTestCase {
         XCTAssertFalse(server.hasAutomaticTools)
     }
 
+    func testSavedApprovalModesAndScopedUpdates() throws {
+        let base = #"{"id":"a","name":"Test","url":"https://example.com","auth":"oauth","enabled":true,"main":true,"auto_tools":["inspect"],"approval_revision":"scope1"}"#
+        let selected = try JSONDecoder().decode(MCPServer.self, from: Data(base.utf8))
+        XCTAssertTrue(selected.selectedTools)
+        XCTAssertTrue(selected.canReviewTools)
+        XCTAssertNil(selected.policy)
+        for mode in MCPApprovalMode.allCases {
+            let patch = try JSONEncoder().encode(selected.policyUpdate(mode))
+            var expected = ["approval_mode": mode.rawValue]
+            if mode != .ask { expected["approval_revision"] = "scope1" }
+            XCTAssertEqual(try JSONDecoder().decode([String: String].self, from: patch), expected)
+            let body = String(base.dropLast()) + ",\"approval_mode\":\"\(mode.rawValue)\"}"
+            let server = try JSONDecoder().decode(MCPServer.self, from: Data(body.utf8))
+            XCTAssertEqual(server.policy, mode)
+            XCTAssertEqual(server.canReviewTools, mode == .ask)
+            XCTAssertEqual(server.hasAutomaticTools, mode != .ask)
+        }
+    }
+
     func testOnlyReviewedReadOnlyToolsOfferAutomaticApproval() throws {
         let body = """
         [{"name":"inspect","read_only":true,"review_token":"revision:metadata","auto_approved":true},

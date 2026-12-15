@@ -7,15 +7,30 @@ provider's tools. Under **Available to**, turn on **Main chat and voice** or sel
 channels. You can replace the token, reconnect OAuth, disable the connection,
 or remove it from the same screen.
 
-Tool calls require confirmation in **Pending approvals** in Main. After
-testing the connection, review a tool that the provider marks read-only and
-turn on **Run without asking** for that tool if you trust it. Use **Require
-approval for all tools** to clear every selection. A changed tool definition
-requires a new review. Changing the endpoint, credentials, or private trust
-settings, or adding Main or a worker channel to the connection, clears
-automatic approvals. Connections saved with either former server-wide
-automatic mode now require confirmation for every tool. The server makes the
-remote requests and keeps provider credentials in its private state directory.
+Choose an **Approval policy** in the server details. It applies to Main
+and the channels that have access to this connection.
+
+- **Ask every time** is the default. Pending approvals appear in Main and
+  the originating channel. Allow or deny applies to that call only.
+- To allow specific read-only tools, start with **Ask every time**, test the
+  connection and turn on **Run without asking** for each trusted tool.
+  If the tool definition changes, review it again.
+- **Allow read-only** trusts the provider's read-only labels, including
+  new tools. Other calls require approval.
+- **Allow read and write** allows all current and future tools on this
+  connection to run automatically, including tools that change data.
+
+Use **Require approval for all tools** to reset the policy. Saved policies
+persist across restarts for the same credential grant. Replacing credentials,
+changing the endpoint or private trust settings, or adding access to Main
+or another channel clears automatic approvals. Switchboard keeps credentials
+in its private state directory.
+
+The channel assistant can use connections enabled for its channel even
+when the worker is stopped or busy. It follows the same tool approval
+rules. Pending calls and results belong to the originating channel and
+Task conversation. Ask for the result there after approving the request.
+Changing workers does not transfer access to their own tool calls.
 
 ## Deployment
 
