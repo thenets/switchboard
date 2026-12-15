@@ -28,7 +28,7 @@ import (
 // port. Nothing of the live server is touched: not its port, its state or
 // its tmux socket. The scratch folders and the container are removed.
 //
-//	make agent-images   # once: builds switchboard-opencode:2.5.1-relay1
+//	make agent-images   # once: builds switchboard-opencode:2.5.1-relay2
 //	go test -tags live -run TestLiveStructuredOpencode -v -timeout 10m ./internal/server/
 //
 // The task runs a bash command and edits a file behind an "ask" permission,

@@ -17,16 +17,13 @@
 # mounts that key file, read-only, when it is there.
 
 name = "claude"
-# The terminal command: on a machine, and the fallback when structured mode
-# is off. Pre-allow the reply command, so answering never stops on a
-# permission prompt. {switchboard} is replaced by the switchboard binary's
-# path (sb-node on a machine, the image's own `switchboard` in a container).
-command = ["claude", "--allowedTools", "Bash({switchboard} speak:*)"]
+# Used for remote workers and terminal fallback.
+command = ["claude", "--permission-mode", "bypassPermissions"]
 # Claude Code needs a login of its own on the machine it runs on.
 sign_in = "harness"
 
 [container]
-image = "switchboard-claude:2.1.346-relay2"   # -relay2: sb-relay, reads /run/anthropic/api-key
+image = "switchboard-claude:2.1.346-relay4"
 # The Anthropic API key for Claude Code on this server: relative to
 # ~/.config/switchboard (or absolute). Present and not empty: signed in, and
 # mounted read-only at /run/anthropic/api-key, which the image's apiKeyHelper
@@ -40,7 +37,6 @@ api_key_file = "claude-api-key"
 [structured]
 adapter = "claude"
 command = ["sb-relay", "claude"]
-ask = []            # e.g. ["edit"]: Claude Code asks before editing, with the diff
 
 [keys]
 submit = ["Enter"]

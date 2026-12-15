@@ -28,6 +28,7 @@ import (
 	"switchboard/internal/diag"
 	"switchboard/internal/host"
 	"switchboard/internal/machines"
+	"switchboard/internal/mcpconn"
 	"switchboard/internal/native"
 	"switchboard/internal/sshca"
 )
@@ -151,6 +152,12 @@ type Config struct {
 	// Machines are the remote machines sessions may run on (machines.go,
 	// docs/machines.md); nil: this server only.
 	Machines MachineHub
+	// MCP enables owner-managed remote tool connections.
+	MCP                 bool
+	MCPOAuthRedirect    string
+	MCPOAuthMetadataURL string
+	MCPWorkerURL        string
+	MCPPrivateHosts     []string
 	// VocabDebounce is the quiet time before a project's word list is
 	// rebuilt (vocab.go; VocabDebounce by default).
 	VocabDebounce time.Duration
@@ -215,6 +222,7 @@ type Server struct {
 	clock    func() time.Time
 	// voc: the recognizer's word lists (vocab.go, docs/vocab.md).
 	voc *vocabState
+	mcp *mcpServer
 	// pendingEnds: end_calls read from the main session's outbox, said
 	// at the end of the Tick (goodbye.go). Under mu.
 	pendingEnds []pendingEnd
@@ -260,6 +268,17 @@ func New(cfg Config) (*Server, error) {
 		acks: map[string]string{}, activity: map[string]string{},
 		journals: map[string]*native.Journal{}, folders: map[string]native.Adapter{},
 		diag: diag.NewStore(filepath.Join(cfg.StateDir, "diag"))}
+	if cfg.MCP {
+		broker, err := mcpconn.New(cfg.StateDir, mcpconn.Options{PrivateHosts: cfg.MCPPrivateHosts})
+		if err != nil {
+			return nil, fmt.Errorf("MCP connections: %w", err)
+		}
+		oauth, err := newMCPOAuth(cfg.StateDir, cfg.MCPOAuthRedirect, cfg.MCPOAuthMetadataURL)
+		if err != nil {
+			return nil, fmt.Errorf("MCP OAuth: %w", err)
+		}
+		s.mcp = &mcpServer{broker: broker, oauth: oauth, calls: make(map[string]*mcpInvocation)}
+	}
 	if err := s.initVocab(); err != nil {
 		return nil, err
 	}
@@ -1052,12 +1071,15 @@ func (s *Server) readOutboxLocked(sess *Session) {
 			HeardAs *struct{ Heard, Meant string } `json:"heard_as"`
 			EndCall bool                           `json:"end_call"`
 			// PlanTool: a channel's tool call about a task (plantools.go).
-			PlanTool *planToolReq `json:"plan_tool"`
+			PlanTool *planToolReq      `json:"plan_tool"`
+			MCPTool  *mcpWorkerRequest `json:"mcp_tool"`
 		}
 		if json.Unmarshal([]byte(line), &msg) != nil {
 			continue
 		}
 		switch {
+		case msg.MCPTool != nil:
+			s.mcpWorkerLocked(sess, *msg.MCPTool)
 		case msg.PlanTool != nil:
 			s.planToolLocked(sess, *msg.PlanTool)
 		case msg.EndCall:
@@ -1632,7 +1654,7 @@ func (s *Server) observeLocked(sess *Session, screen string) *dispatch {
 			now := time.Now()
 			t.Status, t.Started, t.lastSubmit = TaskRunning, &now, now
 			sess.ActiveAt = now
-			text := s.channelInstructionsLocked(t) + s.planContextLocked(t) + pasteText(t)
+			text := s.channelInstructionsLocked(t) + s.mcpWorkerInstructionsLocked(sess) + s.planContextLocked(t) + pasteText(t)
 			primed := false
 			if strings.HasPrefix(t.Note, "waiting for ") {
 				t.Note = ""

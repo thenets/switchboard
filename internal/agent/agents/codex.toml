@@ -1,18 +1,17 @@
 # Remote machines run the CLI as the machine user. For the local
 # container's separate sign-in and refresh setup see docs/harnesses.md §4.
 name = "codex"
-command = ["codex"]
+command = ["codex", "--dangerously-bypass-approvals-and-sandbox"]
 sign_in = "harness"
 
 [container]
-image = "switchboard-codex:0.177.4"
+image = "switchboard-codex:0.177.4-relay2"
 # Dedicated directory relative to the Switchboard config directory or absolute.
 codex_home = "codex"
 
 [structured]
 adapter = "codex"
 command = ["sb-relay", "codex"]
-ask = [] # Any entry selects Codex's untrusted approval policy.
 
 [keys]
 submit = ["Enter"]

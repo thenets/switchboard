@@ -26,22 +26,28 @@
 #
 # Every tool takes --task <id> to name a task; otherwise it is the task of
 # the message in progress.
+#
+# A channel's approved MCP connections also use the outbox. A call can
+# return a pending request ID instead of a tool result.
+#   switchboard mcp list | tools CONNECTION | call CONNECTION TOOL JSON | result REQUEST
 set -eu
 case "${1:-}" in
-speak|plan|step|notes|history) ;;
+speak|plan|step|notes|history|mcp) ;;
 *)
   echo 'usage: switchboard speak "<reply as shown>" [--spoken "<the same, as said aloud>"]' >&2
   echo '       switchboard plan [edit ...] | step start|done|redo ... | notes | history ...' >&2
+  echo '       switchboard mcp list | tools CONNECTION | call CONNECTION TOOL JSON | result REQUEST' >&2
   exit 2
   ;;
 esac
 # Parse and JSON-escape with python (in the image) so quotes and newlines
 # survive.
 exec python3 - "${SWITCHBOARD_OUTBOX:-/switchboard/outbox.jsonl}" "$@" <<'PY'
-import json, os, sys, time, uuid
+import json, os, re, sys, time, uuid
 
 box, cmd, args = sys.argv[1], sys.argv[2], sys.argv[3:]
 SPEAK_USAGE = 'usage: switchboard speak "<reply as shown>" [--spoken "<the same, as said aloud>"]'
+MCP_USAGE = 'usage: switchboard mcp list | tools CONNECTION | call CONNECTION TOOL JSON | result REQUEST'
 
 
 def append(msg):
@@ -112,13 +118,13 @@ def need(pos, n, usage):
         sys.exit("usage: switchboard " + usage)
 
 
-def call(req, timeout=30.0):
+def exchange(req, field, suffix, timeout):
     req["id"] = uuid.uuid4().hex[:16]
     replies = os.path.join(os.path.dirname(box), "replies")
-    path = os.path.join(replies, req["id"] + ".json")
-    append({"plan_tool": req, "time": time.time()})
-    deadline = time.time() + timeout
-    while time.time() < deadline:
+    path = os.path.join(replies, req["id"] + suffix)
+    append({field: req, "time": time.time()})
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
         try:
             with open(path) as f:
                 rep = json.load(f)
@@ -131,9 +137,42 @@ def call(req, timeout=30.0):
             pass
         if not rep.get("ok"):
             sys.exit("switchboard: " + rep.get("error", "refused"))
-        print(rep.get("text", "done."))
-        return
+        return rep
     sys.exit("switchboard: no answer from the server in %ds (is this a channel's session?)" % timeout)
+
+
+def call(req):
+    print(exchange(req, "plan_tool", ".json", 30).get("text", "done."))
+
+
+def mcp(args):
+    if not args:
+        sys.exit(MCP_USAGE)
+    op, rest = args[0], args[1:]
+    sizes = {"list": 0, "tools": 1, "call": 3, "result": 1}
+    if sizes.get(op) != len(rest):
+        sys.exit(MCP_USAGE)
+    if rest and not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", rest[0]):
+        sys.exit("switchboard: invalid MCP connection or request ID")
+    req = {"op": op}
+    if op in ("tools", "call"):
+        req["connection"] = rest[0]
+    if op == "result":
+        req["request"] = rest[0]
+    if op == "call":
+        tool, raw = rest[1], rest[2]
+        if not tool or len(tool.encode()) > 256:
+            sys.exit("switchboard: invalid MCP tool name")
+        try:
+            arguments = json.loads(raw)
+            size = len(json.dumps(arguments, separators=(",", ":"), ensure_ascii=False, allow_nan=False).encode())
+        except (ValueError, RecursionError):
+            sys.exit("switchboard: MCP arguments must be valid JSON")
+        if not isinstance(arguments, dict) or size > 8 * 1024:
+            sys.exit("switchboard: MCP arguments must be a JSON object up to 8 KiB")
+        req.update(tool=tool, arguments=arguments)
+    reply = exchange(req, "mcp_tool", ".mcp.json", 40)
+    print(json.dumps(reply["value"], ensure_ascii=False))
 
 
 def common(flags):
@@ -251,5 +290,5 @@ def history(args):
     call(req)
 
 
-{"speak": speak, "plan": plan, "step": step, "notes": notes, "history": history}[cmd](args)
+{"speak": speak, "plan": plan, "step": step, "notes": notes, "history": history, "mcp": mcp}[cmd](args)
 PY

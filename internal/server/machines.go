@@ -296,9 +296,9 @@ func (s *Server) RemoveMachine(name string, uninstall, deleteLogs bool) error {
 	return nil
 }
 
-// launchOnMachine starts a session through the machine's sb-node: run
-// directly as its SSH user (no container), with no server address, token
-// or API key in its environment. Its only way back is its journal.
+// launchOnMachine starts a session through the machine's sb-node, directly as
+// its SSH user. With remote MCP enabled, a channel session receives only the
+// pinned broker address and its own session credential for making MCP calls.
 func (s *Server) launchOnMachine(sess *Session, def *agent.Def) error {
 	if s.cfg.Machines == nil {
 		return errNoMachines
@@ -311,7 +311,18 @@ func (s *Server) launchOnMachine(sess *Session, def *agent.Def) error {
 	for i, a := range def.Command {
 		argv[i] = strings.ReplaceAll(a, ExePlaceholder, exe)
 	}
-	return s.hostFor(sess).Start(sess.Terminal, sess.Dir, map[string]string{}, argv, sess.Log)
+	env := map[string]string{}
+	if s.mcp != nil && s.cfg.MCPWorkerURL != "" && sess.Channel != "" && s.cfg.AgentEnv != nil && s.cfg.Auth != nil {
+		token := s.cfg.AgentEnv(sess.ID)["SWITCHBOARD_TOKEN"]
+		if pin := s.pin(); pin != "" && token == s.cfg.Auth.AgentToken(sess.ID) {
+			env = map[string]string{
+				"SWITCHBOARD_MCP_URL":   s.cfg.MCPWorkerURL,
+				"SWITCHBOARD_MCP_PIN":   pin,
+				"SWITCHBOARD_MCP_TOKEN": token,
+			}
+		}
+	}
+	return s.hostFor(sess).Start(sess.Terminal, sess.Dir, env, argv, sess.Log)
 }
 
 // markWaitingLocked notes on a stale session's queued tasks that they wait

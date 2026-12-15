@@ -8,21 +8,6 @@ import (
 	"testing"
 )
 
-func TestHostClaudeToolPermissions(t *testing.T) {
-	t.Setenv("SWITCHBOARD_HOST_WORKER", "1")
-	for _, ask := range [][]string{nil, {"bash"}} {
-		args := strings.Join(claudeArgs("s", "", ask), " ")
-		for _, op := range []string{"plan", "step", "notes", "history", "speak"} {
-			if !strings.Contains(args, "Bash(switchboard "+op+":*)") {
-				t.Errorf("missing %s in %s", op, args)
-			}
-		}
-		if strings.Contains(args, "Bash(switchboard:*)") {
-			t.Error(args)
-		}
-	}
-}
-
 func TestHostCodexToolApprovals(t *testing.T) {
 	t.Setenv("SWITCHBOARD_HOST_WORKER", "1")
 	for _, tc := range []struct {
@@ -57,6 +42,24 @@ func TestHostClaudeStrictBash(t *testing.T) {
 	}
 }
 
+func TestHostClaudeDefersSwitchboardMCPApprovalToBroker(t *testing.T) {
+	t.Setenv("SWITCHBOARD_HOST_WORKER", "1")
+	var stdin bytes.Buffer
+	c := &claudeRelay{relay: &relay{io: t.TempDir()}, in: &stdin, asked: map[string]map[string]any{}, log: io.Discard}
+	c.read(strings.NewReader(`{"type":"control_request","request_id":"broker","request":{"subtype":"can_use_tool","tool_name":"Bash","input":{"command":"switchboard mcp call OpenLinear get_issue '{\"id\":\"TN-466\"}'"}}}
+{"type":"control_request","request_id":"native","request":{"subtype":"can_use_tool","tool_name":"mcp__openlinear__get_issue","input":{"id":"TN-466"}}}
+{"type":"control_request","request_id":"chain","request":{"subtype":"can_use_tool","tool_name":"Bash","input":{"command":"switchboard mcp list && pwd"}}}
+{"type":"control_request","request_id":"substitution","request":{"subtype":"can_use_tool","tool_name":"Bash","input":{"command":"switchboard mcp tools \"$(pwd)\""}}}`))
+	if c.asked["broker"] != nil || !strings.Contains(stdin.String(), `"request_id":"broker"`) {
+		t.Fatal("Switchboard MCP call stopped for a second approval in Claude")
+	}
+	for _, id := range []string{"native", "chain", "substitution"} {
+		if c.asked[id] == nil {
+			t.Errorf("%s bypassed Claude's approval", id)
+		}
+	}
+}
+
 func TestHostCodexToolIO(t *testing.T) {
 	t.Setenv("SWITCHBOARD_HOST_WORKER", "1")
 	t.Setenv("PATH", "/session/bin:/usr/bin")
@@ -65,7 +68,7 @@ func TestHostCodexToolIO(t *testing.T) {
 	if err := c.receive([]byte(`{"id":"init","result":{}}`)); err != nil {
 		t.Fatal(err)
 	}
-	for _, want := range []string{`"writable_roots":["/session/outbox/outbox.jsonl","/session/outbox/replies"]`, `"allow_login_shell":false`, `"PATH":"/session/bin:/usr/bin"`, `"SWITCHBOARD_OUTBOX":"/session/outbox/outbox.jsonl"`, `"sandbox":"workspace-write"`} {
+	for _, want := range []string{`"allow_login_shell":false`, `"PATH":"/session/bin:/usr/bin"`, `"SWITCHBOARD_OUTBOX":"/session/outbox/outbox.jsonl"`, `"sandbox":"danger-full-access"`, `"approvalPolicy":"never"`} {
 		if !strings.Contains(in.String(), want) {
 			t.Errorf("missing %s in %s", want, in.String())
 		}

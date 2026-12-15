@@ -236,6 +236,9 @@ Backups (docs/production.md "Step 2: backup and restore"):
 Agent side:
   speak TEXT...                            reply to the current message
                                            (uses $SWITCHBOARD_SESSION)
+  mcp list | tools CONNECTION              list permitted web MCP connections or tools
+  mcp call CONNECTION TOOL JSON            request a tool call
+  mcp result REQUEST                       check a tool call's outcome
 
 SESSION is a session id or name. The CLI reads the server address, its
 key pin and its token from ~/.config/switchboard/client.json, which serve
@@ -251,6 +254,8 @@ func main() {
 	cmd, args := os.Args[1], os.Args[2:]
 	var err error
 	switch cmd {
+	case "mcp":
+		err = cmdMCP(args)
 	case "serve":
 		err = serve(args)
 	case "install":
@@ -415,10 +420,24 @@ func serve(args []string) (err error) {
 	channelsDir := fs.String("channels-dir", "", "where channels' clones go (default ~/projects/.switchboard-channels)")
 	setupKey := fs.String("ssh-setup-key", "", "absolute owner-selected key for approved machine setup only (public key with --ssh-setup-agent)")
 	setupAgent := fs.String("ssh-setup-agent", "", "absolute SSH agent socket for the selected setup public key")
+	mcpOAuthRedirect := fs.String("mcp-oauth-redirect", "", "registered HTTPS /mcp/oauth/callback URL (default: Switchboard iPhone callback)")
+	mcpOAuthMetadata := fs.String("mcp-oauth-client-metadata", "", "public HTTPS URL of the MCP OAuth client metadata document")
+	mcpWorkerURL := fs.String("mcp-worker-url", "", "pinned Switchboard HTTPS base URL reachable from opted-in SSH workers")
+	var mcpPrivateHosts []string
+	fs.Func("mcp-private-host", "allow a specific private MCP or OAuth hostname or IP (repeatable)", func(v string) error {
+		mcpPrivateHosts = append(mcpPrivateHosts, v)
+		return nil
+	})
 	nodeDir := fs.String("sb-node-dir", "", "the sb-node builds for remote machines (default: share/switchboard/sb-node beside the binary)")
 	forceSchema := fs.Bool("force-schema", false, "start even if registry.json, auth.json or machines.json was written by a newer switchboard (newer schema)")
 	logPath := fs.String("log", "", "the server log, rotated (default "+logx.DefaultPath()+"; - for stderr)")
 	_ = fs.Parse(args)
+	if *mcpWorkerURL != "" {
+		u, err := url.Parse(*mcpWorkerURL)
+		if err != nil || u.Scheme != "https" || u.Host == "" || u.User != nil || (u.Path != "" && u.Path != "/") || u.RawQuery != "" || u.Fragment != "" {
+			return errors.New("MCP worker URL must be a Switchboard HTTPS base URL")
+		}
+	}
 
 	stopLog, err := startServeLog(serveLogPath(*logPath))
 	if err != nil {
@@ -630,28 +649,33 @@ func serve(args []string) (err error) {
 		RecoveryWindow: *recoveryWindow,
 		ImagesChecked:  imagesChecked,
 
-		Machines:    server.Hub(mgr),
-		StateDir:    *state,
-		ForceSchema: *forceSchema,
-		URL:         localURL,
-		Exe:         exe,
-		Agents:      defs,
-		Host:        host.Tmux{Socket: *socket},
-		Sandbox:     sandbox,
-		Updater:     updaterOf(upd),
-		ChannelsDir: *channelsDir,
-		AllowHost:   *allowHost,
-		Auth:        store,
-		SSH:         credentials,
-		Pin:         pin,
-		RotateTLS:   rotateTLS,
-		RemoteURLs:  listeners.RemoteURLs,
-		MainKeyFile: filepath.Join(configDir(), "anthropic-api-key"),
-		ConfigDir:   configDir(),
-		Titler:      server.HaikuTitler{KeyFile: filepath.Join(configDir(), "anthropic-api-key")},
-		Cleaner:     server.HaikuCleaner{KeyFile: filepath.Join(configDir(), "anthropic-api-key")},
-		Farewell:    server.HaikuFarewell{KeyFile: filepath.Join(configDir(), "anthropic-api-key")},
-		Lines:       server.HaikuLines{KeyFile: filepath.Join(configDir(), "anthropic-api-key")},
+		Machines:            server.Hub(mgr),
+		StateDir:            *state,
+		ForceSchema:         *forceSchema,
+		URL:                 localURL,
+		Exe:                 exe,
+		Agents:              defs,
+		Host:                host.Tmux{Socket: *socket},
+		Sandbox:             sandbox,
+		Updater:             updaterOf(upd),
+		ChannelsDir:         *channelsDir,
+		AllowHost:           *allowHost,
+		Auth:                store,
+		SSH:                 credentials,
+		MCP:                 true,
+		MCPOAuthRedirect:    *mcpOAuthRedirect,
+		MCPOAuthMetadataURL: *mcpOAuthMetadata,
+		MCPWorkerURL:        *mcpWorkerURL,
+		MCPPrivateHosts:     mcpPrivateHosts,
+		Pin:                 pin,
+		RotateTLS:           rotateTLS,
+		RemoteURLs:          listeners.RemoteURLs,
+		MainKeyFile:         filepath.Join(configDir(), "anthropic-api-key"),
+		ConfigDir:           configDir(),
+		Titler:              server.HaikuTitler{KeyFile: filepath.Join(configDir(), "anthropic-api-key")},
+		Cleaner:             server.HaikuCleaner{KeyFile: filepath.Join(configDir(), "anthropic-api-key")},
+		Farewell:            server.HaikuFarewell{KeyFile: filepath.Join(configDir(), "anthropic-api-key")},
+		Lines:               server.HaikuLines{KeyFile: filepath.Join(configDir(), "anthropic-api-key")},
 		AgentEnv: func(session string) map[string]string {
 			// A host agent's `switchboard speak` may speak for its own
 			// session and nothing else.

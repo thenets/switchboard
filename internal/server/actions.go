@@ -317,6 +317,12 @@ func (s *Server) AnswerAction(id string, allow, voice bool) (ActionRequest, erro
 	return s.answerAction(id, allow, voice, "")
 }
 func (s *Server) answerAction(id string, allow, voice bool, device string) (ActionRequest, error) {
+	if strings.HasPrefix(id, mcpApprovalPrefix) {
+		if voice {
+			return ActionRequest{}, errors.New("Review MCP tool calls on the approval card")
+		}
+		return s.mcpAnswer(id, allow)
+	}
 	if sid, ok := strings.CutPrefix(id, stopRequestPrefix); ok {
 		s.mu.Lock()
 		sess, err := s.findLocked(sid)

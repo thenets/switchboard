@@ -700,21 +700,22 @@ struct ChatScreen: View {
         .accessibilityIdentifier("stopAsk-\(s.id)")
     }
 
-    /// Another request of main's ("Close #docs?", "Delete #old?"): the
-    /// same card as a stop request, Allow / Not now.
+    /// A request to approve an action, account enrollment, or MCP tool call.
     @ViewBuilder private func actionAskRows(_ r: ActionRequest) -> some View {
+        let isMCPCall = r.kind == "mcp.call"
+        let approve = isMCPCall ? "Run tool" : r.isEnrollment ? "Enroll account" : StopRequests.allow
+        let deny = isMCPCall || r.isEnrollment ? "Deny" : StopRequests.notNow
         VStack(alignment: .leading, spacing: 0) {
             NeedsRow(title: ActionRequests.title(r)) {}
-            if r.isEnrollment {
-                Text(verbatim: ActionRequests.card(r))
+            if r.isEnrollment || isMCPCall {
+                Text(verbatim: isMCPCall ? r.detail ?? "" : ActionRequests.card(r))
                     .font(.footnote.monospaced()).textSelection(.enabled)
                     .fixedSize(horizontal: false, vertical: true)
                     .padding(.top, Theme.space8)
             } else {
                 ReplyCard(text: ActionRequests.card(r)).padding(.top, Theme.space8)
             }
-            QuickReplies(options: [(r.isEnrollment ? "Enroll account" : StopRequests.allow, true),
-                                   (r.isEnrollment ? "Deny" : StopRequests.notNow, false)], busy: answering) { allow in
+            QuickReplies(options: [(approve, true), (deny, false)], busy: answering) { allow in
                 await answerAction(r.id, allow)
             }
             .padding(.top, Theme.space16)

@@ -771,6 +771,8 @@ struct AccessSheet: View {
     @State private var machinesFailure: String?
     @State private var machinesOpen: MachinesOpen?
     @Namespace private var machinesZoom
+    @State private var mcpOpen = false
+    @Namespace private var mcpZoom
 
     private var samples: Bool {
         #if DEBUG
@@ -828,6 +830,14 @@ struct AccessSheet: View {
                     .buttonStyle(.plain)
                     .matchedTransitionSource(id: "machines", in: machinesZoom)
                     .accessibilityIdentifier("access-machines")
+                    separator
+                    Button { mcpOpen = true } label: {
+                        row("MCP servers", detail: "Connections, channel access, and tool approvals",
+                            systemImage: "point.3.connected.trianglepath.dotted", chevron: "chevron.right")
+                    }
+                    .buttonStyle(.plain)
+                    .matchedTransitionSource(id: "mcp", in: mcpZoom)
+                    .accessibilityIdentifier("access-mcp-servers")
                     ForEach(granted, id: \.self) { k in
                         separator
                         row(k.title, detail: k.grantedDetail, systemImage: k.systemImage)
@@ -869,6 +879,10 @@ struct AccessSheet: View {
         .fullScreenCover(item: $machinesOpen, onDismiss: { Task { await loadMachines() } }) { o in
             MachinesPage(api: api, pairing: pairing, startAdding: o.adding)
                 .navigationTransition(.zoom(sourceID: "machines", in: machinesZoom))
+        }
+        .fullScreenCover(isPresented: $mcpOpen) {
+            MCPServersPage(api: api, channels: channels)
+                .navigationTransition(.zoom(sourceID: "mcp", in: mcpZoom))
         }
         .sheet(isPresented: $creating) {
             NewChannelSheet(api: api, taken: channels.map(\.name), sample: samples) { _ in

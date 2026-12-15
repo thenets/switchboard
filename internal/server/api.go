@@ -67,6 +67,7 @@ func (s *Server) Handler() http.Handler {
 	}
 	// The recognizer's word lists (vocab.go, docs/vocab.md): Luiz's phone
 	// and CLI only.
+	s.mcpRoutes(handle)
 	handle("GET /vocab", owner, s.serveVocab)
 	handle("POST /vocab/fixes", owner, s.serveVocabFix)
 	handle("DELETE /vocab/fixes", owner, s.serveVocabFix)
@@ -704,6 +705,9 @@ func (s *Server) Handler() http.Handler {
 	handle("GET /requests", read, func(w http.ResponseWriter, r *http.Request) {
 		all := s.Requests()
 		caller := callerOf(r)
+		if caller.Role == auth.Owner {
+			all = append(all, s.mcpPending()...)
+		}
 		all = slices.DeleteFunc(all, func(q ActionRequest) bool {
 			return q.Kind == ActEnrollMachine && caller.Role == auth.Owner && (q.Enrollment == nil || q.Enrollment.Signer != caller.Device)
 		})

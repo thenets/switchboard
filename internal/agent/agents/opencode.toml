@@ -14,7 +14,7 @@ command = ["opencode"]
 sign_in = "not_needed"
 
 [container]
-image = "switchboard-opencode:2.5.1-relay1"   # -relay1: carries sb-relay
+image = "switchboard-opencode:2.5.1-relay2"   # -relay2: web MCP adapter
 
 # Structured mode (docs/native-sessions.md): sb-relay runs `opencode serve`
 # in the container and relays its event stream, so the phone shows the

@@ -417,7 +417,7 @@ func (s *Server) observeStructuredLocked(sess *Session) {
 		if strings.HasPrefix(t.Note, "waiting for ") {
 			t.Note = ""
 		}
-		text := s.channelInstructionsLocked(t) + s.planContextLocked(t) + pasteText(t)
+		text := s.channelInstructionsLocked(t) + s.mcpWorkerInstructionsLocked(sess) + s.planContextLocked(t) + pasteText(t)
 		if !sess.Primed && def != nil && def.WantsStandingInstruction() {
 			// The image's own `switchboard`, which writes to the outbox.
 			text = StandingInstruction("switchboard") + "\n\n" + text

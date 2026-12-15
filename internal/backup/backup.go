@@ -52,8 +52,9 @@ const DefaultKeep = 10
 // StateFiles are the JSON state files, with a schema number each.
 var StateFiles = []string{"registry.json", "auth.json", "machines.json"}
 
-// stateExtras are kept as is (no schema, not JSON).
-var stateExtras = []string{"tls-key.pem"}
+// stateExtras are kept as is, without registry schema checks. MCP
+// credentials live separately under state/secrets and are excluded.
+var stateExtras = []string{"tls-key.pem", "mcp-connections.json"}
 
 // Paths are where the server keeps what a backup holds.
 type Paths struct {

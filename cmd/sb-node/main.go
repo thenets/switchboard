@@ -8,6 +8,7 @@
 //	sb-node attach                      relay the daemon's protocol over stdio
 //	sb-node daemons                     list running daemons (JSON)
 //	sb-node speak TEXT...               reply from inside a session
+//	sb-node mcp list|tools|call|result   use tools shared with this session
 //	sb-node probe [--harness N=CMD]... [--root R]...   read-only look (JSON)
 //	sb-node folders --root R...         candidate folders (JSON)
 //	sb-node git clone|merge|remove ...  channel clones, with git's safety flags
@@ -22,19 +23,22 @@ import (
 	"io"
 	"log"
 	"net"
+	"net/url"
 	"os"
 	"path/filepath"
 	"sort"
 	"strings"
 	"time"
 
+	"switchboard/internal/client"
 	"switchboard/internal/gitsafe"
+	"switchboard/internal/mcpcli"
 	"switchboard/internal/node"
 )
 
 func main() {
 	if len(os.Args) < 2 {
-		fmt.Fprintln(os.Stderr, "usage: sb-node version|start|daemon|attach|daemons|speak|probe|folders|git|uninstall")
+		fmt.Fprintln(os.Stderr, "usage: sb-node version|start|daemon|attach|daemons|speak|mcp|probe|folders|git|uninstall")
 		os.Exit(2)
 	}
 	l := node.Layout{Base: node.BaseDir()}
@@ -53,6 +57,8 @@ func main() {
 		err = printJSON(nonNil(node.Daemons(l)))
 	case "speak":
 		err = cmdSpeak(args)
+	case "mcp":
+		err = cmdMCP(args)
 	case "probe":
 		err = cmdProbe(args)
 	case "folders":
@@ -215,6 +221,30 @@ func cmdSpeak(args []string) error {
 	}
 	fmt.Println("said.")
 	return nil
+}
+
+func cmdMCP(args []string) error {
+	creds := client.Credentials{
+		URL:   os.Getenv("SWITCHBOARD_MCP_URL"),
+		Pin:   os.Getenv("SWITCHBOARD_MCP_PIN"),
+		Token: os.Getenv("SWITCHBOARD_MCP_TOKEN"),
+	}
+	if creds.URL == "" || creds.Pin == "" || creds.Token == "" {
+		return errors.New("MCP access is unavailable in this remote session")
+	}
+	u, err := url.Parse(creds.URL)
+	if err != nil || u.Scheme != "https" || u.Hostname() == "" || u.User != nil ||
+		u.RawQuery != "" || u.ForceQuery || strings.Contains(creds.URL, "#") {
+		return errors.New("invalid remote MCP server URL")
+	}
+	if !strings.HasPrefix(creds.Token, "sba_") {
+		return errors.New("remote MCP requires a session credential")
+	}
+	c, err := client.New(creds)
+	if err != nil {
+		return err
+	}
+	return mcpcli.Run(c, args, os.Stdout)
 }
 
 func cmdProbe(args []string) error {
