@@ -1,0 +1,26 @@
+#!/bin/sh
+# Install a private runtime with an absolute launcher suitable for launchd/systemd.
+set -eu
+backend=${1:-pocket}
+base=${SWITCHBOARD_TTS_DIR:-"$HOME/.local/share/switchboard-tts"}
+case "$backend" in
+  pocket) packages="pocket-tts==4.0.1" ;;
+  qwen) [ "$(uname -sm)" = "Darwin arm64" ] || { echo "Qwen requires Apple Silicon and MLX" >&2; exit 1; }
+        packages="mlx-audio==0.6.11" ;;
+  *) echo "Usage: $0 [pocket|qwen]" >&2; exit 2 ;;
+esac
+case "$base" in /*) ;; *) echo "Use an absolute path" >&2; exit 2 ;; esac
+dir="$base/$backend"
+mkdir -p "$dir"
+if [ ! -x "$dir/venv/bin/python" ]; then uv venv --python 3.12 "$dir/venv"; fi
+uv pip install --python "$dir/venv/bin/python" "$packages"
+cp "$(dirname "$0")/worker.py" "$dir/worker.py"
+cat > "$dir/run" <<EOF2
+#!/bin/sh
+dir=\$(dirname "\$0")
+exec "\$dir/venv/bin/python" "\$dir/worker.py" "$backend"
+EOF2
+chmod +x "$dir/run"
+printf '%s\n' '{"text":"","locale":"en-US"}' '{"text":"","locale":"pt-BR"}' |
+    HF_HUB_OFFLINE=0 "$dir/run" >/dev/null
+echo "$dir/run"

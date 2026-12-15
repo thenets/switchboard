@@ -32,6 +32,7 @@ import (
 	"switchboard/internal/mcpconn"
 	"switchboard/internal/native"
 	"switchboard/internal/sshca"
+	"switchboard/internal/tts"
 )
 
 // StandingInstruction goes in front of the first message a session gets.
@@ -226,6 +227,7 @@ type Server struct {
 	diag *diag.Store
 	// life: version, health and the graceful stop (lifecycle.go).
 	life lifecycle
+	tts  *tts.Service
 	// nextPrune: when the watcher loop prunes next (retention.go), under mu.
 	nextPrune time.Time
 	// Voice pacing (pacing.go), under mu: the open jobs, the
@@ -377,6 +379,7 @@ func New(cfg Config) (*Server, error) {
 		s.chanStatus[ch.ID] = st + "\x00" + sum
 	}
 	s.saveLocked()
+	s.tts = tts.New(os.Getenv("SWITCHBOARD_TTS_WORKER"))
 	return s, nil
 }
 

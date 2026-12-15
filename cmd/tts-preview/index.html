@@ -1,0 +1,128 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Switchboard · Voice preview</title>
+<style>
+* {box-sizing:border-box}
+body {margin:0; color:#203936; background:#f4f3ed; font:16px/1.5 system-ui,sans-serif}
+main {max-width:740px; margin:7vh auto; padding:20px}
+header,footer,.row {display:flex; align-items:center; gap:12px; flex-wrap:wrap}
+header,footer {justify-content:space-between}
+header {font:600 12px ui-monospace,monospace; letter-spacing:.1em}
+header span {background:#dbecdd; color:#196043; border-radius:30px; padding:6px 12px}
+h1 {font:normal clamp(36px,7vw,54px)/1 Georgia,serif; margin:36px 0 10px; letter-spacing:-.04em}
+p,footer {color:#536660}
+form {background:white; border:1px solid #d6dbd6; padding:clamp(14px,4vw,28px); border-radius:20px; margin:24px 0}
+label {display:block; font-size:14px; font-weight:600; flex:1; min-width:180px}
+select,button,textarea {font:inherit; color:inherit; background:white; border:1px solid #ccd3d0; border-radius:10px; padding:12px}
+textarea,select {width:100%; margin-top:6px; font-weight:400; font-size:16px}
+textarea {resize:vertical; min-height:145px; font-size:19px; line-height:1.55}
+button {cursor:pointer; padding:10px 22px; font-weight:600}
+button:hover {border-color:#255c4b}
+button:disabled {opacity:.5; cursor:default}
+#speak {background:#125644; color:white; border-color:transparent}
+#samples {display:flex; gap:6px; flex-wrap:wrap; margin:14px 0 24px}
+#samples button {background:#f0f3ef; padding:5px 11px; font-size:13px; border-radius:20px}
+output {font-size:14px; margin-left:auto}
+footer {font:13px ui-monospace,monospace}
+</style>
+<main>
+<header>SWITCHBOARD / VOICE <span>● ON THIS MAC</span></header>
+<h1>Hear a coding reply</h1>
+<p>Type a message or try an example. Switch voices to compare the same text.</p>
+<form>
+<div class="row">
+<label>Voice<select id="voice"></select></label>
+<label>Language<select id="locale"><option value="en-US">English (US)</option><option value="pt-BR">Português (Brasil)</option></select></label>
+</div>
+<div id="samples"></div>
+<label>Reply<textarea maxlength="1200" id="reply" required>The API returned HTTP 403. The token expired before the build finished.</textarea></label>
+<div class="row" style="margin-top:20px"><button id="speak" disabled>▶ Speak</button><button type="button" id="stop" disabled>Stop</button><output aria-live="polite">Connecting…</output></div>
+</form>
+<footer><span id="timing">First audio · —</span><span id="duration">Duration · —</span></footer>
+<p><small>Local synthesis only. The first request after a voice or language change may take longer. Stop cancels playback and any active synthesis.</small></p>
+</main>
+<script>
+const get=id=>document.getElementById(id)
+const voice=get('voice'), locale=get('locale'), reply=get('reply'), speak=get('speak'), stopButton=get('stop')
+const statusLine=document.querySelector('output')
+let active
+function end(line){
+  if(active){active.abort.abort(); active.audio.close(); active=null}
+  stopButton.disabled=true
+  speak.disabled=!voice.value
+  statusLine.textContent=line
+}
+function warm(){
+  end('Ready')
+  fetch('/tts/'+voice.value,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({text:'',locale:locale.value})}).catch(()=>{})
+}
+async function init(){
+  const voices=await (await fetch('/voices')).json()
+  for(const v of voices) voice.add(new Option(v==='pocket'?'Pocket TTS · CPU':'Qwen3 · MLX',v))
+  voice.onchange=locale.onchange=warm
+  warm()
+}
+init().catch(()=>end('Preview unavailable'))
+for(const [title,text,lang] of [
+  ['API error',reply.value],['Build report','The build passed, but two tests still fail. Both are in the parser.'],
+  ['Source location','Check CallAudio.swift, line 918. The SDK closes the audio stream too early.'],
+  ['Português','O deploy passou, mas o health check do backend ainda está falhando.','pt-BR']
+]){
+  const b=document.createElement('button')
+  b.type='button'; b.textContent=title
+  b.onclick=()=>{reply.value=text; locale.value=lang||'en-US'; warm()}
+  get('samples').append(b)
+}
+stopButton.onclick=()=>end('Stopped')
+document.querySelector('form').onsubmit=async e=>{
+  e.preventDefault()
+  if(active || !reply.value.trim())return
+  const audio=new AudioContext(), abort=new AbortController()
+  const run=active={audio,abort}
+  const start=performance.now()
+  speak.disabled=true; stopButton.disabled=false
+  statusLine.textContent='Generating…'
+  get('timing').textContent='First audio · —'; get('duration').textContent='Duration · —'
+  try{
+    await audio.resume()
+    const response=await fetch('/tts/'+voice.value,{method:'POST',headers:{'Content-Type':'application/json'},signal:abort.signal,body:JSON.stringify({text:reply.value.trim(),locale:locale.value})})
+    if(!response.ok)throw Error('Voice unavailable ('+response.status+'). Try again.')
+    const reader=response.body.getReader()
+    let tail=new Uint8Array(), next=0, seconds=0, doneMarker=false
+    while(!doneMarker){
+      const {value,done}=await reader.read()
+      if(done)throw Error('Stream interrupted')
+      const bytes=new Uint8Array(tail.length+value.length)
+      bytes.set(tail); bytes.set(value,tail.length)
+      const view=new DataView(bytes.buffer)
+      let offset=0
+      while(offset+4<=bytes.length){
+        const n=view.getUint32(offset)
+        if(!n){doneMarker=true;break}
+        if(n%2||n>32768)throw Error('Invalid audio frame')
+        if(offset+4+n>bytes.length)break
+        if(!seconds){
+          get('timing').textContent='First audio · '+Math.round(performance.now()-start)+' ms'
+          statusLine.textContent='Playing…'
+        }
+        const buffer=audio.createBuffer(1,n/2,24000), data=buffer.getChannelData(0)
+        for(let i=0;i<n/2;i++)data[i]=view.getInt16(offset+4+i*2,true)/32768
+        const source=audio.createBufferSource()
+        source.buffer=buffer; source.connect(audio.destination)
+        next=Math.max(next,audio.currentTime+0.02)
+        source.start(next); next+=buffer.duration; seconds+=buffer.duration; offset+=4+n
+        while(next-audio.currentTime>1 && active===run)await new Promise(resolve=>setTimeout(resolve,40))
+        if(active!==run)return
+      }
+      tail=bytes.slice(offset)
+    }
+    if(!seconds)throw Error('No speech returned')
+    get('duration').textContent='Duration · '+seconds.toFixed(1)+' s'
+    while(active===run && audio.currentTime<next+0.08)await new Promise(resolve=>setTimeout(resolve,40))
+    if(active===run)end('Finished')
+  }catch(error){if(active===run)end(error.message)}
+}
+</script>
+</html>

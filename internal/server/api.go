@@ -84,6 +84,7 @@ func (s *Server) Handler() http.Handler {
 	// The recognizer's word lists (vocab.go, docs/vocab.md): Luiz's phone
 	// and CLI only.
 	s.mcpRoutes(handle)
+	handle("POST /tts", owner, s.tts.ServeHTTP)
 	handle("GET /project-permissions/rules", owner, func(w http.ResponseWriter, r *http.Request) {
 		rules, err := s.ProjectRules(callerOf(r))
 		reply(w, rules, err)

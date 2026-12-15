@@ -437,6 +437,9 @@ func (s *Server) BeginShutdown() {
 	s.life.restart = e
 	s.mu.Unlock()
 	close(s.life.drainCh)
+	if s.tts != nil {
+		s.tts.Close()
+	}
 	s.dlog("srv.shutdown.begin", nil)
 }
 
