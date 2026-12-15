@@ -541,6 +541,12 @@ func (s *Server) jobObserveLocked(e Event) {
 	if len(s.jobs) == 0 || strings.HasPrefix(e.Type, "voice.") || e.Data["status_reply"] == true {
 		return
 	}
+	// An independent conversation turn is not progress on a worker job.
+	if e.Task != "" && e.Channel != "" {
+		if t := s.taskLocked(e.Task); t != nil && t.Assistant {
+			return
+		}
+	}
 	// The job's own task closing without a spoken result (failed, or no
 	// reply): the job is over, unless the main session said the result
 	// follows.

@@ -40,6 +40,9 @@ func (s *Server) serveDiag(w http.ResponseWriter, r *http.Request) {
 		name = c.Device
 	}
 	n, err := s.diag.Append(name, in.Events)
+	if err == nil && n > 0 {
+		s.phoneBugs(in.Events)
+	}
 	reply(w, map[string]int{"kept": n}, err)
 }
 

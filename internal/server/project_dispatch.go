@@ -435,7 +435,7 @@ func (s *Server) dispatchStandaloneProjectJobsLocked(now time.Time) {
 			}
 			if t.ProjectJob != nil {
 				s.projectTaskLocked(t)
-			} else {
+			} else if t.Delegation == nil { // reviewed work is checked at structured delivery, after relay startup
 				s.guardTextTaskLocked(t, sess)
 			}
 		}
@@ -496,6 +496,13 @@ func (s *Server) quarantineLegacyMainLocked(sess *Session) bool {
 		return false
 	}
 	t := s.runningTaskLocked(sess.ID)
+	if sess.restrictedMainWorker() && t == nil {
+		return false
+	}
+	if t != nil && t.approvedMainAssignment() && t.Delegation.Session == sess.ID &&
+		(t.Delegation.State == "submitting" || t.Delegation.State == "delivered") && s.channelIsolationErrorLocked(sess) == nil {
+		return false
+	}
 	if sess.StartedBy != OriginMain && (t == nil || t.ProjectJob != nil || !s.mainDispatchedLocked(t)) {
 		return false
 	}

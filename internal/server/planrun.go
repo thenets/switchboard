@@ -322,6 +322,9 @@ func (s *Server) advanceRunLocked(p *Plan, run *Run) {
 			continue
 		}
 		s.sendStepLocked(p, run, st, rs)
+		if !run.open() {
+			return
+		}
 		s.runStatusLocked(p, run, RunRunning)
 		return
 	}
@@ -382,6 +385,20 @@ func (s *Server) sendStepLocked(p *Plan, run *Run, st *Step, rs *RunStep) {
 	}
 	rs.State, rs.Task, rs.Text, rs.Started, rs.Ended, rs.Result = RSRunning, t.ID, st.Text, &now, nil, ""
 	p.LastTask = t.ID
+	if s.cfg.ChannelAssistant != nil && !run.MainDispatch && (run.Origin == AuthorChannel || st.Author == AuthorChannel) {
+		// Never turn a model-authored step into an unrestricted text command.
+		t.Assistant = true
+		s.reg.Tasks = append(s.reg.Tasks, t)
+		dep := ""
+		if active := s.channelRunningLocked(t.Channel); active != nil {
+			dep = active.ID
+		}
+		if err := s.proposeDelegationLocked(t, "Task "+p.Title+" — "+st.Text, t.Continues, dep); err != nil {
+			s.endRunLocked(p, run, RunCancelled, err.Error())
+			s.finishLocked(t, TaskFailed, "", err.Error())
+		}
+		return
+	}
 	s.queueLocked(t)
 }
 
@@ -467,7 +484,7 @@ func (s *Server) stepEndedLocked(t *Task) {
 		if rs.State == RSRunning {
 			rs.State, rs.Ended, rs.Result = RSDone, &now, clip(oneLine(firstNonEmpty(rs.Result, firstNonEmpty(t.Final, t.Reply))), 500)
 		}
-	case t.Note == noteStopped || t.Note == noteArchived || t.Note == noteDenied || t.Note == noteCancelled:
+	case t.Delegation != nil || t.Note == noteStopped || t.Note == noteArchived || t.Note == noteDenied || t.Note == noteCancelled:
 		s.endRunLocked(p, run, RunCancelled, t.Note)
 		return
 	case t.ErrorCode == "ssh_cert_expired" && rs.State == RSRunning:

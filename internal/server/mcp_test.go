@@ -106,7 +106,7 @@ func TestMCPHTTPApprovalAndCallerScope(t *testing.T) {
 
 	requests := mcpHTTPDecode[[]ActionRequest](t, mcpHTTPRequest(t, h, owner, http.MethodGet, "/requests", nil, http.StatusOK))
 	approval := slices.IndexFunc(requests, func(r ActionRequest) bool {
-		return r.ID == call.ID && r.Kind == "mcp.call" && strings.Contains(r.Detail, `"value":"approved"`)
+		return r.ID == call.ID && r.Channel == channel && r.Target == conn.ID && r.Kind == "mcp.call" && strings.Contains(r.Detail, `"value":"approved"`)
 	})
 	if approval < 0 {
 		t.Fatalf("owner approval card not found: %+v", requests)
@@ -132,6 +132,10 @@ func TestMCPHTTPApprovalAndCallerScope(t *testing.T) {
 	}
 
 	denied := invoke(main, "denied", http.StatusOK)
+	requests = mcpHTTPDecode[[]ActionRequest](t, mcpHTTPRequest(t, h, owner, http.MethodGet, "/requests", nil, http.StatusOK))
+	if len(requests) != 1 || requests[0].ID != denied.ID || requests[0].Channel != "" {
+		t.Fatalf("expected only the unscoped Main request, got %+v", requests)
+	}
 	mcpHTTPRequest(t, h, owner, http.MethodPost, "/requests/"+denied.ID+"/deny", nil, http.StatusOK)
 	mcpHTTPRequest(t, h, owner, http.MethodPost, "/requests/"+denied.ID+"/approve", nil, http.StatusNotFound)
 	if result := awaitMCPResult(t, h, main, "/mcp/results/"+denied.ID); result.State != "denied" {
@@ -181,9 +185,7 @@ func TestMCPHTTPIndividualToolApprovals(t *testing.T) {
 	conn := mcpHTTPDecode[mcpconn.Connection](t, mcpHTTPRequest(t, h, owner, http.MethodPost, "/mcp/connections", input, http.StatusOK))
 	path := "/mcp/connections/" + conn.ID
 	mcpHTTPRequest(t, h, main, http.MethodGet, "/mcp/tools/Fixture", nil, http.StatusBadRequest)
-	for _, mode := range []mcpconn.ApprovalMode{mcpconn.AllowReadOnly, mcpconn.AllowReadWrite, "anything"} {
-		mcpHTTPRequest(t, h, owner, http.MethodPatch, path, map[string]any{"approval_mode": mode}, http.StatusBadRequest)
-	}
+	mcpHTTPRequest(t, h, owner, http.MethodPatch, path, map[string]string{"approval_mode": "anything"}, http.StatusBadRequest)
 
 	discover := func() map[string]mcpToolReview {
 		t.Helper()
@@ -250,6 +252,101 @@ func TestMCPHTTPIndividualToolApprovals(t *testing.T) {
 	call("inspect_other", "pending")
 	if mutations.Load() != 0 {
 		t.Fatalf("upstream mutations = %d, want 0", mutations.Load())
+	}
+}
+
+func TestMCPHTTPConnectionApprovalModes(t *testing.T) {
+	s, store := newMCPHTTPServer(t, Config{MCP: true})
+	owner := issueMCPBearer(t, store, "iPhone", auth.Owner)
+	main := issueMCPBearer(t, store, "main", auth.Main)
+	var mutations atomic.Int32
+	fixture := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		serveMCPTools(t, w, r, &mutations)
+	}))
+	defer fixture.Close()
+	h := s.Handler()
+	conn := mcpHTTPDecode[mcpConnectionView](t, mcpHTTPRequest(t, h, owner, http.MethodPost, "/mcp/connections", map[string]any{
+		"name": "Fixture", "url": fixture.URL + "/mcp", "auth": "bearer", "token": "fixture-token",
+		"private": true, "private_ca_pem": mcpFixturePEM(fixture),
+	}, http.StatusOK))
+	path := "/mcp/connections/" + conn.ID
+	load := func() mcpConnectionView {
+		t.Helper()
+		connections := mcpHTTPDecode[[]mcpConnectionView](t, mcpHTTPRequest(t, h, owner, http.MethodGet, "/mcp/connections", nil, http.StatusOK))
+		for _, c := range connections {
+			if c.ID == conn.ID {
+				return c
+			}
+		}
+		t.Fatal("connection missing from owner list")
+		return mcpConnectionView{}
+	}
+	call := func(tool, want string) {
+		t.Helper()
+		result := mcpHTTPDecode[mcpCallReply](t, mcpHTTPRequest(t, h, main, http.MethodPost, "/mcp/tools/call",
+			map[string]string{"connection": conn.ID, "tool": tool}, http.StatusOK))
+		if result.State != want {
+			t.Fatalf("%s state = %q, want %q", tool, result.State, want)
+		}
+		if want == "running" && awaitMCPResult(t, h, main, "/mcp/results/"+result.ID).State != "done" {
+			t.Fatalf("%s failed after automatic approval", tool)
+		}
+	}
+	change := func(mode mcpconn.ApprovalMode) {
+		t.Helper()
+		input := map[string]any{"approval_mode": mode}
+		if mode.AllowsUnreviewedTools() {
+			input["approval_revision"] = load().ApprovalRevision
+		}
+		updated := mcpHTTPDecode[mcpConnectionView](t, mcpHTTPRequest(t, h, owner, http.MethodPatch, path, input, http.StatusOK))
+		if updated.ApprovalMode != mode || len(updated.AutoTools) != 0 {
+			t.Fatalf("updated connection = %+v, want %q", updated, mode)
+		}
+	}
+	call("inspect", "pending")
+	mcpHTTPRequest(t, h, main, http.MethodPatch, path, map[string]string{"approval_mode": "allow_read_write"}, http.StatusForbidden)
+	mcpHTTPRequest(t, h, owner, http.MethodPatch, path, map[string]string{"approval_mode": "allow_read_write"}, http.StatusBadRequest)
+	mcpHTTPRequest(t, h, owner, http.MethodPatch, path, map[string]bool{"main": false}, http.StatusOK)
+	previous := load()
+	mcpHTTPRequest(t, h, owner, http.MethodPatch, path, map[string]bool{"main": true}, http.StatusOK)
+	mcpHTTPRequest(t, h, owner, http.MethodPatch, path, map[string]string{
+		"approval_mode": "allow_read_write", "approval_revision": previous.ApprovalRevision,
+	}, http.StatusBadRequest)
+	call("mutate", "pending")
+	change(mcpconn.AllowReadOnly)
+	call("inspect", "running")
+	call("mutate", "pending")
+	change(mcpconn.AllowReadWrite)
+	call("mutate", "running")
+	mcpHTTPRequest(t, h, owner, http.MethodPatch, path, map[string]any{
+		"tool_approval": mcpToolApproval{Name: "inspect"},
+	}, http.StatusBadRequest)
+	tools := mcpHTTPDecode[[]mcpToolReview](t, mcpHTTPRequest(t, h, owner, http.MethodGet, path+"/tools", nil, http.StatusOK))
+	var reviewToken string
+	for _, tool := range tools {
+		if !tool.AutoApproved {
+			t.Fatalf("%s was not listed as automatically approved", tool.Name)
+		}
+		if tool.Name == "inspect" {
+			reviewToken = tool.ReviewToken
+		}
+	}
+	if reviewToken == "" {
+		t.Fatal("missing read-only review token")
+	}
+	mcpHTTPRequest(t, h, owner, http.MethodPatch, path, map[string]any{
+		"tool_approval": mcpToolApproval{Name: "inspect", ReviewToken: reviewToken},
+	}, http.StatusOK)
+	call("inspect", "running")
+	call("inspect_other", "pending")
+	call("mutate", "pending")
+	change(mcpconn.AskAlways)
+	call("inspect", "pending")
+	change(mcpconn.AllowReadWrite)
+	mcpHTTPRequest(t, h, owner, http.MethodPatch, path, map[string]string{"token": "replacement-token"}, http.StatusOK)
+	call("mutate", "pending")
+	if mutations.Load() != 1 {
+		t.Fatalf("upstream mutations = %d, want 1", mutations.Load())
 	}
 }
 

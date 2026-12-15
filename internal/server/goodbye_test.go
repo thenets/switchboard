@@ -34,6 +34,10 @@ var goodbyes = []string{
 	"that will be all", "that's fine, that will be all", "that's ok, let's end the call", "thanks, end the call please",
 	"encerrar", "pode encerrar", "Não, tudo bem, pode encerrar.", "encerra", "desligar", "pode desligar, valeu",
 	"terminar a chamada", "encerrar a chamada", "tudo bem, pode encerrar a chamada", "não, obrigado. Pode desligar",
+	"We can finish the call.", "Okay, that's fine, thank you. We can finish the call.",
+	"No, it is fine that we can finish the call.", "Okay, that's fine, we can finish the call.",
+	"Let's wrap up the call.", "We can end this call now.", "Could you hang up, please?",
+	"Podemos terminar a chamada.", "Não, tudo bem. Vamos encerrar a ligação, por favor.",
 }
 
 var notGoodbyes = []string{
@@ -50,6 +54,9 @@ var notGoodbyes = []string{
 	"desligar o servidor", "encerrar a sessão do vita", "terminar a chamada com o cliente", "no", "não",
 	"that's fine", "no, that's fine", "tudo bem", "that's ok", "hang up the vita worker", "let's finish the tests",
 	"before you go, bye", "goodbye to the old api", "send bye", "byebyebye",
+	"Okay, that's fine, thank you.", "we can't finish the call", "No, it is fine that we can’t finish the call.",
+	"we can finish the call when the tests pass", "we can finish the call, no", "if we can finish the call",
+	"não podemos terminar a chamada", "vamos encerrar a ligação com o cliente",
 }
 
 func TestIsVoiceGoodbye(t *testing.T) {
@@ -345,6 +352,49 @@ func TestVoiceApprovalComesBeforeGoodbye(t *testing.T) {
 	}
 }
 
+func TestVoiceCallEndClarificationLeavesMainApprovalPending(t *testing.T) {
+	s, h, m, _ := withMain(t)
+	w, _ := s.StartSession("fake", t.TempDir(), "vita", luiz)
+	s.RequestStop(w.ID, "", mainCaller)
+
+	words := "No, it is fine that we can’t finish the call."
+	task, err := s.SendConversation(m.ID, words)
+	if err != nil || task.Status != TaskDone || task.HungUp || !strings.Contains(task.Reply, "Did you mean to end the call?") {
+		t.Fatalf("call clarification: %+v %v", task, err)
+	}
+	if len(eventsOf(t, s, "voice.end")) != 0 || len(eventsOf(t, s, "voice.approved")) != 0 {
+		t.Fatal("the clarification affected the call or approval")
+	}
+	h.set(m.Terminal, "> ")
+	for range 3 {
+		s.Tick()
+	}
+	for _, paste := range h.pasted {
+		if strings.Contains(paste, words) {
+			t.Fatalf("the ambiguous words were pasted to main: %q", paste)
+		}
+	}
+	if approval, err := s.SendConversation(m.ID, "allow"); err != nil || !strings.HasPrefix(approval.Reply, "Approved") {
+		t.Fatalf("the approval did not stay pending: %+v %v", approval, err)
+	}
+	if end, err := s.SendConversation(m.ID, "We can finish the call."); err != nil || !end.HungUp {
+		t.Fatalf("the explicit request did not end the call: %+v %v", end, err)
+	}
+}
+
+func TestVoiceCallEndClarificationOnlyMatchesShortAmbiguity(t *testing.T) {
+	for _, phrase := range []string{"Okay, we can't end the call, thank you.", "Não podemos encerrar a ligação."} {
+		if line := voiceCallEndClarification(phrase); line == "" {
+			t.Errorf("%q was not clarified", phrase)
+		}
+	}
+	for _, phrase := range []string{"don't end the call", "we can't finish the call until tomorrow", "can't finish the call notes", "end the call", "thank you", "allow"} {
+		if line := voiceCallEndClarification(phrase); line != "" {
+			t.Errorf("%q was clarified: %q", phrase, line)
+		}
+	}
+}
+
 func TestVoiceGoodbyeAPI(t *testing.T) {
 	s, _, m, store := withMain(t)
 	s.SetProfile(ProfileUpdate{Name: ptr("Luiz")})
@@ -545,7 +595,7 @@ func TestSpokenGoodbyeClosesOnlyItsChannelConversation(t *testing.T) {
 	if _, err := s.AddSchedule(ScheduleSpec{Channel: "follow-up", Text: "follow up", On: "done:ops"}, luiz); err != nil {
 		t.Fatal(err)
 	}
-	words := "No, that's fine, thank you. Let's finish the call"
+	words := "No, that's fine, thank you. We can finish the call"
 	if dictated, err := s.SendChannelSpoken(p.Channel, words, "", "", luiz); err != nil || dictated.Status != TaskQueued {
 		t.Fatalf("dictation: %+v %v", dictated, err)
 	}
@@ -575,6 +625,41 @@ func TestSpokenGoodbyeClosesOnlyItsChannelConversation(t *testing.T) {
 	for _, task := range s.reg.Tasks {
 		if task.Text == "follow up" {
 			t.Fatal("goodbye triggered scheduled work")
+		}
+	}
+}
+
+func TestChannelCallEndClarificationStaysInTheConversation(t *testing.T) {
+	s, h, p, _ := boxedPlan(t)
+	words := "No, it is fine that we can’t finish the call."
+	a := newAPICaller(t, s)
+	for plan, path := range map[string]string{"": "/channels/" + p.Channel + "/tasks", p.ID: "/plans/" + p.ID + "/messages"} {
+		code, body := a.do(a.owner, "POST", path, map[string]any{"text": words, "voice": true, "conversation": true})
+		var task Task
+		if err := json.Unmarshal([]byte(body), &task); err != nil || code != 200 {
+			t.Fatalf("voice turn: %d %s", code, body)
+		}
+		if task.Status != TaskDone || task.HungUp || task.Channel != p.Channel || task.Plan != plan ||
+			!strings.Contains(task.Reply, "Did you mean to end the call?") {
+			t.Fatalf("call clarification: %+v", task)
+		}
+		var order []string
+		for _, e := range recordedEvents(t, s) {
+			if e.Task == task.ID {
+				if e.Channel != p.Channel || e.Plan != plan {
+					t.Fatalf("unscoped clarification event: %+v", e)
+				}
+				order = append(order, e.Type)
+			}
+		}
+		if strings.Join(order, " ") != "speak task.done" {
+			t.Fatalf("clarification event order: %v", order)
+		}
+	}
+	s.Tick()
+	for _, paste := range h.pasted {
+		if strings.Contains(paste, words) {
+			t.Fatalf("the ambiguous words were pasted to a worker: %q", paste)
 		}
 	}
 }

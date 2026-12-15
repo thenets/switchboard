@@ -594,7 +594,7 @@ func TestWaitForResultAndDetails(t *testing.T) {
 		t.Fatalf("voice.job: %+v", end)
 	}
 	sp, _ := lastOf(t, s, "speak")
-	if sp.Text != "The build went through. Want me to install it?" || strings.Contains(sp.Text, "140") {
+	if sp.Text != "The build went through. Want me to install it?" {
 		t.Fatalf("spoken: %q", sp.Text)
 	}
 	got, _ = s.Tasks(m.ID)

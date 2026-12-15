@@ -323,6 +323,9 @@ func (s *Server) claimMainTurnLocked(sess *Session, id string) (string, error) {
 		t.MainClaimed = false
 		return "", err
 	}
+	if s.cfg.MainBugHints {
+		return pasteText(t) + mainBugInstruction, nil
+	}
 	return pasteText(t), nil
 }
 
@@ -556,6 +559,8 @@ func (s *Server) checkpointMainLocked(sess *Session, cmd mainRuntimeCommand, not
 	if len(cmd.Text) > 2048 || len(cmd.Spoken) > 2048 || len(cmd.Details) > 12<<10 {
 		return errors.New("Main reply exceeds its size limit")
 	}
+	details, kind := splitBugMarker(cmd.Details)
+	cmd.Details = details
 	cmd.Text, cmd.Spoken, cmd.Details = redact.String(cmd.Text), redact.String(cmd.Spoken), redact.String(cmd.Details)
 	replyID := mainReplyTaskID(cmd.ID)
 	priorReply := s.findTaskLocked(replyID)
@@ -615,8 +620,8 @@ func (s *Server) checkpointMainLocked(sess *Session, cmd mainRuntimeCommand, not
 			}
 		}
 		if cmd.Text != "" {
-			t.Status, t.Reply, t.Spoken, t.Details, t.Ended = TaskDone, cmd.Text, cmd.Spoken, cmd.Details, &now
-			add(Event{Type: "speak", Session: sess.ID, Task: t.ID, Text: firstNonEmpty(cmd.Spoken, cmd.Text)})
+			t.Status, t.Reply, t.Details, t.Ended = TaskDone, cmd.Text, cmd.Details, &now
+			add(Event{Type: "speak", Session: sess.ID, Task: t.ID, Text: t.messageSpeech(cmd.Text)})
 			var data map[string]any
 			if notification {
 				data = map[string]any{"main_receipt": cmd.ID}
@@ -636,6 +641,9 @@ func (s *Server) checkpointMainLocked(sess *Session, cmd mainRuntimeCommand, not
 			m.Operations[id] = op
 		}
 		return err
+	}
+	if kind != "" && source != nil && len(events) > 0 {
+		s.recordBugLocked(kind, "Main", source, "", now, 0)
 	}
 	if len(events) != 0 {
 		sess.ActiveAt = now

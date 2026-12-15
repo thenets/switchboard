@@ -337,7 +337,7 @@ func (s *Server) mcpOAuthFinish(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	o.mu.Unlock()
-	reply(w, conn, err)
+	reply(w, mcpConnectionForOwner(conn), err)
 }
 
 func mcpBrokerToken(conn mcpconn.Connection, t mcpoauth.Token, record mcpOAuthRecord) mcpconn.Token {

@@ -290,6 +290,15 @@ func (s *Server) pumpLocked(sess *Session) {
 		existed := old != nil
 		alreadyFinished := old.Str("ended") != ""
 		j.Add(op)
+		if op.Op == "add" && op.Item.Type() == "user_message" && sess.ChannelRestricted {
+			// The relay emits this item only on a successful turn/start response
+			// for the specific command ID. A busy event alone is not a receipt.
+			if t := s.taskLocked(op.Item.Str("task")); t != nil && t.Session == sess.ID && t.Delegation != nil && t.Delegation.State == "submitting" {
+				t.setDelegationState("delivered")
+				s.emit(Event{Type: "channel.delivered", Channel: t.Channel, Task: t.ID, Session: sess.ID})
+				s.saveLocked()
+			}
+		}
 		if !alreadyFinished {
 			s.watchdogNativeLocked(sess, op, tr, existed)
 		}
@@ -355,6 +364,7 @@ func (s *Server) signalLocked(sess *Session, sig native.Signal) {
 	case "busy":
 		if t != nil {
 			t.sawBusy = true
+
 		}
 		if sess.Status != SessWaiting {
 			setStatus(SessBusy)
@@ -390,7 +400,10 @@ func (s *Server) signalLocked(sess *Session, sig native.Signal) {
 		default:
 			// The spoken reply (`switchboard speak`) finished it already
 			// when it came; otherwise the exact last answer, when short.
-			if len(sig.Final) > 0 && len(sig.Final) <= maxFinalReply {
+			if t.Delegation != nil && sig.Final != "" {
+				// Restricted workers cannot run the host's speak command.
+				s.finishChannelReplyLocked(t, sig.Final)
+			} else if len(sig.Final) > 0 && len(sig.Final) <= maxFinalReply {
 				s.finishLocked(t, TaskDone, sig.Final, "")
 			} else {
 				s.finishLocked(t, TaskDone, "", "finished without a spoken reply; see the session")
@@ -455,8 +468,18 @@ func (s *Server) observeStructuredLocked(sess *Session) {
 		if strings.HasPrefix(t.Note, "waiting for ") {
 			t.Note = ""
 		}
-		text := s.channelInstructionsLocked(t) + s.mcpWorkerInstructionsLocked(sess) + s.planContextLocked(t) + channelEndCallInstruction(sess, t) + pasteText(t)
-		if !sess.Primed && def != nil && def.WantsStandingInstruction() {
+		var text string
+		if t.Delegation != nil {
+			text = t.Delegation.prompt(t.ID)
+			t.setDelegationState("submitting")
+			if err := s.reg.save(s.cfg.registryPath()); err != nil {
+				s.finishLocked(t, TaskFailed, "", "Could not record assignment before delivery.")
+				return
+			}
+		} else {
+			text = s.channelInstructionsLocked(t) + s.mcpWorkerInstructionsLocked(sess) + s.planContextLocked(t) + channelEndCallInstruction(sess, t) + pasteText(t)
+		}
+		if t.Delegation == nil && !sess.Primed && def != nil && def.WantsStandingInstruction() {
 			// The image's own `switchboard`, which writes to the outbox.
 			text = StandingInstruction("switchboard") + "\n\n" + text
 			sess.Primed = true
@@ -473,7 +496,11 @@ func (s *Server) observeStructuredLocked(sess *Session) {
 			origin = "channel"
 		}
 		if ad := s.folders[sess.ID]; ad != nil {
-			ad.Sent(native.Sent{Text: text, Show: t.Text, Task: t.ID, Origin: origin})
+			show := t.Text
+			if t.Delegation != nil {
+				show = t.Delegation.Objective
+			}
+			ad.Sent(native.Sent{Text: text, Show: show, Task: t.ID, Origin: origin})
 		}
 		// Busy until the stream says otherwise, so the next queued task
 		// isn't sent on top of this one.

@@ -39,6 +39,8 @@ const (
 
 // Session is one agent running in a terminal held by the host.
 type Session struct {
+	ChannelRestricted bool `json:"channel_restricted,omitempty"`
+
 	ReplacedBy          string `json:"replaced_by,omitempty"`
 	RecoveryAttempted   bool   `json:"recovery_attempted,omitempty"`
 	RecoveryRetried     bool   `json:"recovery_retried,omitempty"` // a retry has already been granted for this loss
@@ -141,6 +143,12 @@ func (s *Session) live() bool { return s.Status != SessExited && s.Status != Ses
 
 // Task is one message sent to a session and the answer it got.
 type Task struct {
+	Delegation *ChannelDelegation `json:"delegation,omitempty"`
+	Question   *ChannelQuestion   `json:"channel_question,omitempty"`
+	AnswerTo   string             `json:"answer_to,omitempty"`
+
+	// Assistant is a channel conversation turn handled outside the harness.
+	Assistant         bool        `json:"assistant,omitempty"`
 	MainTurn          string      `json:"main_turn,omitempty"` // owner task that authorized a dispatch
 	MainOp            string      `json:"main_op,omitempty"`
 	MainClaimed       bool        `json:"main_claimed,omitempty"`
@@ -201,8 +209,7 @@ type Task struct {
 	// Ack: the acknowledgment said aloud for this voice turn (pacing.go),
 	// pasted under the message when it came in time.
 	Ack string `json:"ack,omitempty"`
-	// Details: what the main session put on the screen with its spoken
-	// reply (logs, lists, diffs), never read aloud.
+	// Details appear below the reply on screen only.
 	Details string `json:"details,omitempty"`
 	// Spoken: the reply as read aloud, when it differs from Reply (the
 	// written form the screen shows).
@@ -254,6 +261,7 @@ type Event struct {
 
 // registry is what survives a restart.
 type registry struct {
+	Bugs []bugReport `json:"bugs,omitempty"`
 	// Schema is the shape of registry.json (RegistrySchema, migrations).
 	Schema   int        `json:"schema"`
 	Sessions []*Session `json:"sessions"`

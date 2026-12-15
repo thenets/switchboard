@@ -270,6 +270,9 @@ func restoreLaunch(sess, old *Session, def *agent.Def) error {
 	if sess.Agent != old.Agent || sess.Machine != old.Machine {
 		return errors.New("harness or machine changed")
 	}
+	if sess.ChannelRestricted != old.ChannelRestricted && sess.Channel != "" {
+		return errors.New("channel isolation changed, start a new session")
+	}
 	sess.wasContainer = old.Container != ""
 	sess.Mode, sess.Harness = old.Mode, old.Harness
 	if sess.Mode == "" {

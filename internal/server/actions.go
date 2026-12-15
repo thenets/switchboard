@@ -47,6 +47,7 @@ const noteCancelled = "cancelled by Luiz"
 
 // ActionRequest is one request waiting for Luiz.
 type ActionRequest struct {
+	Channel    string               `json:"channel,omitempty"` // originating channel, independent of the action target
 	Enrollment *machines.Enrollment `json:"enrollment,omitempty"`
 	Advisory   *ActionRisk          `json:"advisory,omitempty"`
 	ID         string               `json:"id"`
@@ -330,6 +331,12 @@ func (s *Server) AnswerAction(id string, allow, voice bool) (ActionRequest, erro
 	return s.answerAction(id, allow, voice, "")
 }
 func (s *Server) answerAction(id string, allow, voice bool, device string) (ActionRequest, error) {
+	if task, ok := strings.CutPrefix(id, delegationPrefix); ok {
+		if voice {
+			return ActionRequest{}, errors.New("review this assignment on screen")
+		}
+		return s.answerDelegation(task, allow, device)
+	}
 	if strings.HasPrefix(id, mcpApprovalPrefix) {
 		if voice {
 			return ActionRequest{}, errors.New("Review MCP tool calls on the approval card")

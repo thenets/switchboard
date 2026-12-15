@@ -82,8 +82,7 @@ func TestWaitForResultWithoutAckNeverSaysTheNote(t *testing.T) {
 	}
 }
 
-// A reply carries a written form (the screen) and a spoken form (speech):
-// the task's reply is the written one, the speak event the spoken one.
+// Older clients may submit both forms. Read the visible prose and keep details on screen.
 func TestSpeakWrittenAndSpokenForms(t *testing.T) {
 	s, h, m, _ := withMain(t)
 	h.set(m.Terminal, "> ")
@@ -100,12 +99,12 @@ func TestSpeakWrittenAndSpokenForms(t *testing.T) {
 	}
 	got, _ := s.Task(tk.ID)
 	if got.Reply != "Vita's latest commit is 26dce8a on sb/vita." ||
-		got.Spoken != "Vita's latest commit is two six d c e eight a, on sb slash vita." ||
+		got.Spoken != "" ||
 		got.Details != "26dce8a Vita Videos: startForeground first" {
 		t.Fatalf("task: %+v", got)
 	}
 	sp, _ := lastOf(t, s, "speak")
-	if sp.Text != got.Spoken {
+	if sp.Text != got.Reply {
 		t.Fatalf("spoken: %q", sp.Text)
 	}
 	// Without a spoken form, what is shown is what is said.
@@ -133,18 +132,21 @@ func TestOutboxCarriesTheSpokenForm(t *testing.T) {
 	os.WriteFile(box, []byte(`{"text":"On sb/atreonova, the latest commit is 6cf97dd.","spoken":"On sb slash atreonova, the latest commit is six c f nine seven d d."}`+"\n"), 0o600)
 	s.Tick()
 	tk, _ := s.Task(task.ID)
-	if tk.Reply != "On sb/atreonova, the latest commit is 6cf97dd." || !strings.HasPrefix(tk.Spoken, "On sb slash atreonova") {
+	if tk.Reply != "On sb/atreonova, the latest commit is 6cf97dd." || tk.Spoken != "" {
 		t.Fatalf("task: %+v", tk)
 	}
-	if sp, _ := lastOf(t, s, "speak"); sp.Text != tk.Spoken {
+	if sp, _ := lastOf(t, s, "speak"); sp.Text != tk.Reply {
 		t.Fatalf("spoken: %q", sp.Text)
 	}
 }
 
-// Agents are told to write for the screen and give a spoken form apart.
-func TestStandingInstructionAsksForBothForms(t *testing.T) {
+// Workers should produce one response.
+func TestStandingInstructionUsesOneAnswer(t *testing.T) {
 	in := StandingInstruction("/x/switchboard")
-	for _, want := range []string{"--spoken", "26dce8a", "sb/vita"} {
+	if strings.Contains(in, "--spoken") {
+		t.Fatal("asked for separate spoken text")
+	}
+	for _, want := range []string{"26dce8a", "sb/vita"} {
 		if !strings.Contains(in, want) {
 			t.Errorf("instruction lacks %q:\n%s", want, in)
 		}

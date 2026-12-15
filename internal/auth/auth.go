@@ -51,6 +51,10 @@ type Caller struct {
 	Name             string
 	Session          string // agent: the only session it may speak for
 	MainTurn, MainOp string // validated by the server for a Main dispatch
+
+	AssistantChannel string `json:"-"` // set only by the server for internal MCP calls
+	AssistantPlan    string `json:"-"`
+	AssistantTask    string `json:"-"` // checked when a turn creates an MCP request
 }
 
 // Device is one paired client.

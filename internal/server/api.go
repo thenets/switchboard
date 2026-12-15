@@ -845,6 +845,7 @@ func (s *Server) Handler() http.Handler {
 		caller := callerOf(r)
 		if caller.Role == auth.Owner {
 			all = append(all, s.mcpPending()...)
+			all = append(all, s.delegationCards()...)
 		}
 		all = slices.DeleteFunc(all, func(q ActionRequest) bool {
 			return q.Kind == ActEnrollMachine && caller.Role == auth.Owner && (q.Enrollment == nil || q.Enrollment.Signer != caller.Device)
@@ -904,8 +905,7 @@ func (s *Server) Handler() http.Handler {
 	handle("POST /speak", speak, func(w http.ResponseWriter, r *http.Request) {
 		var in struct {
 			Session, Text, Details string
-			// Spoken: the reply as read aloud, when it differs from
-			// Text, the written form the screen shows (TN-492).
+			// Accept legacy clients. Only the displayed message determines speech.
 			Spoken string
 			Later  bool
 		}
@@ -923,6 +923,7 @@ func (s *Server) Handler() http.Handler {
 	s.lifecycleRoutes(handle) // GET /version, GET /health (lifecycle.go)
 	s.updateRoutes(handle)    // GET /update, POST /update/check, /update/apply (update.go)
 	handle("POST /diag", owner, s.serveDiag)
+	s.bugRoutes(handle)
 
 	// Remote machines (machines.go, docs/machines.md §2.4): Luiz alone
 	// adds, changes and removes them; the main session may read their

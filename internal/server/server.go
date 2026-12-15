@@ -42,9 +42,9 @@ import (
 func StandingInstruction(exe string) string {
 	return `[voice] You are being driven by voice through Switchboard. Messages marked [voice] come from Luiz, who is listening, not reading.
 When you finish handling each [voice] message, reply by running this shell command once, as your last step:
-  ` + exe + ` speak "<one or two short sentences>" [--spoken "<the same, as said aloud>"]
+  ` + exe + ` speak "<one or two short sentences>"
 Say only what a listener needs: the outcome, or the one question you need answered. Keep code, tables and long output on screen, never in the reply.
-The quoted text is shown on his screen: write commits, branches, paths and names as they are written (26dce8a, sb/vita, src/app.ts), never spelled out. If it has any of those, add --spoken with the same sentences as they should be read aloud ("two six d c e eight a", "sb slash vita"); otherwise leave --spoken out.
+The same answer appears on screen and is read aloud. Write technical identifiers as they are written (26dce8a, sb/vita, src/app.ts).
 A line [as heard: ...] under a message is the raw speech-to-text before automatic correction: go by the corrected message, and check the raw line only if something seems off.`
 }
 
@@ -72,8 +72,10 @@ type Host interface {
 
 // Config sets up a Server.
 type Config struct {
-	RecoveryWindow time.Duration   // zero defaults to 24h, negative disables
-	ImagesChecked  <-chan struct{} // closed after startup Docker preparation and image pulls
+	ChannelAssistant ChannelAssistant
+	MainBugHints     bool
+	RecoveryWindow   time.Duration   // zero defaults to 24h, negative disables
+	ImagesChecked    <-chan struct{} // closed after startup Docker preparation and image pulls
 
 	StateDir string                // registry.json, events.jsonl, sessions/<id>/terminal.log
 	URL      string                // how sessions reach this server (SWITCHBOARD_URL)
@@ -189,10 +191,11 @@ type MainJail interface {
 
 // Server holds the registry and drives sessions.
 type Server struct {
-	startMu                       sync.Mutex // serialize user starts with automatic replacements
-	recovering                    bool       // protected by mu
-	channelRecoverySandboxRetryAt time.Time  // protected by mu
-	mainRecoveryRetryAt           time.Time  // protected by mu
+	assistantTail                 map[string]chan struct{} // ordered independently of each channel's harness
+	startMu                       sync.Mutex               // serialize user starts with automatic replacements
+	recovering                    bool                     // protected by mu
+	channelRecoverySandboxRetryAt time.Time                // protected by mu
+	mainRecoveryRetryAt           time.Time                // protected by mu
 	mainRecoveryDelay             time.Duration
 	cfg                           Config
 	mu                            sync.Mutex
@@ -314,6 +317,16 @@ func New(cfg Config) (*Server, error) {
 	s.announceRecoveriesLocked()
 	s.migrateIsolationFailuresLocked()
 	s.recoverProjectTasksLocked()
+	for _, t := range reg.Tasks {
+		if t.Delegation != nil && t.open() && t.Delegation.State == "submitting" {
+			t.DeliveryUncertain = true
+			s.finishLocked(t, TaskLost, "", "Delivery uncertain after restart. Inspect the worker transcript before requesting more work.")
+		} else if t.Delegation != nil && t.open() && t.Delegation.State != "delivered" {
+			s.supersedeLocked(t, "Switchboard restarted. Review the assignment again.")
+		} else if t.Assistant && t.open() {
+			s.finishLocked(t, TaskFailed, "", "Switchboard restarted. Check any changes before retrying.")
+		}
+	}
 	for _, sess := range reg.Sessions {
 		if sess.live() && sess.Launching {
 			// The dispatcher was starting it when the server went away: it
@@ -538,20 +551,25 @@ func (s *Server) startSessionOn(agentName, dir, name, machine string, caller aut
 	if agentName == "project" && old == nil {
 		return s.startProjectWorker(dir, name, machine, caller)
 	}
-	if caller.Role == auth.Main || old != nil && old.StartedBy == OriginMain {
+	if isThisServer(machine) {
+		machine = ""
+	}
+	mainWorker := caller.Role == auth.Main && old == nil && machine == ""
+	var picked string
+	var err error
+	if mainWorker || caller.Role != auth.Main && (old == nil || old.StartedBy != OriginMain) {
+		picked, err = s.pickHarness(agentName, machine)
+	}
+	mainWorker = mainWorker && picked == "codex" && err == nil
+	if !mainWorker && (caller.Role == auth.Main || old != nil && old.StartedBy == OriginMain) {
 		s.mu.Lock()
-		err := s.auditProject(projectAudit{Request: newID("p"), Decision: "block", Reason: "worker launch has no verified boundary",
-			Actor: OriginMain, Device: caller.Device})
+		err := s.auditBlockedMainWorkerLocked(caller.Device)
 		s.mu.Unlock()
 		if err != nil {
 			return Session{}, err
 		}
 		return Session{}, guardedTextError()
 	}
-	if isThisServer(machine) {
-		machine = ""
-	}
-	picked, err := s.pickHarness(agentName, machine)
 	if err != nil {
 		return Session{}, err
 	}
@@ -574,10 +592,13 @@ func (s *Server) startSessionOn(agentName, dir, name, machine string, caller aut
 			return Session{}, errors.New("only Luiz starts the main session")
 		}
 		dir = "" // it gets no project folder
-	} else if err := s.checkHarnessReady(agentName, "", old != nil && old.plainTerminal()); err != nil {
-		return Session{}, err
-	} else if err := s.checkWorker(def, "", dir); err != nil {
-		return Session{}, err
+	} else if !mainWorker {
+		if err := s.checkHarnessReady(agentName, "", old != nil && old.plainTerminal()); err != nil {
+			return Session{}, err
+		}
+		if err := s.checkWorker(def, "", dir); err != nil {
+			return Session{}, err
+		}
 	}
 	if machine != "" {
 		if err := s.checkHarnessReady(agentName, machine, false); err != nil {
@@ -586,6 +607,17 @@ func (s *Server) startSessionOn(agentName, dir, name, machine string, caller aut
 	}
 
 	s.mu.Lock()
+	if mainWorker {
+		dir, err = s.restrictedMainProjectLocked(dir, def)
+		if err != nil {
+			auditErr := s.auditBlockedMainWorkerLocked(caller.Device)
+			s.mu.Unlock()
+			if auditErr != nil {
+				return Session{}, auditErr
+			}
+			return Session{}, err
+		}
+	}
 	for _, o := range s.reg.Sessions {
 		if !o.live() {
 			continue
@@ -608,6 +640,13 @@ func (s *Server) startSessionOn(agentName, dir, name, machine string, caller aut
 	}
 	if def.IsMain() {
 		sess.Dir = filepath.Dir(sess.Log)
+	}
+	if mainWorker {
+		sess.StartedBy, sess.Mode, sess.Harness, sess.ChannelRestricted = OriginMain, ModeStructured, "codex", true
+		if s.settingsLocked().MainStartsWorkers == StartAsk {
+			defer s.mu.Unlock()
+			return s.requestMainWorkerStartLocked(sess)
+		}
 	}
 
 	s.mu.Unlock()
@@ -713,7 +752,7 @@ func (s *Server) started(sess *Session) {
 // outbox and token fields; the caller registers it.
 func (s *Server) launch(sess *Session, def *agent.Def) error {
 	if sess.StartedBy == OriginMain {
-		return guardedTextError()
+		return s.launchRestrictedMainWorker(sess, def)
 	}
 	if sess.Machine != "" {
 		return s.launchOnMachine(sess, def)
@@ -756,6 +795,9 @@ func (s *Server) launch(sess *Session, def *agent.Def) error {
 		s.setHostEnv(env)
 	}
 	s.chooseLaunchMode(sess, def, onHost)
+	if sess.ChannelRestricted && (!onHost || !sess.structured()) {
+		return errChannelIsolation
+	}
 	if onHost && sess.structured() {
 		return s.launchHostWorker(sess, def, env)
 	}
@@ -926,9 +968,18 @@ func (s *Server) sendSpoken(ref, text string, conversation, interrupted bool, ca
 	if text == "" {
 		return Task{}, errors.New("empty message")
 	}
+	var caller auth.Caller
+	if len(callers) > 0 {
+		caller = callers[0]
+	}
+	channelSocial := false
 	s.mu.Lock()
 	if target, err := s.messageTargetLocked(ref); err == nil {
 		ref = target.ID
+		if target.Channel != "" && s.cfg.ChannelAssistant != nil {
+			ack, _ := channelAcknowledgment(text)
+			channelSocial = ack != ""
+		}
 	}
 	s.mu.Unlock()
 	// A short spoken "allow" to the main session answers what waits for
@@ -937,6 +988,9 @@ func (s *Server) sendSpoken(ref, text string, conversation, interrupted bool, ca
 	if t, consumed := s.voiceApproval(ref, text); consumed {
 		s.dlog("srv.voice.approval", map[string]any{"session": ref, "task": t.ID})
 		return t, nil
+	}
+	if channelSocial {
+		return s.send(ref, text, &spoken{raw: text, interrupted: interrupted, conversation: conversation}, OriginLuiz, caller)
 	}
 	// A short goodbye in a conversation ends it, with a line about what
 	// is still going on (goodbye.go). Also from his words alone.
@@ -970,10 +1024,6 @@ func (s *Server) sendSpoken(ref, text string, conversation, interrupted bool, ca
 	if in != nil {
 		cleaned = s.cleanVoice(in)
 	}
-	var caller auth.Caller
-	if len(callers) > 0 {
-		caller = callers[0]
-	}
 	t, err := s.send(ref, cleaned, &spoken{raw: text, interrupted: interrupted, conversation: conversation, id: ackID}, OriginLuiz, caller)
 	if err == nil {
 		s.vocabSpoken(key, text, swapped, cleaned)
@@ -1004,6 +1054,20 @@ func (s *Server) send(ref, text string, sp *spoken, origin string, caller auth.C
 		t := &Task{ID: newID("t"), Channel: ch.ID, Text: text, Status: TaskQueued, Created: time.Now(),
 			Origin: origin, Continues: sess.ID}
 		sp.mark(t)
+		if origin == OriginLuiz && s.cfg.ChannelAssistant != nil {
+			if ch.Pending {
+				return Task{}, errors.New("approve the channel before sending messages")
+			}
+			t.OwnerDevice = caller.Device
+			s.startAssistantLocked(ch, t)
+			return *t, nil
+		}
+		if origin == OriginMain {
+			t.MainTurn, t.MainOp = caller.MainTurn, caller.MainOp
+			if reviewed, err := s.reviewMainChannelLocked(ch, t); reviewed {
+				return *t, err
+			}
+		}
 		s.queueLocked(t)
 		return *t, nil
 	}
@@ -1014,6 +1078,12 @@ func (s *Server) send(ref, text string, sp *spoken, origin string, caller auth.C
 	t := &Task{ID: id, Session: sess.ID, Text: text, Status: TaskQueued, Created: time.Now(), Ack: s.acks[id], Origin: origin, MainTurn: caller.MainTurn, MainOp: caller.MainOp, OwnerDevice: caller.Device}
 	if origin == OriginMain {
 		s.jobHandoffLocked(sess.ID, label(sess))
+		if sess.restrictedMainWorker() && s.mainReviewEnabledLocked() {
+			if err := s.proposeMainWorkerLocked(sess, t); err != nil {
+				return Task{}, err
+			}
+			return *t, nil
+		}
 	}
 	sp.mark(t)
 	s.reg.Tasks = append(s.reg.Tasks, t)
@@ -1027,9 +1097,7 @@ func (s *Server) Speak(sessionID, text string) (string, error) {
 	return s.SpeakWith(sessionID, text, "", false)
 }
 
-// Reply is what an agent says: Text as the screen shows it (written:
-// 26dce8a, sb/vita), Spoken as it is read aloud when that differs, and
-// Details for the screen only. Later is the main session's wait_for_result.
+// Spoken is accepted for older senders. Speech is derived from Text and Details.
 type Reply struct {
 	Text, Spoken, Details string
 	Later                 bool
@@ -1057,21 +1125,16 @@ func (s *Server) SpeakReply(sessionID string, r Reply) (string, error) {
 	return taskID, nil
 }
 
-// SpeakWith is Speak with details (shown on the screen under the reply,
-// never read aloud) or, with later, the main session's wait_for_result:
+// SpeakWith attaches screen-only details to the reply.
+// With later, it records the main session's wait_for_result:
 // nothing is said now, the result follows (pacing.go, laterLocked).
 func (s *Server) SpeakWith(sessionID, text, details string, later bool) (string, error) {
 	return s.SpeakReply(sessionID, Reply{Text: text, Details: details, Later: later})
 }
 
-// speakLocked: r.Text is the reply as shown (the task's Reply), r.Spoken
-// as read aloud (the speak event's text) when it differs.
+// Live audio and task replay both use the displayed reply.
 func (s *Server) speakLocked(sess *Session, r Reply) string {
 	text := strings.TrimSpace(r.Text)
-	spoken := strings.TrimSpace(r.Spoken)
-	if spoken == text {
-		spoken = ""
-	}
 	t := s.runningTaskLocked(sess.ID)
 	taskID := ""
 	if t != nil {
@@ -1089,9 +1152,15 @@ func (s *Server) speakLocked(sess *Session, r Reply) string {
 		running = nil
 	}
 	taskID = t.ID
+	if s.isMainLocked(sess.ID) {
+		details, kind := splitBugMarker(r.Details)
+		r.Details = details
+		if kind != "" {
+			s.recordBugLocked(kind, "Main", t, "", s.now(), 0)
+		}
+	}
 	t.Details = strings.TrimSpace(r.Details)
-	t.Spoken = spoken
-	s.emit(Event{Type: "speak", Session: sess.ID, Task: taskID, Text: firstNonEmpty(spoken, text)})
+	s.emit(Event{Type: "speak", Session: sess.ID, Task: taskID, Text: t.messageSpeech(text)})
 	s.jobSpokeLocked(sess.ID, running) // a voice job's result (pacing.go)
 	s.finishLocked(t, TaskDone, text, "")
 	return taskID
@@ -1115,8 +1184,7 @@ func (s *Server) readOutboxLocked(sess *Session) {
 		return // no complete line yet
 	}
 	for _, line := range strings.Split(string(data[:end]), "\n") {
-		// {"text"} is a reply as shown, with optional "spoken" (as read
-		// aloud, when it differs) and "details" (the screen only);
+		// "text" and optional "details" form the reply. Legacy "spoken" is ignored.
 		// {"later": true, "text": note} is wait_for_result;
 		// {"heard_as": {"heard", "meant"}} is a mishearing it understood;
 		// A channel's end_call also names the active voice turn (goodbye.go).
@@ -1265,11 +1333,7 @@ func (s *Server) answerStartLocked(sess *Session, allow bool) error {
 		return nil
 	}
 	if sess.StartedBy == OriginMain {
-		err := guardedTextError()
-		s.endSession(sess, SessExited, "", TaskFailed, err.Error())
-		s.saveLocked()
-		s.mu.Unlock()
-		return err
+		return s.approveMainWorkerStartLocked(sess)
 	}
 	s.saveLocked()
 	def := s.cfg.Agents[sess.Agent]
@@ -1528,6 +1592,9 @@ func (s *Server) Tick() {
 	s.mu.Lock()
 	now := time.Now()
 	before := s.reg.Seq
+	if len(s.reg.Bugs) > 0 && now.Sub(s.reg.Bugs[0].Last) > bugLifetime {
+		s.pruneBugsLocked(now)
+	}
 	s.enrollmentsLocked()
 	for _, sess := range s.reg.Sessions {
 		s.quarantineLegacyMainLocked(sess)
@@ -1799,6 +1866,9 @@ func (s *Server) observeLocked(sess *Session, screen string) *dispatch {
 			t.Status, t.Started, t.lastSubmit = TaskRunning, &now, now
 			sess.ActiveAt = now
 			text := s.channelInstructionsLocked(t) + s.mcpWorkerInstructionsLocked(sess) + s.planContextLocked(t) + channelEndCallInstruction(sess, t) + pasteText(t)
+			if s.cfg.MainBugHints && def.IsMain() && sess.MainProtocol != mainStateVersion && t.Origin == OriginLuiz {
+				text += mainBugInstruction
+			}
 			if def.IsMain() && sess.MainProtocol == mainStateVersion && t.Origin == OriginLuiz && t.OwnerDevice != "" {
 				text = "[switchboard owner turn " + t.ID + "]\n" + text
 			}
@@ -1888,7 +1958,7 @@ func (s *Server) findLocked(ref string) (*Session, error) {
 // holds its own jobs even when they were addressed to an existing worker.
 func (s *Server) runningTaskLocked(sessionID string) *Task {
 	for _, t := range s.reg.Tasks {
-		if t.ProjectJob == nil && t.ProjectScope == nil && t.Session == sessionID && (t.Status == TaskRunning || t.Status == TaskWaiting) {
+		if (t.Delegation == nil || t.Delegation.State != "awaiting_approval") && t.ProjectJob == nil && t.ProjectScope == nil && t.Session == sessionID && (t.Status == TaskRunning || t.Status == TaskWaiting) {
 			return t
 		}
 	}
@@ -1896,6 +1966,13 @@ func (s *Server) runningTaskLocked(sessionID string) *Task {
 }
 
 func (s *Server) finishLocked(t *Task, status, reply, note string) {
+	if d := t.Delegation; d != nil && d.State != "superseded" {
+		state := "failed"
+		if status == TaskDone {
+			state = "completed"
+		}
+		t.setDelegationState(state)
+	}
 	if t.ProjectScope != nil {
 		for id, grant := range s.projectGrants {
 			if grant.Task == t.ID {
@@ -1911,6 +1988,7 @@ func (s *Server) finishLocked(t *Task, status, reply, note string) {
 	}
 	now := time.Now()
 	t.Status, t.Reply, t.Note, t.Ended = status, reply, note, &now
+	s.taskBugLocked(t)
 	text := reply
 	if t.ProjectJob != nil {
 		text = t.projectSummary()
@@ -1920,7 +1998,7 @@ func (s *Server) finishLocked(t *Task, status, reply, note string) {
 	}
 	s.recordMainResultLocked(t, s.reg.Seq+1)
 	event := Event{Type: "task." + status, Session: t.Session, Task: t.ID, Status: status, Text: text}
-	if t.HungUp {
+	if t.HungUp || t.Assistant || t.Delegation != nil {
 		event.Channel, event.Plan = t.Channel, t.Plan
 	}
 	s.emit(event)

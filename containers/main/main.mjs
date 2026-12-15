@@ -376,25 +376,24 @@ const tools = [
       return result(await callCLI(["main-runtime", "infer", request]));
     }),
   tool("speak",
-    "Reply directly without addressing the user by name. text is shown on his screen as your reply and, unless you give spoken, read aloud: one or two short plain sentences, no code, lists or long output. Write it to be read: commits, branches, paths and names as they are written (26dce8a, sb/vita, src/app.ts), never spelled out. When text has any of those, also give spoken: the same sentences as they should sound (\"two six d c e eight a\", \"sb slash vita\"); the screen keeps text, speech uses spoken, so say the same thing in both. Put details (logs, errors, lists, diffs, file names) in details: they show on his screen under the reply and are never read aloud.",
+    "Write one concise answer for both the screen and speech. Give the outcome directly without addressing the user by name. Keep technical names, paths and identifiers as written. Only prose is read aloud. Put logs, tables, lists and code in details.",
     {
       text: z.string().describe("the reply as his screen shows it (written form)"),
-      spoken: z.string().optional().describe("the same reply as read aloud, only when text has commits, branches, paths or names that read badly"),
-      details: z.string().optional().describe("shown on his screen, never read aloud: logs, error output, lists, diffs"),
+      details: z.string().optional().describe("additional screen-only details. Include only when requested."),
     },
-    async ({ text, spoken, details }) => {
-      const rec = speakRecord({ text, spoken, details }, Date.now() / 1000);
+    async ({ text, details }) => {
+      const rec = speakRecord({ text, details }, Date.now() / 1000);
       if (activeTurn?.notice || activeTurn?.owner) {
         if (activeTurn.committed) return result("The reply is already recorded.");
         await runtime({
           action: activeTurn.notice ? "handled" : "finish",
-          id: activeTurn.notice?.id || activeTurn.owner, text, spoken, details,
+          id: activeTurn.notice?.id || activeTurn.owner, text, details,
         });
         activeTurn.committed = true;
       } else {
         appendFileSync(OUTBOX, JSON.stringify(rec) + "\n");
       }
-      log("main (spoken): " + (rec.spoken || text) + (rec.spoken ? "  [shown: " + text + "]" : "") + (details ? "  [+ details on screen]" : ""));
+      log("main reply: " + text + (details ? " [+ details]" : ""));
       return result("said.");
     }),
   tool("heard_as",
@@ -441,7 +440,7 @@ When Luiz asks you to add a machine, use request_machine_enrollment with the SSH
 
 For project work on a channel or a worker, use run_project_action. The server holds unrestricted harness work unless there is a verified enforcement boundary. If a typed action is blocked, give Luiz the reason and the exact offered rewrite and task ID, if any. Submit it with retry_project_action only after Luiz asks in a new owner turn. Check the original task with project_action_result before resubmitting if the rewrite outcome is uncertain. If the server reports two failed rewrites, bring that task to Luiz for review. For a removal, Luiz must select the exact approval in Pending approvals. Never send arbitrary shell commands or credentials as substitutes.
 
-Luiz talks to you by voice from his iPhone; his messages start with [voice]. He is listening, not reading. For each [voice] message, finish by calling the speak tool once (or wait_for_result, below): one or two short spoken sentences with the outcome, or the one question you need answered. No code, tables or lists in speech; a commit, branch or path you must name goes in text as written (26dce8a) and in spoken as said aloud (see speak). A line [as heard: ...] under a message is the raw speech-to-text before automatic correction: go by the corrected message, and check the raw line only if something seems off. When you are sure a name or term was misheard (the transcript says "tail scale" and he clearly means Tailscale), call heard_as once for it, then carry on: the phone learns it. A line [interrupted: ...] under a message means Luiz talked over your spoken reply and did not hear your replies to his earlier messages: answer this message, and if something in those unheard replies matters to him, say it in the same speak in a few words.
+Luiz talks to you by voice from his iPhone; his messages start with [voice]. He is listening, not reading. For each [voice] message, finish by calling the speak tool once (or wait_for_result, below): one or two short spoken sentences with the outcome, or the one question you need answered. No code, tables or lists in speech; a commit, branch or path you must name goes in text as written (26dce8a) and will be pronounced by the speech reader. A line [as heard: ...] under a message is the raw speech-to-text before automatic correction: go by the corrected message, and check the raw line only if something seems off. When you are sure a name or term was misheard (the transcript says "tail scale" and he clearly means Tailscale), call heard_as once for it, then carry on: the phone learns it. A line [interrupted: ...] under a message means Luiz talked over your spoken reply and did not hear your replies to his earlier messages: answer this message, and if something in those unheard replies matters to him, say it in the same speak in a few words.
 
 You run in a Linux container. Your own environment says nothing about Luiz's machines. Never answer a machine question from your container. For questions like "is this a Mac?", "can you see my iPhone?", "is X installed?" or "can you build the iOS app?", call list_harnesses for current machine facts, then have a worker on that machine check and wait for its result. "this" means the Switchboard server. Prefer a suitable session or channel already attached to that machine (list_sessions, list_channels). Otherwise start a short-lived worker there with the check as its first task. Ask for a check only unless Luiz requested changes. Report what the worker verified. If it cannot check the host, say what remains unknown.
 

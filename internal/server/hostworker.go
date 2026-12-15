@@ -145,7 +145,8 @@ func (s *Server) launchHostWorker(sess *Session, def *agent.Def, env map[string]
 	if err := s.checkHostRelay(def); err != nil {
 		return err
 	}
-	if hostBinary(def.Name) == "" {
+	binary := hostBinary(def.Name)
+	if binary == "" {
 		return fmt.Errorf("%s is missing from PATH", def.Name)
 	}
 	sess.Outbox = filepath.Join(filepath.Dir(sess.Log), "outbox")
@@ -154,6 +155,9 @@ func (s *Server) launchHostWorker(sess *Session, def *agent.Def, env map[string]
 	}
 	if err := os.WriteFile(filepath.Join(sess.Outbox, "in.jsonl"), nil, 0600); err != nil {
 		return err
+	}
+	if sess.ChannelRestricted {
+		return s.launchRestrictedChannelWorker(sess, binary)
 	}
 	// Keep the shim outside the relay's I/O directory. It resolves replies
 	// relative to SWITCHBOARD_OUTBOX, just as it does in the images.
@@ -188,7 +192,7 @@ func (s *Server) launchHostWorker(sess *Session, def *agent.Def, env map[string]
 // upgradeHostChannelLocked returns true if the old session ended. Check
 // the actual launch artifacts, since isolation settings can change later.
 func (s *Server) upgradeHostChannelLocked(sess *Session) bool {
-	if sess.Channel == "" || sess.Container != "" || sess.Outbox == "" || !known(sess.Agent) {
+	if sess.Channel == "" || sess.ChannelRestricted || sess.Container != "" || sess.Outbox == "" || !known(sess.Agent) {
 		return false
 	}
 	if _, err := os.Stat(filepath.Join(filepath.Dir(sess.Log), "bin", "switchboard")); !os.IsNotExist(err) {

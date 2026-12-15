@@ -110,6 +110,13 @@ func (s *Server) watchdogUpdate(sess *Session, incident *WorkerIncident, cleared
 		return
 	}
 	s.watchdogChangedLocked()
+	if !cleared && (incident.Kind == watchRepeat || incident.Kind == watchExit) {
+		task := s.taskLocked(incident.Task)
+		if task == nil {
+			task = &Task{Session: sess.ID, Channel: sess.Channel}
+		}
+		s.recordBugLocked("worker", "watchdog", task, "", s.now(), 0)
+	}
 	status, summary := incident.Kind, incident.Summary
 	if cleared {
 		status, summary = "cleared", ""

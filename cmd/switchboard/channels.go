@@ -102,6 +102,10 @@ func cmdChannel(args []string) error {
 			return err
 		}
 		if !*wait {
+			if t.Status == server.TaskWaiting {
+				fmt.Printf("task %s on %s is waiting for owner review in Pending approvals. Nothing has been delivered yet.\n", t.ID, pos[0])
+				return nil
+			}
 			fmt.Printf("queued %s on %s\n", t.ID, pos[0])
 			return nil
 		}

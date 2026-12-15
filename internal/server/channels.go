@@ -24,13 +24,14 @@ import (
 
 // Channel is one sub-channel under main.
 type Channel struct {
-	ID     string `json:"id"`
-	Name   string `json:"name"`
-	Topic  string `json:"topic,omitempty"`
-	Repo   string `json:"repo"`             // the project folder on the Mac
-	Dir    string `json:"dir"`              // where its worker works: a clone of Repo, or Repo
-	Branch string `json:"branch,omitempty"` // the clone's branch ("" = no clone)
-	Agent  string `json:"agent"`
+	WorkGeneration uint64 `json:"work_generation,omitempty"`
+	ID             string `json:"id"`
+	Name           string `json:"name"`
+	Topic          string `json:"topic,omitempty"`
+	Repo           string `json:"repo"`             // the project folder on the Mac
+	Dir            string `json:"dir"`              // where its worker works: a clone of Repo, or Repo
+	Branch         string `json:"branch,omitempty"` // the clone's branch ("" = no clone)
+	Agent          string `json:"agent"`
 	// Machine is the remote machine it works on ("" = this server); its
 	// clone is made there (docs/machines.md §7).
 	Machine string `json:"machine,omitempty"`
@@ -352,7 +353,7 @@ func (s *Server) ChannelInfo(ref string, caller auth.Caller) (ChannelView, error
 
 func (s *Server) channelViewLocked(ch *Channel, full bool) ChannelView {
 	v := ChannelView{Channel: *ch}
-	v.Status, v.Summary = s.channelStatusLocked(ch)
+	v.Status, v.Summary = s.channelViewStatusLocked(ch, full)
 	for _, t := range s.reg.Tasks {
 		if t.Channel == ch.ID && t.Status == TaskQueued && t.Session == "" {
 			v.Queued++
@@ -405,6 +406,12 @@ func (s *Server) sendChannelSpoken(ref, text, mode, why string, caller auth.Call
 				s.mu.Unlock()
 				return finished, nil
 			}
+			if line := voiceCallEndClarification(text, profile.Name, profile.CallMe); line != "" {
+				task := s.voiceStatusReplyLocked("", ch.ID, plan, text, line)
+				s.saveLocked()
+				s.mu.Unlock()
+				return task, nil
+			}
 			if IsStatusQuestion(text, profile.Name, profile.CallMe, ch.Name) {
 				if line := s.watchdogChannelStatusLocked(ch.ID, plan); line != "" {
 					task := s.voiceStatusReplyLocked("", ch.ID, plan, text, line)
@@ -414,6 +421,10 @@ func (s *Server) sendChannelSpoken(ref, text, mode, why string, caller auth.Call
 				}
 			}
 		}
+	}
+	if ack, _ := channelAcknowledgment(text); ack != "" && caller.Role == auth.Owner && s.cfg.ChannelAssistant != nil {
+		s.mu.Unlock()
+		return s.sendChannel(ref, text, mode, why, caller, &spoken{raw: text, conversation: conversation, interrupted: interrupted}, plan)
 	}
 	key := s.vocabKeyLocked("", ref)
 	swapped := s.vocabSwapLocked(key, text) // known mishearings (vocab.go)
@@ -471,6 +482,17 @@ func (s *Server) sendChannel(ref, text, mode, why string, caller auth.Caller, sp
 	}
 	sp.mark(t)
 	t.Plan = plan
+	if caller.Role == auth.Owner && s.cfg.ChannelAssistant != nil {
+		if ch.Pending {
+			return Task{}, errors.New("approve the channel before sending messages")
+		}
+		t.OwnerDevice = caller.Device
+		s.startAssistantLocked(ch, t)
+		return *t, nil
+	}
+	if reviewed, err := s.reviewMainChannelLocked(ch, t); reviewed {
+		return *t, err
+	}
 	s.queueLocked(t)
 	return *t, nil
 }
@@ -753,6 +775,7 @@ func (s *Server) ChannelTasks(ref string) ([]Task, error) {
 // the sessions to launch, outside the lock: docker is slow.
 func (s *Server) dispatchLocked(now time.Time) []*Session {
 	var launches []*Session
+	s.expireDelegationsLocked(now)
 	for _, ch := range s.reg.Channels {
 		if ch.Archived || ch.Pending {
 			continue
@@ -763,7 +786,7 @@ func (s *Server) dispatchLocked(now time.Time) []*Session {
 				s.projectTaskLocked(t)
 				continue
 			}
-			if s.mainDispatchedLocked(t) || ch.Agent == "project" {
+			if s.mainDispatchedLocked(t) && !(t.approvedMainAssignment() && t.Delegation.State == "queued" && s.mainReviewEnabledLocked()) || ch.Agent == "project" {
 				s.blockWorkerTaskLocked(t, guardedTextError().Error())
 				continue
 			}
@@ -807,7 +830,7 @@ func (s *Server) dispatchLocked(now time.Time) []*Session {
 		}
 		t := s.nextChannelTaskLocked(ch.ID, now)
 		var lost *Session
-		if sess == nil && (t == nil || !s.wantsFreshLocked(t)) {
+		if sess == nil && (t == nil || t.Delegation == nil && !s.wantsFreshLocked(t)) {
 			lost = s.lostChannelLocked(ch)
 			if lost != nil && s.recoveryNeedsDockerLocked(lost) &&
 				(!s.imagesReady() || s.now().Before(s.channelRecoverySandboxRetryAt)) {
@@ -819,7 +842,7 @@ func (s *Server) dispatchLocked(now time.Time) []*Session {
 		}
 		if sess != nil {
 			cont := t.Continues == sess.ID && (s.settingsLocked().SessionPolicy != PolicyNew || t.Run != "")
-			if cont || !s.wantsFreshLocked(t) {
+			if t.Delegation != nil || cont || !s.wantsFreshLocked(t) {
 				s.assignLocked(t, sess)
 				continue
 			}
@@ -830,9 +853,13 @@ func (s *Server) dispatchLocked(now time.Time) []*Session {
 			}
 			s.killLocked(sess, TaskFailed, "replaced by a fresh session")
 		}
-		def := s.cfg.Agents[ch.Agent]
+		worker := ch.Agent
+		if t != nil && t.approvedMainAssignment() {
+			worker = t.Delegation.Worker
+		}
+		def := s.cfg.Agents[worker]
 		if def == nil {
-			why := fmt.Sprintf("could not start: unknown agent %q", ch.Agent)
+			why := fmt.Sprintf("could not start: unknown agent %q", worker)
 			if lost != nil {
 				s.failRecoveryLocked(lost, errors.New(why))
 			}
@@ -841,7 +868,7 @@ func (s *Server) dispatchLocked(now time.Time) []*Session {
 			}
 			continue
 		}
-		ns := s.newChannelSession(ch, ch.Agent, now)
+		ns := s.newChannelSession(ch, worker, now)
 		if lost != nil {
 			if err := restoreLaunch(ns, lost, def); err != nil {
 				s.failRecoveryLocked(lost, err)
@@ -888,6 +915,19 @@ func (s *Server) assignLocked(t *Task, sess *Session) {
 	if t.StartTries > 0 || strings.HasPrefix(t.Note, "waiting for ") {
 		t.Note = ""
 	}
+	if ch, err := s.findChannelLocked(t.Channel); err == nil {
+		ch.WorkGeneration++
+		if t.Delegation != nil {
+			d := *t.Delegation
+			d.Generation = ch.WorkGeneration
+			t.Delegation = &d
+		}
+	}
+	if t.Delegation != nil && t.Delegation.Session == "" {
+		d := *t.Delegation
+		d.Session = sess.ID
+		t.Delegation = &d
+	}
 	t.Session = sess.ID
 	s.emit(Event{Type: "task.assigned", Session: sess.ID, Task: t.ID, Status: t.Status})
 }
@@ -916,7 +956,7 @@ func (s *Server) channelBusyLocked(id string) bool {
 
 func (s *Server) channelRunningLocked(id string) *Task {
 	for _, t := range s.reg.Tasks {
-		if t.Channel == id && (t.Status == TaskRunning || t.Status == TaskWaiting) {
+		if t.Channel == id && !t.Assistant && (t.Status == TaskRunning || t.Status == TaskWaiting) {
 			return t
 		}
 	}
@@ -1077,7 +1117,17 @@ func (s *Server) WaitLaunches() { s.launches.Wait() }
 
 // channelStatusLocked: waiting (its session waits on Luiz), busy (an open
 // task), the last finished task's done or failed, else idle; and a summary.
+// Main and the shared event stream see work status. An independent chat
+// with the owner must never masquerade as the result of that work.
+func (t *Task) privateChannelTurn() bool {
+	return t.Channel != "" && t.Origin == OriginLuiz && (t.Assistant || t.HungUp)
+}
+
 func (s *Server) channelStatusLocked(ch *Channel) (string, string) {
+	return s.channelViewStatusLocked(ch, false)
+}
+
+func (s *Server) channelViewStatusLocked(ch *Channel, owner bool) (string, string) {
 	switch {
 	case ch.Pending:
 		return ChanPending, "waiting for Luiz to approve it"
@@ -1087,7 +1137,7 @@ func (s *Server) channelStatusLocked(ch *Channel) (string, string) {
 	running := s.channelRunningLocked(ch.ID)
 	var queued, last *Task
 	for _, t := range s.reg.Tasks {
-		if t.Channel != ch.ID {
+		if t.Channel != ch.ID || !owner && t.privateChannelTurn() {
 			continue
 		}
 		if t.open() && queued == nil {
@@ -1109,6 +1159,9 @@ func (s *Server) channelStatusLocked(ch *Channel) (string, string) {
 	}
 	if running != nil {
 		return ChanBusy, clip(running.Text, summaryMax)
+	}
+	if queued != nil && queued.Origin == OriginMain && queued.Delegation != nil && queued.Delegation.State == "awaiting_approval" {
+		return ChanWaiting, "Review the restricted Codex assignment in Pending approvals."
 	}
 	if queued != nil {
 		return ChanBusy, clip(queued.Text, summaryMax)

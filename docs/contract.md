@@ -70,12 +70,11 @@ A voice-conversation turn (owner, `voice` and `conversation`) is kept with
 ## Replies
 
 The agent replies by running `<abs path>/switchboard speak "<short line>"
-[--spoken "<the same, as said aloud>"]`. The quoted line is the reply as
-the screen shows it, in written form (26dce8a, sb/vita, src/app.ts);
-`--spoken`, given only when that reads badly aloud, is the same reply as
-read ("two six d c e eight a", "sb slash vita"). The task keeps both
-(`reply`, `spoken`); the `speak` event carries the spoken form, so speech
-uses it and the screen never shows it (TN-492).
+[--spoken "<the same, as said aloud>"]`. The server reads the displayed prose in order.
+Headings, tables, lists, fenced code and details stay on screen. It accepts the legacy `--spoken` option for
+compatibility and ignores its value. The `speak` event and task replay
+use the same derived speech text. The task stores `spoken` only when
+formatting or details make it differ from `reply`.
 It reads `SWITCHBOARD_SESSION`, `SWITCHBOARD_URL`, `SWITCHBOARD_PIN` and
 `SWITCHBOARD_TOKEN`, set in the terminal's environment; the token may speak
 for that session only. The absolute path is used because agents' shells often rebuild
@@ -93,7 +92,7 @@ tick.
 
 Two optional fields (the main session's `speak` and `wait_for_result`
 tools; also on `POST /speak`): `"details"` is kept on the task
-(`details`) and shown on the screen under the reply, never read aloud;
+(`details`) and shown under the reply on screen only.
 `{"later": true, "text": note}` ends the running task with nothing said
 (note `result follows: <note>`, event `voice.later` first) when that task
 was acknowledged aloud, and the result is spoken later as a line of its
@@ -360,7 +359,7 @@ one: he does these things himself.
 | Action | Luiz (route / CLI / app) | Main session | Why |
 |---|---|---|---|
 | List sessions, agents, tasks, channels, schedules, settings, profile, machines | `GET` routes / `ls`, `channels`… / app | main can (`list_*`, `get_*`) | Reading. Channel conversations stay hidden from it (docs/channels.md). |
-| Start a worker | `POST /sessions` / `start` / New session | main can start a local `project` worker; under `ask` Luiz approves the start | Main needs a verified pre-execution boundary. See [project actions](security.md#main-dispatched-project-actions-tn-477). |
+| Start a worker | `POST /sessions` / `start` / New session | Main can start a local `project` worker or restricted Codex on macOS host isolation; under `ask` Luiz approves the start | Main needs a verified pre-execution boundary. See [project actions](security.md#main-dispatched-project-actions-tn-477). |
 | Read harnesses | `GET /harnesses` / `harnesses` / New session, a machine's page | main can (`list_harnesses`) | Reading: per machine, installed, signed in, ready, default. |
 | Set a machine's default harness | `POST /machines/{name}/default-harness` (`this`: the server) / `machines default` / a machine's page | no | Machines and settings are his. |
 | **Cancel its own pending start** | (deny it) | **main can** (`cancel_worker_start`, `POST /sessions/{id}/withdraw`, `switchboard withdraw S`) | Only its own request; there is no terminal yet. Emits `session.withdrawn`. |

@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"time"
 )
@@ -127,7 +128,8 @@ func (s *Server) channelSessionIdleLocked(sess *Session) bool {
 func (s *Server) newChannelSession(ch *Channel, agentName string, now time.Time) *Session {
 	id := newID("s")
 	return &Session{
-		ID: id, Name: "#" + ch.Name, Agent: agentName, Dir: ch.Dir, Channel: ch.ID, Machine: ch.Machine,
+		ChannelRestricted: runtime.GOOS == "darwin" && s.cfg.ChannelAssistant != nil && agentName == "codex" && ch.Machine == "" && s.settingsLocked().Isolation == isolationHost,
+		ID:                id, Name: "#" + ch.Name, Agent: agentName, Dir: ch.Dir, Channel: ch.ID, Machine: ch.Machine,
 		Terminal: "sb-" + id, Log: filepath.Join(s.cfg.StateDir, "sessions", id, "terminal.log"),
 		Status: SessStarting, Launching: true, StartedBy: "channel", Created: now, Updated: now, ActiveAt: now,
 	}

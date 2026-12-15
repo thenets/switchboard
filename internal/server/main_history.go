@@ -76,7 +76,7 @@ func (s *Server) historyEntriesLocked(owner bool, q historyQuery, yield func(his
 	latest := make(map[string]*Task)
 	if !owner {
 		for _, t := range s.reg.Tasks {
-			if t.Channel == "" || t.open() || t.Ended == nil {
+			if t.Channel == "" || t.privateChannelTurn() || t.open() || t.Ended == nil {
 				continue
 			}
 			if prior := latest[t.Channel]; prior == nil || t.Ended.After(*prior.Ended) {

@@ -42,9 +42,21 @@ create a local project channel with `--harness project`. Luiz creates coding
 channels and their Git clones directly. Main can also route a verified
 action through an existing local channel or worker. The server runs the
 action on the configured project, and the existing worker's terminal and
-harness receive no message. Project workers have no terminal. Free-form
-Main work on Claude Code, Codex or OpenCode is blocked in host, container
-and remote modes. Their native approvals provide partial coverage. The
+harness receive no message. Project workers have no terminal. Main can also propose a self-contained assignment on
+macOS in host mode with structured sessions and the channel assistant enabled.
+Review the objective and workspace in **Pending approvals**. The card expires
+after ten minutes. A voice reply cannot approve it. An approved assignment
+runs in restricted local Codex with workspace access, including file edits.
+The relay blocks network access and Git metadata changes. This is a separate
+approval from a project rule or permission to start a worker.
+
+For a Claude Code or OpenCode channel, the card offers restricted Codex and
+identifies any idle session that approval would close. The configured default
+stays in place. A replacement starts without the old history. Use an explicit
+self-contained task in auto or fresh mode. Main can also start a standalone
+restricted Codex worker in a configured local project. The usual worker start
+setting applies. Unreviewed Main text, legacy queued messages and Main
+automation remain blocked on ordinary harnesses. Their native approvals provide partial coverage. The
 standard containers can also have writable project mounts, sign-in files
 and public egress. Direct owner work continues under its existing harness
 policy.

@@ -14,6 +14,44 @@ The optional [host speech service](host-speech.md) can synthesize replies
 on the paired computer. The iPhone plays the stream through the call engine.
 The local speech path described below is the default and fallback.
 
+## Talking while a channel worker runs
+
+Channel and Task calls reopen the microphone when the server accepts a turn.
+The pending count includes unanswered turns from the call. A reply waits for
+a pause in speech, and the phone can play a later turn’s answer first.
+The main call keeps its acknowledgment and progress rules.
+
+Switchboard handles owner voice and typed turns in order, even without a
+worker. Up to four turns can be outstanding per channel. Each active turn
+has a 60-second budget. The host uses its Anthropic key for Haiku and sends
+the current turn, worker status, up to twelve recent exchanges from the
+same channel and Task, recent MCP request references, and requested tool
+results. The assistant can discuss work, check progress, manage drafts and
+use enabled MCP connections. It has no shell. If a turn fails, check tool
+state before retrying. Switchboard never automatically forwards the turn.
+
+A short reply such as “Please” can answer a current progress question once
+within 90 seconds from the same device. “Yes” cannot authorize delegation.
+Review the objective, target and constraints on the assignment card and
+tap to approve or decline. The card expires after ten minutes. Changes to
+the worker, Task or checkout can invalidate the review before delivery.
+Each step of an assistant-initiated Task run also needs review.
+
+Routine channel replies speak the answer in up to two sentences and
+240 characters, with the full answer in chat. Ask for more detail to hear
+a longer explanation. Standalone acknowledgments stay in the channel and
+do not trigger a worker or a tool call.
+
+“Please, ask the harness” requests a reviewed question based on the recent
+conversation. If its target is unclear, Switchboard asks for details.
+Delegation uses local Codex in host mode on macOS. With an idle unrestricted
+local Codex session the card offers to close it and start a fresh restricted
+one. Declining preserves the old session. You can also use **New session**. The
+verified configuration currently requires Codex CLI 0.177.4 and a workspace
+without nested Git repositories or hard-linked working files. Worker tools
+can edit the workspace but cannot use the network or change Git metadata.
+Use separate authorized workflows for merges, pushes and deployments.
+
 ## What exists today
 
 - `Voice.swift`: on-device speech recognition (`SFSpeechRecognizer`) with
@@ -68,17 +106,11 @@ Luiz, on a call: "I cannot interrupt in the middle of the phrase … I want
 to be able to, during the response, say something and then just continue
 the conversation." So while a reply is read, his voice cuts it.
 
-**Decision: only recognised words cut a reply, never loudness alone.**
-Luiz, later: "it's getting some type of noise from the microphone, and it
-is stopping the answer midway through … If no word is clearly identified,
-any noise should not cancel the answer." The first version cut on the
-microphone's level alone, so a TV, a cough held long enough or leftover
-echo cut the reply. Now the level only starts a short speech-recognition
-probe; the reply plays on, at its normal volume, while the probe listens,
-and it is cut only if the probe hears real words that aren't the reply's
-own (Detection, below). The price is reaction time: the cut comes when
-the recognizer's first words arrive, typically half a second to a second
-after he starts, instead of 200 ms.
+The microphone level can start recognition. Only recognized words can
+change playback. The first qualifying result reduces the reply to 15%
+volume. After 100 ms of qualifying words, playback stops. If the recognizer
+revises the words into noise or echo, the volume returns to normal. The
+recognizer checks speech content and cannot identify the speaker.
 
 **Decision: after a barge-in, only the reply to his new turn is read.**
 Luiz: "if I have queued up three messages and then I interrupt … it
@@ -110,8 +142,9 @@ cancellation, but it would lower the volume further). With Bluetooth
 earbuds, voice processing needs their HFP microphone, so the session
 allows HFP (TN-491; "Audio: where the sound goes"). Other apps' audio is ducked as little as allowed
 (`duckingLevel .min`). The cost: voice processing plays a little quieter.
-If the engine refuses voice processing, the call runs without barge-in,
-as before. A reply the synthesizer has to speak itself (it rendered
+With the iPhone microphone and Bluetooth or wired headphones, the
+call can interrupt without echo cancellation. The watcher checks the
+current output route and requires echo cancellation on the phone speaker. A reply the synthesizer has to speak itself (it rendered
 nothing) isn't cancelled, so it can't be interrupted by voice.
 
 **Detection.** Two stages: a level trigger, then a recognition probe.
@@ -123,18 +156,14 @@ phone speaks, and starts a probe when:
 - the level is at or above **0.5** (≈ -35 dB RMS after echo cancellation:
   speech at arm's length; the cancelled echo and a quiet room sit well
   under it),
-- for **200 ms** in a row (a cough, a click, a door is shorter), where
-  dips under it of up to **100 ms** (gaps between syllables) don't reset
-  the count,
-- and at least **300 ms** after the phone started this reply (the echo
-  canceller adapts to the new sound in its first moments).
+- for **100 ms**, allowing gaps up to **100 ms** between syllables,
+- at least **100 ms** after playback begins.
 
 The probe. A recognition request with the call's own setup (`MicEar`'s
 recognizer and language, on-device when it can be, partial results). The
 gate feeds it the pre-roll (the last **0.7 s**, so the start of his words
-is in) and then the live microphone. The reply is not ducked: noise that
-turns out not to be words changes nothing he hears. The probe cuts the
-reply as soon as its partial result clearly holds words:
+is in) and then the live microphone. The following rules determine which
+partial results can reduce volume and then interrupt playback.
 
 - at least **2 words**, or **one word of 4 letters or more**,
 - not counting filler ("uh", "um", "hmm", "mhm", "ahn", "é" …, with
@@ -370,7 +399,7 @@ rate limit. With no job open, the words go to the main session as usual.
   tasks stale like their replies; replies to his new turn still play.
 - The result's **details** (logs, diffs, lists) go to the screen: the main
   session's `speak` has a `details` field, kept on the task (`details`) and
-  shown under the reply in the chat, never read aloud.
+  shown under the reply in the chat only.
 
 ### Written and spoken, and what the chat shows (TN-492)
 
@@ -398,12 +427,12 @@ like a reply. Now:
   while it is the latest item in the chat, folded to one line as soon as
   a newer bubble is below it; a tap opens a folded card. Main's own bubble
   is exactly what was spoken.
-- **Written for reading.** A reply has a written form (the screen) and,
-  when that reads badly aloud, a spoken form (`speak`'s `spoken`, the
-  CLI's `--spoken`): the task's `reply` and `spoken`, the `speak` event's
-  text is the spoken one. The producers give both forms; a server-side
-  normaliser that turns spelled-out hashes back into text was rejected as
-  a guess that can't know what "d c e" stood for.
+- **One message for display and speech.** The server derives speech from
+  the visible prose, including inline identifiers and later paragraphs.
+  Headings, tables, lists, fenced code, logs and explicit details stay on
+  screen. A data-only reply gets a brief cue pointing to the chat.
+  The live event and task replay use the same words. Older producers may supply a separate spoken summary. The server
+  ignores it. Technical pronunciation happens during synthesis.
 
 The setting `voice_pacing` (on by default; `switchboard settings
 voice-pacing on|off`) turns the acknowledgment, the updates and the status
@@ -451,11 +480,19 @@ isn't available, when it ends with an error that isn't just "nothing
 said" (1110 no speech, 216/301 cancelled, 203 retry are quiet), or when
 the microphone has delivered no buffer at all for 2 s (the engine or its
 tap is dead: it also reactivates the session and restarts the engine).
-Decision: **a failed listen is retried after a second, never in a tight
-loop; two in a row show "Can't hear you: …" in red above the bar, with
-one problem tone; the message goes away once a listen works again.** One
-failure alone is shown nowhere (a blip). A recognizer that stops at its
-time limit mid-sentence keeps the words so far: they are the turn.
+The first failure displays a message above the bar. The call retries after
+one second and plays a single problem tone on the second consecutive failure.
+The next successful listen clears the error. If recognition stops mid-sentence,
+the words so far are kept.
+
+**Silent Bluetooth microphone.** At startup, a headset can deliver buffers
+whose levels never rise above the meter floor (−55 dB). After three seconds
+without a signal or words, the call tries the iPhone microphone once and
+asks you to repeat. No buffers at all trigger the switch after two seconds.
+An initial quiet pause can also trigger this switch. The call requests A2DP
+playback on the earbuds. Voice interruption stays available on that route. The next call tries the normal route again.
+Diagnostics include `asr.mic_fallback`, `asr.mic_fallback_failed`,
+`asr.no_signal` and `asr.no_words`.
 
 **AirPods in or out, a configuration change.** The engine restart now
 tells the call (`audioRestarted`): a listen that has heard nothing yet is
@@ -553,11 +590,16 @@ worker request. Bare "yes" and "sim" cannot grant worker permissions.
 
 ## Ending the call
 
-The red button, the words "end call" / "hang up" / "encerrar" /
-"desligar" (the whole utterance; never sent), a spoken goodbye ("ok bye":
-the server's closing line is heard first, see "Ending with goodbye"),
-leaving the screen, or five minutes with nothing said and nothing in
-flight.
+Say “end the call”, “we can finish the call”, “hang up” or “podemos
+encerrar a chamada”. The phone checks the whole utterance before sending
+a turn or answering a permission request. These phrases also work after
+interrupting a spoken reply. Ending the call leaves work and approvals
+untouched. You can also tap the red button.
+
+A short ambiguous transcript like “we can’t finish the call” prompts you
+to say “end the call” explicitly. Saying “thank you” on its own earns a
+brief acknowledgment and leaves the call open. Neither case should produce
+a project recap.
 
 ## Ending with goodbye
 
@@ -613,15 +655,28 @@ What the app does:
   Failure situations), and its end applies the whole configuration again.
 - Background audio (`UIBackgroundModes: audio`) keeps the call going with
   the screen locked; the screen doesn't dim while the call screen is shown.
-- On the iPhone, recognition is on-device whenever the language supports
-  it, so the audio stays on the phone.
+- Apple handles live recognition on-device when supported. With **Access →
+  Use host recognition** enabled, the iPhone also sends completed clips to
+  the paired host for [final transcription](host-recognition.md).
 - Each listen's request carries the project's word list as
   `contextualStrings`, from the phone's cache, never waited for; a new
   list counts from the next listen (docs/vocab.md).
 
 ### Audio: where the sound goes (TN-491)
 
-The bug: with Bluetooth earbuds connected, the call played on the phone's
+Choose **Access → Microphone** for calls and dictation. During a call,
+hold the mute button and choose **Microphone**. An empty listen restarts
+on the new input. A reply or a turn with recognized words finishes first.
+Dictation picks up the choice on the next recording.
+
+The preference selects a type of input. iOS supplies the first matching
+device. Choices include Automatic, iPhone, Bluetooth, wired headset and USB.
+If a preferred external mic is missing, the app requests the phone mic
+and retains the preference. Bluetooth input can be selected even with
+barge-in off. Choosing the phone mic with Bluetooth playback disables
+barge-in while the two routes are separate.
+
+The original bug: with Bluetooth earbuds connected, the call played on the phone's
 speaker. The session allowed Bluetooth only as A2DP (output only, no
 microphone). Turning on voice processing (barge-in's echo cancellation)
 needs input and output on one device, which A2DP can't give, so iOS
@@ -629,7 +684,7 @@ reconfigured the route (`audio.route` `config_change`, then
 `category_change`) to the built-in microphone and, because of
 `.defaultToSpeaker`, the loudspeaker, for the rest of the call.
 
-**Decision.** The configuration is a pure function of the ports there are
+**Automatic.** The configuration is a pure function of the ports there are
 (`AudioRoute.plan`, `AudioRoute.swift`), applied by `AudioRouter`:
 
 - Always `.playAndRecord`, mode `.default`, and never
@@ -646,8 +701,7 @@ reconfigured the route (`audio.route` `config_change`, then
   phone's microphone listens; nothing needs the earbuds' microphone.
 - **Bluetooth output with no microphone (A2DP only), barge-in on:** voice
   processing stays off for that call, or it would move the sound to the
-  speaker the same way. Headphones hardly echo, but barge-in needs the
-  echo canceller, so that call has no barge-in (logged).
+  speaker the same way. The recognition probe stays available on A2DP.
 - **Wired headset:** its microphone; wired headphones without one: the
   phone's microphone. Voice processing as the setting says.
 - **Nothing connected:** the loudspeaker and the phone's microphone.

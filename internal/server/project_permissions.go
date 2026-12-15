@@ -588,6 +588,18 @@ func guardedTextError() error {
 }
 
 func (s *Server) guardTextTaskLocked(t *Task, sess *Session) bool {
+	if t.Delegation != nil {
+		if !s.validateDeliveryLocked(t, sess) {
+			return false
+		}
+		if t.approvedMainAssignment() && s.mainReviewEnabledLocked() && (sess.StartedBy != OriginMain || sess.restrictedMainWorker()) {
+			return true
+		}
+	}
+	if t.Channel != "" && s.cfg.ChannelAssistant != nil && t.Delegation == nil && t.ProjectJob == nil && t.Origin == OriginLuiz && t.Run == "" && t.Schedule == "" {
+		s.finishLocked(t, TaskFailed, "", "Unreviewed channel message held. Send a new request for review.")
+		return false
+	}
 	if t.ProjectJob != nil {
 		return false // consumed only by the action broker
 	}

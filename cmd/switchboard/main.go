@@ -731,6 +731,8 @@ func serve(args []string) (err error) {
 		RotateTLS:           rotateTLS,
 		RemoteURLs:          listeners.RemoteURLs,
 		MainKeyFile:         filepath.Join(configDir(), "anthropic-api-key"),
+		MainBugHints:        true,
+		ChannelAssistant:    server.HaikuChannelAssistant{KeyFile: filepath.Join(configDir(), "anthropic-api-key")},
 		ConfigDir:           configDir(),
 		Titler:              server.HaikuTitler{KeyFile: filepath.Join(configDir(), "anthropic-api-key")},
 		Cleaner:             server.HaikuCleaner{KeyFile: filepath.Join(configDir(), "anthropic-api-key")},

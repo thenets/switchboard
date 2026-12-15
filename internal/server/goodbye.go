@@ -54,10 +54,19 @@ var goodbyeCores = phraseSet(
 	"end the call", "finish the call", "stop the call", "end call", "end the conversation", "finish the conversation",
 	"hang up", "you can hang up", "you can end the call", "lets hang up",
 	"lets finish", "lets finish the call", "lets finish here", "lets end", "lets end the call", "lets end here",
+	"we can finish the call", "we can end the call", "we can stop the call", "we can hang up",
+	"you can finish the call", "lets wrap up the call", "we can wrap up the call", "wrap up the call",
+	"end this call", "finish this call", "lets end this call", "lets finish this call",
+	"we can end this call", "we can finish this call", "can you end the call", "could you hang up",
 	"lets stop", "lets stop the call", "lets stop here", "were done", "were done here", "im done", "im done here",
 	"that will be all", "thatll be all",
 	"encerrar", "encerra", "pode encerrar", "desligar", "pode desligar", "terminar a chamada", "encerrar a chamada",
 	"encerra a chamada", "pode encerrar a chamada", "pode terminar a chamada", "pode desligar a chamada",
+	"desliga", "desliga a chamada", "desligar a chamada", "encerrar chamada",
+	"vamos encerrar a chamada", "vamos terminar a chamada", "vamos desligar", "vamos desligar a chamada",
+	"podemos encerrar a chamada", "podemos terminar a chamada", "podemos desligar", "podemos desligar a chamada",
+	"encerrar a ligacao", "desligar a ligacao", "pode encerrar a ligacao", "pode desligar a ligacao",
+	"vamos encerrar a ligacao", "podemos encerrar a ligacao",
 )
 
 // Extras: they ride along with a goodbye without changing it.
@@ -69,7 +78,8 @@ var goodbyeFiller = phraseSet(
 	"ok", "okay", "um", "uh", "oh", "ah", "hm", "hmm", "well", "so", "alright", "all right", "right", "yeah", "hey",
 	"thanks", "thank you", "thanks a lot", "thank you so much", "cheers", "great", "cool", "perfect", "nice",
 	"valeu", "obrigado", "obrigada", "muito obrigado", "muito obrigada", "beleza", "bom", "ta", "certo", "pronto",
-	"please", "thats fine", "thats ok", "thats okay", "por favor", "tudo bem", "tudo certo",
+	"please", "thats fine", "thats ok", "thats okay", "its fine", "it is fine", "its fine that", "it is fine that",
+	"por favor", "tudo bem", "tudo bem que", "tudo certo",
 )
 
 // Negations ride along like filler, but only in a clause (between
@@ -146,9 +156,13 @@ var accentFold = map[rune]rune{
 // maxGoodbyeWords words. The longest phrase wins at each word. "say bye
 // to the vita worker" is not one: "say", "to", "the", "vita" and "worker"
 // are on no list. A word said twice in a row ("that's that's fine") counts
-// once. A negation ("no", "não") never shares its clause with a goodbye:
-// "No, I'm done" is one, "não encerra a chamada" is not.
+// once. A negation ("no", "não") must precede the goodbye in an earlier
+// clause: "No, I'm done" is one, "não encerra a chamada" is not.
 func IsVoiceGoodbye(text string, names ...string) bool {
+	return matchesCallPhrases(text, goodbyeCores, names...)
+}
+
+func matchesCallPhrases(text string, cores map[string][]string, names ...string) bool {
 	words, clauses := foldClauses(text)
 	if len(words) == 0 || len(words) > maxGoodbyeWords {
 		return false
@@ -159,18 +173,18 @@ func IsVoiceGoodbye(text string, names ...string) bool {
 			name[w] = true
 		}
 	}
-	cores := 0
-	coreIn, negIn := map[int]bool{}, map[int]bool{}
+	firstCore, lastNegation := -1, -1
 	for i := 0; i < len(words); {
-		if n := longestPhrase(goodbyeCores, words[i:]); n > 0 {
-			cores++
-			coreIn[clauses[i]] = true
+		if n := longestPhrase(cores, words[i:]); n > 0 {
+			if firstCore < 0 {
+				firstCore = clauses[i]
+			}
 			i += n
 			continue
 		}
 		n := max(longestPhrase(goodbyeExtras, words[i:]), longestPhrase(goodbyeFiller, words[i:]))
 		if n == 0 && longestPhrase(goodbyeNegations, words[i:]) > 0 {
-			negIn[clauses[i]] = true
+			lastNegation = clauses[i]
 			n = 1
 		}
 		if n == 0 && name[words[i]] {
@@ -184,12 +198,27 @@ func IsVoiceGoodbye(text string, names ...string) bool {
 		}
 		i += n
 	}
-	for c := range negIn {
-		if coreIn[c] {
-			return false
-		}
+	return firstCore > lastNegation
+}
+
+var ambiguousCallEndEnglish = phraseSet(
+	"we cant finish the call", "we cant end the call", "we cant finish this call", "we cant end this call", "we cant hang up",
+)
+
+var ambiguousCallEndPortuguese = phraseSet(
+	"nao podemos encerrar a chamada", "nao podemos terminar a chamada", "nao podemos encerrar a ligacao",
+)
+
+// voiceCallEndClarification catches short transcripts where ASR may have
+// changed "can" to "can't". Longer statements about ending a call pass through.
+func voiceCallEndClarification(text string, names ...string) string {
+	if matchesCallPhrases(text, ambiguousCallEndEnglish, names...) {
+		return "Did you mean to end the call? Say ‘end the call’ to hang up."
 	}
-	return cores > 0
+	if matchesCallPhrases(text, ambiguousCallEndPortuguese, names...) {
+		return "Você quis encerrar a chamada? Diga ‘encerrar a chamada’ para desligar."
+	}
+	return ""
 }
 
 // longestPhrase is the length of the longest phrase of set that words
@@ -686,17 +715,27 @@ func joinNamesPt(names []string) string {
 // kept as a finished task with the line as its reply, said (`speak`),
 // and followed by `voice.end`, which ends the conversation in the app once
 // the line has been heard and tells the main session he left. It returns
-// consumed = false when the words are not a goodbye or ref is not the live
-// main session; the message then goes on as usual.
+// It also asks for clarification when the transcript could have confused
+// "can" and "can't". Other messages go on as usual.
 func (s *Server) voiceGoodbye(ref, text string) (Task, bool) {
 	s.mu.Lock()
 	p := s.profileLocked()
 	sess := s.liveMainLocked(ref)
-	if sess == nil || !IsVoiceGoodbye(text, p.Name, p.CallMe) {
+	if sess == nil {
 		s.mu.Unlock()
 		return Task{}, false
 	}
 	mainID := sess.ID
+	if line := voiceCallEndClarification(text, p.Name, p.CallMe); line != "" {
+		t := s.voiceStatusReplyLocked(mainID, "", "", text, line)
+		s.saveLocked()
+		s.mu.Unlock()
+		return t, true
+	}
+	if !IsVoiceGoodbye(text, p.Name, p.CallMe) {
+		s.mu.Unlock()
+		return Task{}, false
+	}
 	s.mu.Unlock()
 
 	line := s.goodbyeLineFor(mainID) // the model, outside the lock

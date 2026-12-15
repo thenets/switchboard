@@ -248,7 +248,7 @@ func (s *Server) fireEventsLocked(channel, kind string, mainDispatch bool) {
 // messages never fire event triggers themselves: its run does, when it
 // ends (planrun.go).
 func (s *Server) taskEndedLocked(t *Task) {
-	if t.Channel == "" || t.HungUp {
+	if t.Channel == "" || t.HungUp || t.Assistant && t.Run == "" {
 		return
 	}
 	switch {
