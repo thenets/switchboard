@@ -16,6 +16,8 @@ func TestHostCodexToolApprovals(t *testing.T) {
 	}{
 		{"switchboard plan", true}, {`switchboard plan edit add "back up" --why 'asked'`, true},
 		{"switchboard step start", true}, {"switchboard notes", true}, {"switchboard history", true}, {"switchboard speak 'ok'", true},
+		{"switchboard end_call t123abc", true}, {"switchboard end_call", false},
+		{"switchboard end_call t123abc extra", false}, {"switchboard end_call $(pwd)", false},
 		{"switchboard task x", false}, {"switchboard plans", false}, {"switchboard plan; pwd", false}, {"switchboard plan && pwd", false},
 		{"switchboard speak $(pwd)", false}, {"switchboard plan > file", false}, {"switchboard plan\npwd", false},
 	} {

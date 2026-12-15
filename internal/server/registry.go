@@ -196,8 +196,7 @@ type Task struct {
 	// the spoken reply (barge-in); replies to his earlier messages were
 	// not read aloud. Pasted as a line under the message.
 	Interrupted bool `json:"interrupted,omitempty"`
-	// Conversation: a turn of a voice conversation (the app's voice mode),
-	// the only kind the main session's end_call may end (TN-503).
+	// Conversation: a turn of a live voice conversation, which end_call may end.
 	Conversation bool `json:"conversation,omitempty"`
 	// Ack: the acknowledgment said aloud for this voice turn (pacing.go),
 	// pasted under the message when it came in time.
@@ -223,8 +222,8 @@ type Task struct {
 	// ending: the main session ended the conversation on this turn
 	// (end_call); the goodbye line is its reply.
 	ending bool
-	// hungUp: a goodbye ended its conversation; nothing ends it again.
-	hungUp bool
+	// HungUp persists the closing turn so a reconnected call can finish.
+	HungUp bool `json:"hung_up,omitempty"`
 }
 
 func (t *Task) open() bool {

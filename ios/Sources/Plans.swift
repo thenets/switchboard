@@ -208,6 +208,7 @@ struct PlanMessage: Decodable, Identifiable, Hashable, Sendable {
     var note: String? = nil
     var spoken: String? = nil
     var voice: Bool? = nil
+    var hung_up: Bool? = nil
     var run: String? = nil
     var step: String? = nil
     var created: String? = nil

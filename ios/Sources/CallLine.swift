@@ -42,6 +42,7 @@ final class ServerLine: Line {
     /// The IDs whose replies belong to the channel or task conversation.
     private var mine: Set<String> = []
     private var channelReplies: Set<String> = []
+    private var sentConversationTurns: Set<String> = []
     private var conversationSends: [UUID: Task<String, Error>] = [:]
     private var planReplies: Set<String> = []
     private let sendPlan: @MainActor (String, String) async throws -> String
@@ -98,6 +99,7 @@ final class ServerLine: Line {
         defer { conversationSends.removeValue(forKey: key) }
         let id = try await request.value
         mine.insert(id)
+        sentConversationTurns.insert(id)
         return id
     }
 
@@ -105,6 +107,7 @@ final class ServerLine: Line {
         for request in conversationSends.values {
             if (try? await request.value) == id {
                 mine.insert(id)
+                sentConversationTurns.insert(id)
                 return
             }
         }
@@ -219,8 +222,12 @@ final class ServerLine: Line {
             for t in tasks where t.status == "queued" || t.status == "running" {
                 cont.yield(.taskOpened(task: t.id))
             }
-            for t in replied where !history!.contains(t.id) && planReplies.insert(t.id).inserted {
-                cont.yield(.reply(task: t.id, text: (t.spoken ?? "").isEmpty ? t.reply! : t.spoken!))
+            for t in replied {
+                let endsThisCall = t.hung_up == true && sentConversationTurns.contains(t.id)
+                if (endsThisCall || !history!.contains(t.id)) && planReplies.insert(t.id).inserted {
+                    cont.yield(.reply(task: t.id, text: (t.spoken ?? "").isEmpty ? t.reply! : t.spoken!))
+                }
+                if endsThisCall { cont.yield(.goodbye(task: t.id)) }
             }
             cont.yield(.connected(true))
             Diag.log("line.resync", ["plan": plan, "tasks": tasks.count])
@@ -287,12 +294,14 @@ final class ServerLine: Line {
 
     func planEvents(_ event: ServerEvent) async -> [LineEvent] {
         guard case let .task(plan, channel) = target, let id = event.task else { return [] }
-        if !mine.contains(id), event.plan == plan, event.channel == channel,
+        let endsCall = event.type == "voice.end"
+        if !(endsCall ? sentConversationTurns : mine).contains(id),
+           event.plan == plan, event.channel == channel,
            !Self.taskEvents(event, mine: [id]).isEmpty {
             // A server-side status reply can precede the POST response.
             await registerSent(id)
         }
-        let events = Self.taskEvents(event, mine: mine)
+        let events = Self.taskEvents(event, mine: endsCall ? sentConversationTurns : mine)
         return events.filter { event in
             guard case let .reply(task, _) = event else { return true }
             return planReplies.insert(task).inserted
@@ -305,8 +314,10 @@ final class ServerLine: Line {
             return [.taskOpened(task: task.id)]
         case "done", "failed", "lost":
             if let reply = task.said, !reply.isEmpty {
-                return [.reply(task: task.id, text: reply),
-                        .taskClosed(task: task.id, status: task.status, note: task.note ?? "", spoken: true)]
+                var events: [LineEvent] = [.reply(task: task.id, text: reply),
+                                           .taskClosed(task: task.id, status: task.status, note: task.note ?? "", spoken: true)]
+                if task.hung_up == true { events.append(.goodbye(task: task.id)) }
+                return events
             }
             return [.taskClosed(task: task.id, status: task.status, note: task.note ?? "", spoken: false)]
         default:
@@ -354,7 +365,7 @@ final class ServerLine: Line {
     static func taskEvents(_ e: ServerEvent, mine: Set<String>) -> [LineEvent] {
         guard let task = e.task, mine.contains(task) else { return [] }
         switch e.type {
-        case "speak", "task.queued", "task.status", "task.done", "task.failed", "task.lost":
+        case "speak", "task.queued", "task.status", "task.done", "task.failed", "task.lost", "voice.end":
             return mainEvents(e)
         default:
             return []

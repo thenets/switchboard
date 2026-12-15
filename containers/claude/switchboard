@@ -32,9 +32,10 @@
 #   switchboard mcp list | tools CONNECTION | call CONNECTION TOOL JSON | result REQUEST
 set -eu
 case "${1:-}" in
-speak|plan|step|notes|history|mcp) ;;
+speak|end_call|plan|step|notes|history|mcp) ;;
 *)
   echo 'usage: switchboard speak "<reply as shown>" [--spoken "<the same, as said aloud>"]' >&2
+  echo '       switchboard end_call TURN_ID' >&2
   echo '       switchboard plan [edit ...] | step start|done|redo ... | notes | history ...' >&2
   echo '       switchboard mcp list | tools CONNECTION | call CONNECTION TOOL JSON | result REQUEST' >&2
   exit 2
@@ -81,6 +82,13 @@ def speak(args):
         msg["spoken"] = spoken.strip()
     append(msg)
     print("said.")
+
+
+def end_call(args):
+    if len(args) != 1 or not re.fullmatch(r"t[0-9a-f]{6}", args[0]):
+        sys.exit("usage: switchboard end_call TURN_ID")
+    append({"end_call": True, "task": args[0]})
+    print("end_call requested.")
 
 
 # Flags that take a value, and flags that don't.
@@ -290,5 +298,5 @@ def history(args):
     call(req)
 
 
-{"speak": speak, "plan": plan, "step": step, "notes": notes, "history": history, "mcp": mcp}[cmd](args)
+{"speak": speak, "end_call": end_call, "plan": plan, "step": step, "notes": notes, "history": history, "mcp": mcp}[cmd](args)
 PY

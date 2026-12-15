@@ -1113,7 +1113,7 @@ func (s *Server) readOutboxLocked(sess *Session) {
 		// aloud, when it differs) and "details" (the screen only);
 		// {"later": true, "text": note} is wait_for_result;
 		// {"heard_as": {"heard", "meant"}} is a mishearing it understood;
-		// {"end_call": true} is the main session's end_call (goodbye.go).
+		// A channel's end_call also names the active voice turn (goodbye.go).
 		var msg struct {
 			Text    string
 			Spoken  string
@@ -1122,6 +1122,7 @@ func (s *Server) readOutboxLocked(sess *Session) {
 			// HeardAs: the main session's heard_as (vocab.go).
 			HeardAs *struct{ Heard, Meant string } `json:"heard_as"`
 			EndCall bool                           `json:"end_call"`
+			Task    string                         `json:"task"`
 			// PlanTool: a channel's tool call about a task (plantools.go).
 			PlanTool *planToolReq      `json:"plan_tool"`
 			MCPTool  *mcpWorkerRequest `json:"mcp_tool"`
@@ -1135,7 +1136,11 @@ func (s *Server) readOutboxLocked(sess *Session) {
 		case msg.PlanTool != nil:
 			s.planToolLocked(sess, *msg.PlanTool)
 		case msg.EndCall:
-			s.endCallLocked(sess)
+			if sess.Channel != "" {
+				s.workerEndCallLocked(sess, msg.Task)
+			} else {
+				s.endCallLocked(sess)
+			}
 		case msg.HeardAs != nil:
 			s.heardAsLocked(sess, msg.HeardAs.Heard, msg.HeardAs.Meant)
 		case msg.Later:
@@ -1787,7 +1792,7 @@ func (s *Server) observeLocked(sess *Session, screen string) *dispatch {
 			now := time.Now()
 			t.Status, t.Started, t.lastSubmit = TaskRunning, &now, now
 			sess.ActiveAt = now
-			text := s.channelInstructionsLocked(t) + s.mcpWorkerInstructionsLocked(sess) + s.planContextLocked(t) + pasteText(t)
+			text := s.channelInstructionsLocked(t) + s.mcpWorkerInstructionsLocked(sess) + s.planContextLocked(t) + channelEndCallInstruction(sess, t) + pasteText(t)
 			if def.IsMain() && sess.MainProtocol == mainStateVersion && t.Origin == OriginLuiz && t.OwnerDevice != "" {
 				text = "[switchboard owner turn " + t.ID + "]\n" + text
 			}
@@ -1908,7 +1913,11 @@ func (s *Server) finishLocked(t *Task, status, reply, note string) {
 		text = note
 	}
 	s.recordMainResultLocked(t, s.reg.Seq+1)
-	s.emit(Event{Type: "task." + status, Session: t.Session, Task: t.ID, Status: status, Text: text})
+	event := Event{Type: "task." + status, Session: t.Session, Task: t.ID, Status: status, Text: text}
+	if t.HungUp {
+		event.Channel, event.Plan = t.Channel, t.Plan
+	}
+	s.emit(event)
 	s.taskEndedLocked(t)
 	s.watchdogTaskEndedLocked(t)
 	if sess, err := s.findLocked(t.Session); err == nil {

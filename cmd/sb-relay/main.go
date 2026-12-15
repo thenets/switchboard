@@ -238,12 +238,13 @@ func (r *relay) createSession(ask []string) error {
 	}
 	// Specific rules follow the general asks, including strict mode.
 	if os.Getenv("SWITCHBOARD_HOST_WORKER") == "1" {
-		for _, op := range workerCommands {
-			for _, action := range []string{"bash", "shell"} {
+		for _, action := range []string{"bash", "shell"} {
+			for _, op := range workerCommands {
 				for _, suffix := range []string{"", " *"} {
 					perms = append(perms, map[string]string{"action": action, "resource": "switchboard " + op + suffix, "effect": "allow"})
 				}
 			}
+			perms = append(perms, map[string]string{"action": action, "resource": "switchboard end_call t??????", "effect": "allow"})
 		}
 	}
 	code, body, err := r.call("POST", "/api/session", map[string]any{

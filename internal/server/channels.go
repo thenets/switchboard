@@ -394,13 +394,24 @@ func (s *Server) sendChannelSpoken(ref, text, mode, why string, caller auth.Call
 	s.mu.Lock()
 	if conversation && caller.Role == auth.Owner {
 		profile := s.profileLocked()
-		if ch, err := s.findChannelLocked(ref); err == nil && !ch.Archived && !ch.Pending &&
-			IsStatusQuestion(text, profile.Name, profile.CallMe, ch.Name) {
-			if line := s.watchdogChannelStatusLocked(ch.ID, plan); line != "" {
-				task := s.voiceStatusReplyLocked("", ch.ID, plan, text, line)
-				s.saveLocked()
+		if ch, err := s.findChannelLocked(ref); err == nil && !ch.Archived && !ch.Pending {
+			if IsVoiceGoodbye(text, profile.Name, profile.CallMe) {
+				now := s.now()
+				task := &Task{ID: newID("t"), Channel: ch.ID, Plan: plan, Origin: OriginLuiz, Text: text,
+					Status: TaskRunning, Created: now, Started: &now, Voice: true, Conversation: true}
+				s.reg.Tasks = append(s.reg.Tasks, task)
+				s.endChannelConversationLocked(task)
+				finished := *task
 				s.mu.Unlock()
-				return task, nil
+				return finished, nil
+			}
+			if IsStatusQuestion(text, profile.Name, profile.CallMe, ch.Name) {
+				if line := s.watchdogChannelStatusLocked(ch.ID, plan); line != "" {
+					task := s.voiceStatusReplyLocked("", ch.ID, plan, text, line)
+					s.saveLocked()
+					s.mu.Unlock()
+					return task, nil
+				}
 			}
 		}
 	}

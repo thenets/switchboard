@@ -112,6 +112,7 @@ func TestHostOpenCodePermissions(t *testing.T) {
 			}
 			allows := map[string]bool{}
 			for _, action := range []string{"shell", "bash"} {
+				allows[action+":switchboard end_call t??????"] = true
 				for _, op := range []string{"plan", "step", "notes", "history", "speak"} {
 					allows[action+":switchboard "+op] = true
 					allows[action+":switchboard "+op+" *"] = true

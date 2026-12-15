@@ -7,7 +7,9 @@ import (
 	"errors"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -532,5 +534,85 @@ func TestEndCallOnlyInAConversation(t *testing.T) {
 	s.Tick()
 	if n := len(eventsOf(t, s, "voice.end")); n != 0 {
 		t.Fatalf("%d voice.end", n)
+	}
+}
+
+func TestSpokenGoodbyeClosesOnlyItsChannelConversation(t *testing.T) {
+	s, _, p, _ := boxedPlan(t)
+	if _, err := s.CreateChannel("follow-up", t.TempDir(), "", "boxed", luiz); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.AddSchedule(ScheduleSpec{Channel: "follow-up", Text: "follow up", On: "done:ops"}, luiz); err != nil {
+		t.Fatal(err)
+	}
+	words := "No, that's fine, thank you. Let's finish the call"
+	if dictated, err := s.SendChannelSpoken(p.Channel, words, "", "", luiz); err != nil || dictated.Status != TaskQueued {
+		t.Fatalf("dictation: %+v %v", dictated, err)
+	}
+	a := newAPICaller(t, s)
+	for plan, path := range map[string]string{"": "/channels/" + p.Channel + "/tasks", p.ID: "/plans/" + p.ID + "/messages"} {
+		code, body := a.do(a.owner, "POST", path, map[string]any{"text": words, "voice": true, "conversation": true})
+		var result Task
+		if err := json.Unmarshal([]byte(body), &result); err != nil || code != 200 {
+			t.Fatalf("voice turn: %d %s", code, body)
+		}
+		if result.Status != TaskDone || result.Reply == "" || result.Channel != p.Channel || result.Plan != plan || !result.HungUp {
+			t.Fatalf("goodbye was queued as work: %+v", result)
+		}
+		var order []string
+		for _, e := range recordedEvents(t, s) {
+			if e.Task == result.ID {
+				if e.Channel != p.Channel || e.Plan != plan {
+					t.Fatalf("unscoped goodbye event: %+v", e)
+				}
+				order = append(order, e.Type)
+			}
+		}
+		if strings.Join(order, " ") != "speak task.done voice.end" {
+			t.Fatalf("goodbye event order: %v", order)
+		}
+	}
+	for _, task := range s.reg.Tasks {
+		if task.Text == "follow up" {
+			t.Fatal("goodbye triggered scheduled work")
+		}
+	}
+}
+
+func TestWorkerEndCallIsScopedToItsActiveVoiceTurn(t *testing.T) {
+	s, h, p, sess := boxedPlan(t)
+	s.Speak(sess.ID, "planning")
+	h.set(sess.Terminal, "> ")
+	turn, err := s.SendPlanMessage(p.ID, "okay I think we can wrap this up now", true, true, luiz)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tick(s)
+	if got := taskOf(t, s, turn.ID); got.Status != TaskRunning || got.Session != sess.ID {
+		t.Fatalf("voice turn did not run: %+v", got)
+	}
+	if !strings.Contains(h.pasted[len(h.pasted)-1], "switchboard end_call "+turn.ID) {
+		t.Fatal("the voice turn did not tell the worker how to end it")
+	}
+	for _, id := range []string{"", "other-task"} {
+		endCallOutbox(t, s, sess.ID, `{"end_call":true,"task":`+strconv.Quote(id)+`}`)
+		tick(s)
+	}
+	if len(eventsOf(t, s, "voice.end")) != 0 {
+		t.Fatal("an unscoped end_call ended the turn")
+	}
+	if _, err := exec.LookPath("python3"); err == nil {
+		if out, err := tool(t, s, sess, "end_call", turn.ID); err != nil || out != "end_call requested." {
+			t.Fatalf("worker command: %q %v", out, err)
+		}
+	} else {
+		endCallOutbox(t, s, sess.ID, `{"end_call":true,"task":`+strconv.Quote(turn.ID)+`}`)
+	}
+	tick(s)
+	endCallOutbox(t, s, sess.ID, `{"end_call":true,"task":`+strconv.Quote(turn.ID)+`}`)
+	tick(s)
+	end := eventsOf(t, s, "voice.end")
+	if len(end) != 1 || end[0].Task != turn.ID || end[0].Channel != p.Channel || end[0].Plan != p.ID {
+		t.Fatalf("the worker did not end exactly its own voice turn: %+v", end)
 	}
 }

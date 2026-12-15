@@ -161,6 +161,7 @@ struct AgentTask: Decodable, Identifiable, Hashable, Sendable {
     var attempt: Int? = nil
     var started: String? = nil
     var retry_at: String? = nil
+    var hung_up: Bool? = nil
 
     /// What was read aloud: the spoken form, else the reply.
     var said: String? {

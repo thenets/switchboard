@@ -556,16 +556,7 @@ func templateGoodbye(g GoodbyeState) string {
 		}
 		return "All quiet. Bye, talk soon."
 	}
-	head := "Okay, bye. "
-	if name != "" {
-		head = "Okay, bye " + name + ". "
-	}
-	if pt {
-		head = "Certo, tchau. "
-		if name != "" {
-			head = "Certo, tchau, " + name + ". "
-		}
-	}
+	head := goodbyeGreeting(name, pt) + " "
 	var parts []string
 	if w := g.Working; len(w) > 0 {
 		names := make([]string, 0, len(w))
@@ -667,6 +658,19 @@ func portuguese(language string) bool {
 	return strings.HasPrefix(l, "pt") || strings.HasPrefix(l, "portug")
 }
 
+func goodbyeGreeting(name string, pt bool) string {
+	switch {
+	case pt && name != "":
+		return "Certo, tchau, " + name + "."
+	case pt:
+		return "Certo, tchau."
+	case name != "":
+		return "Okay, bye " + name + "."
+	default:
+		return "Okay, bye."
+	}
+}
+
 // joinNamesPt: "a", "a e b", "a, b e c".
 func joinNamesPt(names []string) string {
 	if len(names) < 2 {
@@ -704,7 +708,7 @@ func (s *Server) voiceGoodbye(ref, text string) (Task, bool) {
 	t := &Task{ID: newID("t"), Session: mainID, Text: heard, Status: TaskRunning,
 		Created: now, Started: &now, Voice: true, Conversation: true}
 	s.reg.Tasks = append(s.reg.Tasks, t)
-	s.endConversationLocked(mainID, t, line,
+	s.endConversationLocked(t, line,
 		fmt.Sprintf("Luiz said goodbye by voice (%q) and the voice conversation ended. He heard: %q", heard, line))
 	return *t, true
 }
@@ -722,15 +726,46 @@ func (s *Server) goodbyeLineFor(mainID string) string {
 // (`speak`) as t's reply, t is finished, and `voice.end` (with note, for
 // the main session) ends the conversation in the app once the line has
 // been heard. Nothing is stopped. s.mu held.
-func (s *Server) endConversationLocked(mainID string, t *Task, line, note string) {
-	t.ending, t.hungUp = false, true
+func (s *Server) endConversationLocked(t *Task, line, note string) {
+	t.ending, t.HungUp = false, true
 	if j := s.jobOfLocked(t.ID); j != nil {
 		s.closeJobLocked(j, "conversation ended") // no progress line after the goodbye
 	}
-	s.emit(Event{Type: "speak", Session: mainID, Task: t.ID, Text: line})
+	s.emit(Event{Type: "speak", Session: t.Session, Channel: t.Channel, Plan: t.Plan, Task: t.ID, Text: line})
 	s.finishLocked(t, TaskDone, line, "")
-	s.emit(Event{Type: "voice.end", Session: mainID, Task: t.ID, Status: "goodbye", Text: note})
+	s.emit(Event{Type: "voice.end", Session: t.Session, Channel: t.Channel, Plan: t.Plan, Task: t.ID, Status: "goodbye", Text: note})
 	s.saveLocked()
+}
+
+func (s *Server) endChannelConversationLocked(t *Task) {
+	p := s.profileLocked()
+	line := goodbyeGreeting(p.CallMe, portuguese(p.Language))
+	s.endConversationLocked(t, line, "")
+}
+
+func channelEndCallAllowed(t *Task) bool {
+	return t.Channel != "" && t.Origin == OriginLuiz && t.Voice && t.Conversation && t.Run == ""
+}
+
+// A worker names the turn it got in its prompt. A delayed command cannot
+// end a newer call, and a worker cannot end a turn in another session.
+func (s *Server) workerEndCallLocked(sess *Session, id string) {
+	t := s.runningTaskLocked(sess.ID)
+	if !sess.live() || sess.Channel == "" || t == nil || t.ID != id || t.Channel != sess.Channel ||
+		t.Status != TaskRunning || !channelEndCallAllowed(t) {
+		s.dlog("srv.voice.endcall", map[string]any{"session": sess.ID, "ended": false, "why": "not the channel's active voice turn"})
+		return
+	}
+	s.dlog("srv.voice.endcall", map[string]any{"session": sess.ID, "task": t.ID, "ended": true})
+	s.endChannelConversationLocked(t)
+}
+
+func channelEndCallInstruction(sess *Session, t *Task) string {
+	if sess.Outbox == "" || !channelEndCallAllowed(t) {
+		return ""
+	}
+	return "[If Luiz clearly asks to end this voice call in this message, run `switchboard end_call " + t.ID +
+		"` instead of replying. The server says goodbye and closes the call. Use it only on his direct request.]\n"
 }
 
 // ---- end_call: the main session ends the conversation (TN-503) ----
@@ -777,7 +812,7 @@ func (s *Server) endCallLocked(sess *Session) {
 	case !t.Conversation:
 		refuse("not a voice-conversation turn")
 		return
-	case t.hungUp:
+	case t.HungUp:
 		refuse("already ended")
 		return
 	}
@@ -809,7 +844,7 @@ func (s *Server) endCalls() {
 				turn = x
 			}
 		}
-		if s.liveMainLocked(p.main) == nil || turn == nil {
+		if s.liveMainLocked(p.main) == nil || turn == nil || turn.HungUp {
 			if turn != nil {
 				turn.ending = false
 			}
@@ -823,7 +858,7 @@ func (s *Server) endCalls() {
 			s.reg.Tasks = append(s.reg.Tasks, t)
 		}
 		s.dlog("srv.voice.endcall", map[string]any{"session": p.main, "task": t.ID, "ended": true})
-		s.endConversationLocked(p.main, t, line, fmt.Sprintf(
+		s.endConversationLocked(t, line, fmt.Sprintf(
 			"Luiz asked to end the voice conversation (%q) and you ended it with end_call. He heard: %q", turn.Text, line))
 		s.mu.Unlock()
 	}

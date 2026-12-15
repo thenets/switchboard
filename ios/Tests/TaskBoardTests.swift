@@ -229,9 +229,22 @@ final class TaskBoardTests: XCTestCase {
                        [.reply(task: "t1", text: "Planned.")])
         XCTAssertEqual(ServerLine.taskEvents(event("task.queued", task: "t1"), mine: mine), [.taskOpened(task: "t1")])
         XCTAssertEqual(ServerLine.taskEvents(event("speak", task: "other"), mine: mine), [], "another message of the channel")
+        XCTAssertEqual(ServerLine.taskEvents(event("voice.end", task: "t1"), mine: mine), [.goodbye(task: "t1")])
+        XCTAssertEqual(ServerLine.taskEvents(event("voice.end", task: "other"), mine: mine), [])
         XCTAssertEqual(ServerLine.taskEvents(event("session.status", task: nil), mine: mine), [])
         XCTAssertEqual(CallTarget.task(plan: "p1", channel: "c1").vocab, .channel("c1"))
         XCTAssertEqual(CallTarget.main("m").vocab, .session("m"))
+    }
+
+    @MainActor
+    func testClosingTurnSpeaksBeforeEndingTheCallOnReconnect() throws {
+        let data = Data(#"{"id":"closing","session":"","text":"hang up","status":"done","reply":"Okay, bye.","hung_up":true}"#.utf8)
+        let task = try JSONDecoder().decode(AgentTask.self, from: data)
+        XCTAssertEqual(ServerLine.channelTaskEvents(task), [
+            .reply(task: "closing", text: "Okay, bye."),
+            .taskClosed(task: "closing", status: "done", note: "", spoken: true),
+            .goodbye(task: "closing"),
+        ])
     }
 
     // MARK: the UI tests' fixture
