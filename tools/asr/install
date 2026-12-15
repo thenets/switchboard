@@ -1,0 +1,22 @@
+#!/bin/sh
+set -eu
+[ "$(uname -sm)" = "Darwin arm64" ] || { echo "MLX requires Apple Silicon" >&2; exit 1; }
+dir=${SWITCHBOARD_ASR_DIR:-"$HOME/.local/share/switchboard-asr"}
+case "$dir" in /*) ;; *) exit 2 ;; esac
+mkdir -p "$dir"
+if [ ! -x "$dir/venv/bin/python" ]; then uv venv --python 3.12 "$dir/venv"; fi
+uv pip install --python "$dir/venv/bin/python" mlx-whisper==0.4.3
+"$dir/venv/bin/python" - <<'PY'
+from huggingface_hub import hf_hub_download
+for name in ("config.json", "weights.safetensors"):
+    hf_hub_download("mlx-community/whisper-large-v3-turbo", name,
+                    revision="a4aaeec0636e6fef84abdcbe3544cb2bf7e9f6fb")
+PY
+cp "$(dirname "$0")/worker.py" "$dir/worker.py"
+cat >"$dir/run" <<'RUN'
+#!/bin/sh
+dir=$(dirname "$0")
+exec "$dir/venv/bin/python" "$dir/worker.py"
+RUN
+chmod +x "$dir/run"
+echo "$dir/run"

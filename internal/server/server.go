@@ -25,6 +25,7 @@ import (
 	"time"
 
 	"switchboard/internal/agent"
+	"switchboard/internal/asr"
 	"switchboard/internal/auth"
 	"switchboard/internal/diag"
 	"switchboard/internal/host"
@@ -227,6 +228,7 @@ type Server struct {
 	diag *diag.Store
 	// life: version, health and the graceful stop (lifecycle.go).
 	life lifecycle
+	asr  *asr.Service
 	tts  *tts.Service
 	// nextPrune: when the watcher loop prunes next (retention.go), under mu.
 	nextPrune time.Time
@@ -379,6 +381,7 @@ func New(cfg Config) (*Server, error) {
 		s.chanStatus[ch.ID] = st + "\x00" + sum
 	}
 	s.saveLocked()
+	s.asr = asr.New(os.Getenv("SWITCHBOARD_ASR_WORKER"))
 	s.tts = tts.New(os.Getenv("SWITCHBOARD_TTS_WORKER"))
 	return s, nil
 }

@@ -29,7 +29,7 @@ type Limits struct {
 func DefaultLimits() Limits {
 	return Limits{
 		SmallBody: 256 << 10,
-		BigBody:   map[string]int64{"POST /diag": diag.MaxBody},
+		BigBody:   map[string]int64{"POST /diag": diag.MaxBody, "POST /asr": 3 << 20},
 		WriteGET:  2 * time.Minute,
 		Write:     10 * time.Minute,
 		Streaming: map[string]bool{"GET /events": true, "GET /sessions/{id}/stream": true},
