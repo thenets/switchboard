@@ -765,6 +765,7 @@ struct AccessSheet: View {
     @Environment(\.openURL) private var openURL
     @Environment(\.scenePhase) private var scenePhase
 
+    @AppStorage(HostRecognition.settingKey) private var hostRecognition = false
     @AppStorage(VoiceMode.hostSpeechSettingKey) private var hostSpeech = false
     @State private var reach = AccessReach.load()
     @State private var channels: [Channel] = []
@@ -813,6 +814,13 @@ struct AccessSheet: View {
                     }
                     .padding(.trailing, Theme.groupPadH)
                     .accessibilityIdentifier("callHostSpeech")
+                    separator
+                    Toggle(isOn: $hostRecognition) {
+                        row("Use host recognition", detail: "Send call and dictation audio to your host.",
+                            systemImage: "mic")
+                    }
+                    .padding(.trailing, Theme.groupPadH)
+                    .accessibilityIdentifier("hostRecognition")
                     separator
                     Button { withAnimation(Motion.list.animation) { showFolders.toggle() } } label: {
                         row("Folders", detail: foldersDetail, systemImage: "folder",

@@ -527,12 +527,20 @@ struct SessionPage: View {
             if nativeFull { SessionPerfStats.increment(sessionID, "cacheOpens") }
         }
         #endif
-        .onAppear { voice.onPause = { if voice.transcript.isEmpty { cancelDictation() } } }
-        .onDisappear { Task { _ = await voice.stopListening() } }
+        .onAppear {
+            voice.onPause = {
+                if voice.transcript.isEmpty { cancelDictation() }
+                else { await stopDictation() }
+            }
+        }
+        .onDisappear {
+            cancelDictation()
+            voice.onPause = nil
+        }
+        .onChange(of: sessionID) { _, _ in cancelDictation() }
         .onChange(of: voice.transcript) { _, said in
             guard voice.state == .listening, !said.isEmpty else { return }
             draft = join(beforeDictation, said)
-            dictated = true
         }
         .onChange(of: draft) { _, now in if now.isEmpty { dictated = false } }
         .sheet(isPresented: $showMore, onDismiss: runAfterMore) {
@@ -918,12 +926,14 @@ struct SessionPage: View {
             .buttonStyle(RowDim())
             .accessibilityLabel("Add")
             TextField(text: $draft, axis: .vertical) {
-                Text(listening ? "Listening…" : "Message \(agentName)").foregroundStyle(Theme.textPlaceholder)
+                Text(voice.state == .finishing ? "Finishing…" : listening ? "Listening…" : "Message \(agentName)")
+                    .foregroundStyle(Theme.textPlaceholder)
             }
             .typeStyle(Typography.bodyLarge)
             .foregroundStyle(Theme.textPrimary)
             .tint(Theme.textSecondary)
             .focused($typing)
+            .disabled(listening)
             .lineLimit(1...6)
             .padding(.vertical, 14.5)
             .accessibilityIdentifier("sessionField")
@@ -936,6 +946,7 @@ struct SessionPage: View {
             }
             .buttonStyle(RowDim())
             .accessibilityLabel(listening ? "Stop dictation" : "Dictate")
+            .disabled(sending || voice.state == .starting || voice.state == .finishing)
             .padding(.trailing, trailing == .none ? 4 : 0)
             switch trailing {
             case .send:
@@ -948,7 +959,7 @@ struct SessionPage: View {
                         .frame(width: 52, height: Theme.sizeComposer)
                 }
                 .buttonStyle(RowDim())
-                .disabled(sending)
+                .disabled(sending || voice.state == .starting || voice.state == .finishing)
                 .accessibilityLabel("Send")
                 .transition(.scale(scale: 0.8).combined(with: .opacity))
             case .stop:
@@ -1068,7 +1079,10 @@ struct SessionPage: View {
     }
 
     private func send() async {
-        if listening { _ = await voice.stopListening() }
+        guard !sending else { return }
+        if listening {
+            guard await stopDictation() else { return }
+        }
         let text = draft.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty else { return }
         sending = true
@@ -1135,19 +1149,28 @@ struct SessionPage: View {
 
     /// The mic: listen, putting what is heard into the field; tap again to stop.
     private func toggleDictation() async {
+        guard !sending else { return }
         if listening {
-            let said = await voice.stopListening()
-            if !said.isEmpty { draft = join(beforeDictation, said); dictated = true }
+            await stopDictation()
             return
         }
         typing = false
         error = nil
         beforeDictation = draft
-        await voice.startListening()
+        await voice.startListening(api: api, hints: VocabCache.shared.beginListen(.session(sessionID), source: api))
+    }
+
+    @discardableResult
+    private func stopDictation() async -> Bool {
+        guard let said = await voice.stopListening() else { return false }
+        draft = said.isEmpty ? beforeDictation : join(beforeDictation, said)
+        if !said.isEmpty { dictated = true }
+        return true
     }
 
     private func cancelDictation() {
-        Task { _ = await voice.stopListening() }
+        guard listening else { return }
+        voice.cancelListening()
         draft = beforeDictation
     }
 

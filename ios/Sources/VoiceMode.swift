@@ -149,7 +149,7 @@ final class VoiceMode {
         let hostSpeech = UserDefaults.standard.bool(forKey: hostSpeechSettingKey)
         let mouth = SpeechMouth(audio: audio, hostSpeechAPI: hostSpeech ? api : nil, language: language)
         mouth.warmUp()
-        let ear = MicEar(audio: audio, language: language)
+        let ear = MicEar(audio: audio, language: language, hostRecognitionAPI: api)
         ear.hints = { VocabCache.shared.beginListen(target.vocab, source: api) }
         return .success(Parts(ear: ear, mouth: mouth, line: line, audio: audio, files: files.count))
     }

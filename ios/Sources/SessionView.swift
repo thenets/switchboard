@@ -107,8 +107,19 @@ struct SessionView: View {
         }
         .task { await poll(every: 1.5) { await load() } }
         .task { await voiceFileTest() }
-        .onAppear { voice.onPause = { Task { await finishTalking() } } }
-        .onDisappear { voice.stopSpeaking(); voiceMode.stop() }
+        .onAppear {
+            voice.onPause = {
+                if voice.transcript.isEmpty { voice.cancelListening() }
+                else { await finishTalking() }
+            }
+        }
+        .onDisappear {
+            voice.cancelListening()
+            voice.onPause = nil
+            voice.stopSpeaking()
+            voiceMode.stop()
+        }
+        .onChange(of: sessionID) { _, _ in voice.cancelListening() }
         .task {
             if ProcessInfo.processInfo.environment["SB_CALL"] == "1" { await startVoiceMode() }
         }
@@ -149,7 +160,9 @@ struct SessionView: View {
                 HStack(alignment: .bottom, spacing: 8) {
                     HStack(alignment: .bottom, spacing: 2) {
                         if voice.state != .idle {
-                            Text(voice.transcript.isEmpty ? "Listening… pause to send" : voice.transcript)
+                            Text(voice.transcript.isEmpty
+                                 ? (voice.state == .finishing ? "Finishing…" : "Listening… pause to send")
+                                 : voice.transcript)
                                 .foregroundStyle(voice.transcript.isEmpty ? .secondary : .primary)
                                 .frame(maxWidth: .infinity, minHeight: 22, alignment: .leading)
                                 .padding(.vertical, 9)
@@ -166,14 +179,17 @@ struct SessionView: View {
                             if voice.state == .listening {
                                 Task { await finishTalking() }
                             } else if voice.state == .idle {
-                                Task { await voice.startListening(hints: VocabCache.shared.beginListen(.session(sessionID), source: api)) }
+                                typing = false
+                                Task {
+                                    await voice.startListening(api: api, hints: VocabCache.shared.beginListen(.session(sessionID), source: api))
+                                }
                             }
                         } onRelease: { held in
                             if held && voice.state == .listening {
                                 Task { await finishTalking() }
                             }
                         }
-                        .disabled(session?.isLive == false)
+                        .disabled(sending || session?.isLive == false || voice.state == .finishing)
                     }
                     .padding(.leading, 14).padding(.trailing, 2)
                     .background(.quaternary, in: RoundedRectangle(cornerRadius: 22))
@@ -208,11 +224,12 @@ struct SessionView: View {
             }
             .buttonStyle(.plain)
             .accessibilityLabel("Send")
-            .disabled(sending || empty || session?.isLive == false)
+            .disabled(sending || empty || session?.isLive == false || voice.state != .idle)
         }
     }
 
     private func startVoiceMode() async {
+        guard voice.state == .idle else { return }
         voice.stopSpeaking()
         typing = false
         await voiceMode.start(api: api, mainID: sessionID, language: voice.language)
@@ -253,7 +270,8 @@ struct SessionView: View {
     }
 
     private func finishTalking() async {
-        let said = await voice.stopListening().trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let transcript = await voice.stopListening() else { return }
+        let said = transcript.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !said.isEmpty else { return }
         draft = said
         await send(voice: true)
@@ -272,6 +290,7 @@ struct SessionView: View {
     }
 
     private func send(voice: Bool = false) async {
+        guard !sending, self.voice.state == .idle else { return }
         let text = draft.trimmingCharacters(in: .whitespacesAndNewlines)
         sending = true
         defer { sending = false }

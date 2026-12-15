@@ -80,6 +80,7 @@ final class AudioLevel: @unchecked Sendable {
 final class Gate: @unchecked Sendable {
     private let lock = NSLock()
     private var request: SFSpeechAudioBufferRecognitionRequest?
+    private var hostRecognition: HostRecognition?
     private var probe: SFSpeechAudioBufferRecognitionRequest?
     private var lastVoice: Date?
     let level = AudioLevel()
@@ -91,14 +92,20 @@ final class Gate: @unchecked Sendable {
     private var preroll: [AVAudioPCMBuffer] = []
     private var prerollNext = false
 
-    func open(_ r: SFSpeechAudioBufferRecognitionRequest?) {
+    func open(_ r: SFSpeechAudioBufferRecognitionRequest?, hostRecognition: HostRecognition? = nil) {
         lock.lock(); defer { lock.unlock() }
         request = r
+        self.hostRecognition = r == nil ? nil : hostRecognition
         lastVoice = nil
         Diag.shared.gate(r == nil ? nil : "turn")
         guard let r else { return }
         // Under the lock: no newer buffer can get in ahead of these.
-        if prerollNext { preroll.forEach(r.append) }
+        if prerollNext {
+            for buffer in preroll {
+                r.append(buffer)
+                hostRecognition?.append(buffer)
+            }
+        }
         prerollNext = false
         preroll = []
     }
@@ -149,10 +156,16 @@ final class Gate: @unchecked Sendable {
         Diag.shared.micBuffer(volume)
         lock.lock()
         count &+= 1
-        let r = request
-        if r != nil && volume >= Self.voiceFloor { lastVoice = Date() }
-        let p = r == nil ? probe : nil
-        if r == nil, keepsPreroll, let copy = Self.copy(buffer) {
+        if let request {
+            if volume >= Self.voiceFloor { lastVoice = Date() }
+            // Closing the gate waits for both appends before final recognition starts.
+            request.append(buffer)
+            hostRecognition?.append(buffer)
+            lock.unlock()
+            return
+        }
+        let p = probe
+        if keepsPreroll, let copy = Self.copy(buffer) {
             preroll.append(copy)
             let limit = p != nil || prerollNext ? Self.probeSeconds : Self.prerollSeconds
             var kept = preroll.reduce(0.0) { $0 + Self.seconds($1) }
@@ -161,7 +174,6 @@ final class Gate: @unchecked Sendable {
             }
         }
         lock.unlock()
-        r?.append(buffer)
         p?.append(buffer)
     }
 
@@ -476,17 +488,18 @@ final class CallAudio {
         print("switchboard: playing \(url.lastPathComponent) (\(format))")
         let chunk: AVAudioFrameCount = 4096
         try? await Task.sleep(for: .milliseconds(600)) // "your turn", then speech
-        while let buf = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: chunk),
+        while !Task.isCancelled, let buf = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: chunk),
               (try? file.read(into: buf, frameCount: chunk)) != nil, buf.frameLength > 0 {
+            guard !Task.isCancelled else { return }
             gate.append(buf)
             try? await Task.sleep(for: .seconds(Double(buf.frameLength) / format.sampleRate))
         }
         for _ in 0..<30 { // 3 s of silence: the pause that ends the turn
-            guard let quiet = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: AVAudioFrameCount(format.sampleRate / 10)) else { return }
+            guard !Task.isCancelled,
+                  let quiet = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: AVAudioFrameCount(format.sampleRate / 10)) else { return }
             quiet.frameLength = quiet.frameCapacity // zero-filled
             gate.append(quiet)
             try? await Task.sleep(for: .milliseconds(100))
-            if Task.isCancelled { return }
         }
     }
 
@@ -721,6 +734,7 @@ final class CallAudio {
 final class MicEar: Ear {
     private let audio: CallAudio
     private let language: String
+    private let hostRecognitionAPI: API?
     var pause: TimeInterval = 1.2
     var window: TimeInterval = 45
     private(set) var onDevice = false
@@ -731,14 +745,20 @@ final class MicEar: Ear {
     private var stopped = false
     private var listening = false
     private var wantsTurn = false
+    private var refinement: (task: Task<Void, Never>, result: AsyncStream<String>.Continuation)?
 
-    init(audio: CallAudio, language: String) {
+    init(audio: CallAudio, language: String, hostRecognitionAPI: API? = nil) {
         self.audio = audio
         self.language = language
+        self.hostRecognitionAPI = hostRecognitionAPI
     }
 
     func stop() {
-        if listening { stopped = true }
+        guard listening else { return }
+        stopped = true
+        audio.gate.open(nil)
+        refinement?.task.cancel()
+        refinement?.result.finish()
     }
 
     func yieldWhenQuiet() {
@@ -746,6 +766,7 @@ final class MicEar: Ear {
     }
 
     func listen(onPartial: @escaping @MainActor (String) -> Void) async -> Heard {
+        guard !listening, !Task.isCancelled else { return .cancelled }
         stopped = false
         wantsTurn = false
         listening = true
@@ -754,33 +775,68 @@ final class MicEar: Ear {
         guard let (rec, req) = Self.recognizer(language) else {
             Diag.log("asr.unavailable", ["language": language])
             try? await Task.sleep(for: .seconds(1))
+            if stopped || Task.isCancelled { return .cancelled }
             return .failed("speech recognition isn't available right now.")
         }
         onDevice = req.requiresOnDeviceRecognition
         let words = hints()
         if !words.isEmpty { req.contextualStrings = words }
+        let hostRecognition = hostRecognitionAPI.flatMap { api in
+            HostRecognition.enabled(api: api, locale: rec.locale.identifier.replacingOccurrences(of: "_", with: "-"),
+                                    hints: words)
+        }
         Diag.shared.asrStart(["on_device": onDevice, "language": language, "pause": pause, "window": window,
                               "hints": words.count])
 
         let box = Heard.Box()
         let task = Self.recognize(rec, req, into: box)
-        audio.gate.open(req)
+        audio.gate.open(req, hostRecognition: hostRecognition)
         let feeding = audio.playNextFile()
-        defer {
-            audio.gate.open(nil)
-            req.endAudio()
-            task.cancel()
-            feeding?.task.cancel()
-        }
 
+        let heard = await waitForEndpoint(box, replaying: feeding?.url, onPartial: onPartial)
+        audio.gate.open(nil)
+        req.endAudio()
+        task.cancel()
+        feeding?.task.cancel()
+
+        if Task.isCancelled { return .cancelled }
+        guard case let .said(fallback) = heard else { return heard }
+        guard !stopped else { return .cancelled }
+        guard let hostRecognition else { return heard }
+        return await refine(fallback, with: hostRecognition)
+    }
+
+    private func refine(_ fallback: String, with hostRecognition: HostRecognition) async -> Heard {
+        guard !stopped, !Task.isCancelled else { return .cancelled }
+        let (results, result) = AsyncStream<String>.makeStream(bufferingPolicy: .bufferingNewest(1))
+        // Each turn owns its result. Stop can release the listener even if the host is still replying.
+        let task = Task {
+            defer { result.finish() }
+            guard !Task.isCancelled else { return }
+            let text = await hostRecognition.finish(fallback: fallback)
+            if !Task.isCancelled { result.yield(text) }
+        }
+        refinement = (task, result)
+        defer {
+            task.cancel()
+            result.finish()
+            refinement = nil
+        }
+        var iterator = results.makeAsyncIterator()
+        guard let text = await iterator.next(), !stopped, !Task.isCancelled else { return .cancelled }
+        return .said(text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? fallback : text)
+    }
+
+    private func waitForEndpoint(_ box: Heard.Box, replaying file: URL?,
+                                 onPartial: @MainActor (String) -> Void) async -> Heard {
         let started = Date()
         let firstBuffer = audio.gate.received
         var transcript = ""
         var lastChange = Date()
         while true {
             try? await Task.sleep(for: .milliseconds(100))
-            if stopped {
-                if transcript.isEmpty, let url = feeding?.url { audio.replay(url) }
+            if stopped || Task.isCancelled {
+                if transcript.isEmpty, let file { audio.replay(file) }
                 return .cancelled
             }
             let (text, done) = box.read()
@@ -801,7 +857,7 @@ final class MicEar: Ear {
                             error: failure?.code, errorText: failure?.text ?? "", buffers: buffers,
                             wantsTurn: wantsTurn)
             if let heard = Self.verdict(poll, pause: pause, window: window) {
-                if heard == .cancelled, let url = feeding?.url { audio.replay(url) }
+                if heard == .cancelled, let file { audio.replay(file) }
                 if buffers == 0 {
                     // The engine or its tap is dead (a route change it didn't
                     // survive, the session switched off under it): restart.

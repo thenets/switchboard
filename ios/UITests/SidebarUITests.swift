@@ -130,6 +130,7 @@ final class SidebarUITests: XCTestCase {
         app.buttons["Switchboard"].firstMatch.tap()
         XCTAssertTrue(app.staticTexts["What Switchboard has access to"].waitForExistence(timeout: 5))
         XCTAssertTrue(app.switches["callHostSpeech"].firstMatch.waitForExistence(timeout: 5))
+        XCTAssertTrue(app.switches["hostRecognition"].firstMatch.waitForExistence(timeout: 5))
         sleep(1)
         shot("6-access")
         app.buttons["Back"].tap()

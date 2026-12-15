@@ -255,8 +255,15 @@ struct Composer: View {
         .task {
             if ProcessInfo.processInfo.environment["SB_CALL"] == "1" { await startConversation() }
         }
-        .onAppear { voice.onPause = { dictationPaused() } }
-        .onDisappear { voice.stopSpeaking(); if shellVoice == nil { voiceMode.stop() } }
+        .onAppear { voice.onPause = { await dictationPaused() } }
+        .onDisappear {
+            cancelDictation()
+            voice.onPause = nil
+            voice.stopSpeaking()
+            if shellVoice == nil { voiceMode.stop() }
+        }
+        .onChange(of: sessionID) { _, _ in cancelDictation() }
+        .onChange(of: channelID) { _, _ in cancelDictation() }
         .onChange(of: voice.transcript) { _, said in heardWhileDictating(said) }
         .onChange(of: draft) { _, now in if now.isEmpty { dictated = false; heardDraft = nil } }
         // What it heard goes to the chat at once, and so does the answer.
@@ -430,7 +437,7 @@ struct Composer: View {
             .frame(height: Theme.sizeSmallButton)
 
             ZStack {
-                if dictating && voice.state != .finishing {
+                if dictating && (voice.state == .listening || voice.state == .idle) {
                     darkCircle(label: "Stop dictation") { Diag.log("tap.dict_stop", tapState); Task { await stopDictation() } } glyph: {
                         RoundedRectangle(cornerRadius: 3, style: .continuous)
                             .frame(width: 12, height: 12)
@@ -481,13 +488,17 @@ struct Composer: View {
             .accessibilityLabel("Start voice conversation")
             .transition(.opacity)
         } else {
-            Button { Diag.log("tap.send", tapState); Task { dictating ? await sendDictation() : await send() } } label: {
+            Button {
+                Diag.log("tap.send", tapState)
+                let liveDictation = voice.state == .listening
+                Task { liveDictation ? await sendDictation() : await send() }
+            } label: {
                 Image(systemName: "arrow.up")
                     .font(.system(size: 17, weight: .medium))
                     .foregroundStyle(Theme.iconOnLight)
             }
             .buttonStyle(OnLightDisc(dimmed: sending || voice.state == .finishing))
-            .disabled(sending || (dictating && !micLive))
+            .disabled(sending || voice.state == .starting || voice.state == .finishing || (dictating && !micLive))
             .accessibilityLabel("Send")
             .transition(.opacity)
         }
@@ -537,6 +548,7 @@ struct Composer: View {
     }
 
     private func send() async {
+        guard !sending, voice.state == .idle else { return }
         let text = draft.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty else { return }
         sending = true
@@ -575,12 +587,13 @@ struct Composer: View {
     // MARK: dictation
 
     private func startDictation() async {
+        guard voice.state == .idle, !sending else { return }
         focused = false
         error = nil
         beforeDictation = draft
         wave.reset()
         wave.level = voice.level
-        await voice.startListening(hints: VocabCache.shared.beginListen(vocabTarget, source: api))
+        await voice.startListening(api: api, hints: VocabCache.shared.beginListen(vocabTarget, source: api))
     }
 
     /// The word list this composer's dictation uses: its channel's, its
@@ -595,45 +608,43 @@ struct Composer: View {
         wave.kick()
         // "okay send" ends it and sends what came before.
         if let body = Self.withoutSendPhrase(said) {
-            draft = join(beforeDictation, body)
-            dictated = true
-            heardDraft = draft
-            Task { await sendDictation(drop: true) }
+            draft = body.isEmpty ? beforeDictation : join(beforeDictation, body)
+            Task { await sendDictation() }
             return
         }
         draft = join(beforeDictation, said)
-        dictated = true
-        heardDraft = draft
     }
 
-    /// A pause just keeps listening ("okay send" or ↑ sends); nothing
-    /// heard at all for a while ends dictation.
-    private func dictationPaused() {
-        if voice.transcript.isEmpty { cancelDictation() }
-    }
-
-    private func stopDictation() async {
-        let said = await voice.stopListening()
-        if !said.isEmpty {
-            draft = join(beforeDictation, Self.withoutSendPhrase(said) ?? said)
-            dictated = true
-            heardDraft = draft
+    private func dictationPaused() async {
+        if voice.transcript.isEmpty {
+            cancelDictation()
+        } else {
+            await stopDictation()
         }
     }
 
-    private func sendDictation(drop: Bool = false) async {
-        let said = await voice.stopListening()
-        if !drop, !said.isEmpty {
-            draft = join(beforeDictation, Self.withoutSendPhrase(said) ?? said)
+    @discardableResult
+    private func stopDictation() async -> Bool {
+        guard let said = await voice.stopListening() else { return false }
+        let body = Self.withoutSendPhrase(said) ?? said
+        draft = body.isEmpty ? beforeDictation : join(beforeDictation, body)
+        if !body.isEmpty {
             dictated = true
             heardDraft = draft
         }
+        return true
+    }
+
+    private func sendDictation() async {
+        guard await stopDictation() else { return }
         await send()
     }
 
     private func cancelDictation() {
-        Task { _ = await voice.stopListening() }
-        draft = beforeDictation
+        if voice.state != .idle {
+            voice.cancelListening()
+            draft = beforeDictation
+        }
         #if DEBUG
         if demo == .dictation { demo = nil; draft = "" }
         #endif
@@ -670,6 +681,7 @@ struct Composer: View {
     // MARK: voice conversation
 
     private func startConversation() async {
+        guard voice.state == .idle else { return }
         if case let .to(target) = call {
             voice.stopSpeaking()
             focused = false
@@ -677,6 +689,7 @@ struct Composer: View {
             return
         }
         if mainID == nil { await resolve() }
+        guard voice.state == .idle else { return }
         guard let mainID else {
             error = "No main session to talk to."
             Diag.log("voice.refused", ["reason": "no_main_session"])

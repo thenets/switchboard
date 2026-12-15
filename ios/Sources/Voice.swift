@@ -1,13 +1,14 @@
 import AVFoundation
 import NaturalLanguage
 import Observation
+import os
 import Speech
 
-/// Speech in and out, on the phone: Speech framework recognition (on-device
-/// whenever the language supports it) and AVSpeechSynthesizer for replies.
+/// Apple speech recognition and reply playback, with optional paired-host
+/// recognition for completed live dictation.
 @MainActor @Observable
 final class Voice {
-    enum State: Equatable { case idle, listening, finishing }
+    enum State: Equatable { case idle, starting, listening, finishing }
 
     private(set) var state: State = .idle
     /// What has been heard so far while listening.
@@ -28,9 +29,15 @@ final class Voice {
     @ObservationIgnored let level = AudioLevel()
     private let engine = AVAudioEngine()
     private let synth = AVSpeechSynthesizer()
+    private var recordingID: UUID?
+    private var inputOpen: OSAllocatedUnfairLock<Bool>?
     private var request: SFSpeechAudioBufferRecognitionRequest?
     private var task: SFSpeechRecognitionTask?
-    private var finished: CheckedContinuation<String, Never>?
+    private var appleDone = false
+    private var appleWaiter: CheckedContinuation<Void, Never>?
+    private var appleTimeout: Task<Void, Never>?
+    private var host: HostRecognition?
+    private var hostFinish: Task<String, Never>?
 
     static let busyInConversation = "You're in a voice conversation: just say it there."
 
@@ -38,8 +45,8 @@ final class Voice {
     static let pauseToSend: TimeInterval = 1.5
     /// Nothing heard at all for this long: stop listening.
     static let giveUpAfter: TimeInterval = 10
-    /// Called when a pause ends the request (the view sends it).
-    var onPause: (@MainActor () -> Void)?
+    /// Called for a pause after speech or a timeout without any words.
+    var onPause: (@MainActor () async -> Void)?
     private var lastHeard = Date()
     private var pauseWatch: Task<Void, Never>?
 
@@ -59,12 +66,17 @@ final class Voice {
     /// Asks for speech recognition and microphone access (iOS shows its
     /// prompts the first time only).
     func authorize() async -> Bool {
-        guard await Self.speechAuthorized() else {
+        let id = recordingID
+        let speech = await Self.speechAuthorized()
+        guard recordingID == id else { return false }
+        guard speech else {
             Diag.log("auth", ["speech": false])
             problem = "Speech recognition is off for Switchboard (Settings → Privacy → Speech Recognition)."
             return false
         }
-        guard await AVAudioApplication.requestRecordPermission() else {
+        let mic = await AVAudioApplication.requestRecordPermission()
+        guard recordingID == id else { return false }
+        guard mic else {
             Diag.log("auth", ["speech": true, "mic": false])
             problem = "The microphone is off for Switchboard (Settings → Privacy → Microphone)."
             return false
@@ -77,7 +89,7 @@ final class Voice {
 
     /// `hints`: the target's word list (VocabCache.beginListen), given to
     /// the recognizer as contextual strings.
-    func startListening(hints: [String] = []) async {
+    func startListening(api: API? = nil, hints: [String] = []) async {
         Diag.log("dict.tap", ["state": "\(state)"])
         guard state == .idle else { Diag.log("dict.ignored", ["reason": "not_idle", "state": "\(state)"]); return }
         problem = nil
@@ -90,10 +102,21 @@ final class Voice {
             problem = Self.busyInConversation
             return
         }
+        let id = UUID()
+        recordingID = id
+        state = .starting
         stopSpeaking()
-        guard await authorize(), let rec = recognizer(), rec.isAvailable else {
+        let authorized = await authorize()
+        guard recordingID == id else { return }
+        guard !VoiceMode.onAir else {
+            problem = Self.busyInConversation
+            resetListening()
+            return
+        }
+        guard authorized, let rec = recognizer(), rec.isAvailable else {
             if problem == nil { problem = "Speech recognition is not available right now." }
             Diag.log("dict.refused", ["problem": problem])
+            resetListening()
             return
         }
         do {
@@ -108,68 +131,102 @@ final class Voice {
             req.addsPunctuation = true
             if !hints.isEmpty { req.contextualStrings = hints }
             request = req
+            let languageID = locale.identifier.replacingOccurrences(of: "_", with: "-")
+            let host = api.flatMap { HostRecognition.enabled(api: $0, locale: languageID, hints: hints) }
+            self.host = host
 
             level.reset()
-            Self.feed(engine.inputNode, into: req, level: level)
+            let inputOpen = OSAllocatedUnfairLock(initialState: true)
+            self.inputOpen = inputOpen
+            Self.feed(engine.inputNode, into: req, level: level, host: host, inputOpen: inputOpen)
             engine.prepare()
             try engine.start()
             state = .listening
             Diag.log("dict.start", ["on_device": onDevice, "language": language, "session": Diag.session(),
                                     "hints": hints.count])
             lastHeard = Date()
-            watchForPause()
+            watchForPause(id: id)
             task = Self.recognize(rec, req) { [weak self] text, done, failure in
-                Task { @MainActor in self?.heard(text, done: done, failure: failure) }
+                Task { @MainActor in self?.heard(text, done: done, failure: failure, id: id) }
             }
         } catch {
             problem = "Could not start the microphone: \(error.localizedDescription)"
             Diag.log("dict.start_failed", Diag.error(error))
-            teardown()
+            resetListening()
         }
     }
 
-    /// Stops listening and returns the final transcript ("" if nothing).
-    func stopListening() async -> String {
-        guard state == .listening else { Diag.log("dict.stop_ignored", ["state": "\(state)"]); return "" }
+    /// An empty result is a completed listen without words. Nil means the
+    /// listen was discarded or another caller already claimed the stop.
+    func stopListening() async -> String? {
+        guard state == .listening, let id = recordingID else { return nil }
         state = .finishing
         Diag.log("dict.stop")
-        engine.stop()
-        engine.inputNode.removeTap(onBus: 0)
+        pauseWatch?.cancel()
+        pauseWatch = nil
+        stopCapture()
         request?.endAudio()
-        let text = await withCheckedContinuation { c in
-            finished = c
-            // Never wait forever for the recognizer's last word.
-            Task { @MainActor in
-                try? await Task.sleep(for: .seconds(3))
-                self.heard(nil, done: true)
+        if !appleDone {
+            await withCheckedContinuation { waiter in
+                appleWaiter = waiter
+                appleTimeout = Task { [weak self] in
+                    try? await Task.sleep(for: .seconds(3))
+                    guard !Task.isCancelled else { return }
+                    self?.heard(nil, done: true, id: id)
+                }
             }
         }
-        teardown()
+        guard recordingID == id else { return nil }
+        task?.cancel()
+        task = nil
+        request = nil
+        let fallback = transcript
+        var text = fallback
+        if let host {
+            let finish = Task {
+                guard !Task.isCancelled else { return fallback }
+                return await host.finish(fallback: fallback)
+            }
+            hostFinish = finish
+            text = await finish.value
+            guard recordingID == id else { return nil }
+        }
+        if !text.isEmpty { problem = nil }
+        resetListening()
         Diag.log("dict.result", [:], text: text)
         return text
     }
 
+    func cancelListening() {
+        guard state != .idle else { return }
+        resetListening()
+        transcript = ""
+        problem = nil
+    }
+
     /// Partial results arrive as words are recognised, so the time since the
     /// transcript last changed is the time since the last word.
-    private func watchForPause() {
+    private func watchForPause(id: UUID) {
         pauseWatch?.cancel()
         let started = Date()
         pauseWatch = Task { [weak self] in
             while !Task.isCancelled {
                 try? await Task.sleep(for: .milliseconds(250))
-                guard let self, self.state == .listening else { return }
+                guard !Task.isCancelled, let self, self.recordingID == id, self.state == .listening else { return }
                 let quiet = Date().timeIntervalSince(self.lastHeard)
                 if !self.transcript.isEmpty && quiet >= Self.pauseToSend
                     || self.transcript.isEmpty && Date().timeIntervalSince(started) >= Self.giveUpAfter {
                     Diag.log("dict.pause", ["heard": !self.transcript.isEmpty])
-                    self.onPause?()
+                    self.pauseWatch = nil
+                    await self.onPause?()
                     return
                 }
             }
         }
     }
 
-    private func heard(_ text: String?, done: Bool, failure: String? = nil) {
+    private func heard(_ text: String?, done: Bool, failure: String? = nil, id: UUID) {
+        guard recordingID == id, !appleDone else { return }
         if let text, !text.isEmpty, text != transcript {
             transcript = text
             lastHeard = Date()
@@ -178,22 +235,43 @@ final class Voice {
         if let failure, transcript.isEmpty, state == .finishing {
             problem = "Didn't catch that (\(failure))."
         }
-        if done, let c = finished {
-            finished = nil
-            c.resume(returning: transcript)
+        if done {
+            appleDone = true
+            appleTimeout?.cancel()
+            appleTimeout = nil
+            appleWaiter?.resume()
+            appleWaiter = nil
         }
     }
 
-    private func teardown() {
+    private func stopCapture() {
+        guard let inputOpen else { return }
+        // Seal both consumers before ending the request or finalizing the host audio.
+        inputOpen.withLock { $0 = false }
+        engine.stop()
+        engine.inputNode.removeTap(onBus: 0)
+        self.inputOpen = nil
+        level.reset()
+        try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+    }
+
+    private func resetListening() {
+        recordingID = nil
         pauseWatch?.cancel()
         pauseWatch = nil
+        stopCapture()
+        appleTimeout?.cancel()
+        appleTimeout = nil
+        appleWaiter?.resume()
+        appleWaiter = nil
+        appleDone = false
         task?.cancel()
         task = nil
         request = nil
-        if engine.isRunning { engine.stop() }
-        level.reset()
+        hostFinish?.cancel()
+        hostFinish = nil
+        host = nil
         state = .idle
-        try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
     }
 
     /// Transcribes a recorded file through the same recognizer (the
@@ -231,11 +309,16 @@ final class Voice {
     }
 
     nonisolated private static func feed(_ input: AVAudioInputNode, into req: SFSpeechAudioBufferRecognitionRequest,
-                                         level: AudioLevel) {
+                                         level: AudioLevel, host: HostRecognition?,
+                                         inputOpen: OSAllocatedUnfairLock<Bool>) {
         nonisolated(unsafe) let req = req
         input.installTap(onBus: 0, bufferSize: 1024, format: input.outputFormat(forBus: 0)) { buffer, _ in
-            level.measure(buffer)
-            req.append(buffer)
+            inputOpen.withLock { open in
+                guard open else { return }
+                level.measure(buffer)
+                req.append(buffer)
+                host?.append(buffer)
+            }
         }
     }
 
