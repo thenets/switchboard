@@ -14,6 +14,8 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"switchboard/internal/vocab"
+
 	"github.com/anthropics/anthropic-sdk-go/v2"
 	"github.com/anthropics/anthropic-sdk-go/v2/option"
 )
@@ -229,7 +231,7 @@ func applyFixes(text string, fixes []Fix) (string, int) {
 		if i >= maxFixes {
 			break
 		}
-		if !fixOK(f) {
+		if !fixOK(f) || !vocab.AllowSwap(text, f.Heard, f.Fixed) {
 			continue
 		}
 		parts := strings.Fields(f.Heard)

@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"switchboard/internal/speechproc"
+	"switchboard/internal/vocab"
 )
 
 type request struct {
@@ -46,6 +47,10 @@ func (s *Service) Close() {
 }
 
 func (s *Service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	s.ServeWithNames(w, r, vocab.Names{})
+}
+
+func (s *Service) ServeWithNames(w http.ResponseWriter, r *http.Request, names vocab.Names) {
 	if !filepath.IsAbs(s.command) || s.ctx.Err() != nil {
 		http.Error(w, "recognition unavailable", 503)
 		return
@@ -77,6 +82,7 @@ func (s *Service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer func() { <-s.busy }()
+	req.Hints = names.Hints(req.Hints)
 	out, ok := s.exchange(r.Context(), req)
 	if !ok {
 		http.Error(w, "recognition failed", 502)
@@ -84,11 +90,17 @@ func (s *Service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	w.Header().Set("Content-Type", "application/json")
 	w.Header().Set("Cache-Control", "no-store")
+	out.Text = names.Resolve(out.Text)
 	json.NewEncoder(w).Encode(out)
 }
 
 func (s *Service) exchange(parent context.Context, req request) (result, bool) {
-	ctx, cancel := context.WithTimeout(parent, 15*time.Second)
+	timeout := 15 * time.Second
+	if len(req.PCM) == 0 {
+		// First-run Metal compilation can take tens of seconds during asynchronous warm-up.
+		timeout = 90 * time.Second
+	}
+	ctx, cancel := context.WithTimeout(parent, timeout)
 	defer cancel()
 	if s.ctx.Err() != nil || ctx.Err() != nil {
 		return result{}, false

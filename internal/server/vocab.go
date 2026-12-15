@@ -360,7 +360,9 @@ func (s *Server) vocabSwapLocked(key, text string) string {
 	if s.voc == nil || key == "" {
 		return text
 	}
-	out, applied := vocab.Swap(text, s.voc.store.Pairs(key, false))
+	pairs := s.voc.store.Pairs(key, false)
+	pairs = slices.DeleteFunc(pairs, func(p vocab.Pair) bool { return !vocab.AllowSwap(text, p.Heard, p.Meant) })
+	out, applied := vocab.Swap(text, pairs)
 	if len(applied) > 0 {
 		s.dlog("srv.vocab.swap", map[string]any{"project": key, "swaps": len(applied)})
 	}
