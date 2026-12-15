@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { channelArgs, endCallRecord, firstTaskArgs, harnessesArgs, laterRecord, machineEnrollmentArgs, projectActionArgs, speakRecord, startArgs, turnKind } from "./args.mjs";
+import { channelArgs, endCallRecord, firstTaskArgs, harnessesArgs, laterRecord, machineEnrollmentArgs, profilePrompt, projectActionArgs, speakRecord, startArgs, turnKind } from "./args.mjs";
 
 test("start_worker without a harness leaves it to the machine's default", () => {
   assert.deepEqual(startArgs({ folder: "/p/api", name: "api" }),
@@ -125,4 +125,19 @@ test("project task reads have distinct operation IDs", () => {
     ["project-action", "task", "t-parent", "read-first", "read", "README.md"]);
   assert.deepEqual(projectActionArgs("task", "t-parent", { tool: "read", target: "README.md", operation: "read-again" }),
     ["project-action", "task", "t-parent", "read-again", "read", "README.md"]);
+});
+
+test("routine replies omit the name even without a profile", () => {
+  for (const profile of [null, {}, { name: "Lee", call_me: "Lee" }]) {
+    const prompt = profilePrompt(profile);
+    assert.match(prompt, /Omit his name/);
+    assert.doesNotMatch(prompt, /Address him as/);
+  }
+});
+
+test("profile keeps nickname, pronunciation and spoken language available", () => {
+  const prompt = profilePrompt({ name: "Samuel", call_me: "Sam", pronunciation: "SAM", language: "French" });
+  assert.match(prompt, /Preferred name: Sam\. Name: Samuel\./);
+  assert.match(prompt, /"SAM"/);
+  assert.match(prompt, /in French/);
 });

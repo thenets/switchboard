@@ -39,7 +39,7 @@ import { appendFileSync, readFileSync } from "node:fs";
 import { createInterface } from "node:readline";
 import { createHash } from "node:crypto";
 import { MainWorkingState, mainCLIRead, mainResultMessage, ownerTurnID } from "./working-state.mjs";
-import { channelArgs, endCallRecord, firstTaskArgs, harnessesArgs, laterRecord, machineEnrollmentArgs, machineFacts, projectActionArgs, speakRecord, startArgs, turnKind } from "./args.mjs";
+import { channelArgs, endCallRecord, firstTaskArgs, harnessesArgs, laterRecord, machineEnrollmentArgs, machineFacts, profilePrompt, projectActionArgs, speakRecord, startArgs, turnKind } from "./args.mjs";
 
 const SESSION = process.env.SWITCHBOARD_SESSION || "";
 const MAC_HOME = process.env.SWITCHBOARD_MAC_HOME || "/Users/luiz";
@@ -376,7 +376,7 @@ const tools = [
       return result(await callCLI(["main-runtime", "infer", request]));
     }),
   tool("speak",
-    "Say something to Luiz. text is shown on his screen as your reply and, unless you give spoken, read aloud: one or two short plain sentences, no code, lists or long output. Write it to be read: commits, branches, paths and names as they are written (26dce8a, sb/vita, src/app.ts), never spelled out. When text has any of those, also give spoken: the same sentences as they should sound (\"two six d c e eight a\", \"sb slash vita\"); the screen keeps text, speech uses spoken, so say the same thing in both. Put details (logs, errors, lists, diffs, file names) in details: they show on his screen under the reply and are never read aloud.",
+    "Reply directly without addressing the user by name. text is shown on his screen as your reply and, unless you give spoken, read aloud: one or two short plain sentences, no code, lists or long output. Write it to be read: commits, branches, paths and names as they are written (26dce8a, sb/vita, src/app.ts), never spelled out. When text has any of those, also give spoken: the same sentences as they should sound (\"two six d c e eight a\", \"sb slash vita\"); the screen keeps text, speech uses spoken, so say the same thing in both. Put details (logs, errors, lists, diffs, file names) in details: they show on his screen under the reply and are never read aloud.",
     {
       text: z.string().describe("the reply as his screen shows it (written form)"),
       spoken: z.string().optional().describe("the same reply as read aloud, only when text has commits, branches, paths or names that read badly"),
@@ -480,13 +480,7 @@ async function loadProfile() {
   }
 }
 function systemPrompt() {
-  if (!profile) return SYSTEM_BASE;
-  const p = profile;
-  const lines = [];
-  if (p.call_me) lines.push(`Address him as ${p.call_me}${p.name && p.name !== p.call_me ? ` (his name is ${p.name})` : ""}, now and then, not in every line.`);
-  if (p.pronunciation) lines.push(`His name sounds like "${p.pronunciation}"; write it the usual way.`);
-  if (p.language && !/^english$/i.test(p.language)) lines.push(`Speak to him (the speak tool) in ${p.language}.`);
-  return lines.length ? SYSTEM_BASE + "\n\nLuiz's profile: " + lines.join(" ") : SYSTEM_BASE;
+  return SYSTEM_BASE + "\n\n" + profilePrompt(profile);
 }
 
 // ---- the conversation ----

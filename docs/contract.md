@@ -171,7 +171,7 @@ channel, so the main session gets them.
 - `voice.ack`, `voice.progress`, `voice.later`, `voice.job` (session: the
   main session, task: the acknowledged turn's task): "Voice pacing" below.
 - `profile` (no session): Luiz changed his profile; text is the profile in
-  one line ("Name: Luiz. Call him Luiz. Spoken lines are in English.").
+  one line ("Name: Luiz. Preferred name: Luiz. Spoken lines are in English.").
 - `vocab` (text: a project, `main` or a folder; session: the main session
   for `main`; channel: the channel on that folder; `data.version`,
   `data.words`): that project's word list for the phone's recognizer
@@ -484,8 +484,9 @@ The owner's profile (`internal/server/profile.go`), kept in
 The CLI: `switchboard profile [--name N] [--call-me N] [--pronunciation P]
 [--language L] [--json]` (no flag: show it). The main session reads it at
 the start of each of its conversations and when a `profile` event comes, and
-its system prompt then says what to call him and, when it isn't English,
-which language to speak (`containers/main/main.mjs`, tool `get_profile`).
+its system prompt gives the preferred name and language. The server uses
+the name in the goodbye. Routine replies omit it unless requested or
+relevant to the task (`containers/main/main.mjs`, tool `get_profile`).
 
 ## Voice goodbye
 
@@ -641,7 +642,7 @@ the server has a line model (Haiku, the key file the cleanup uses).
    in parallel with the cleanup and the queueing, streams Haiku
    (`claude-haiku-5-5`, thinking off, low effort, 80 max tokens) with his
    words, his last 3 turns to the main session, the live workers' and
-   channels' names, his name and the language. `NONE` means no
+   channels' names and the language. `NONE` means no
    acknowledgment. Otherwise the first sentence is taken as soon as it is
    complete, within **0.8 s**, and must pass the guard (≤ 120 characters,
    ≤ 2 sentences, no `?`, markup, path or digit, no name not in play, no

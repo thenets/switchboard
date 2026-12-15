@@ -29,11 +29,11 @@ func TestLivePacing(t *testing.T) {
 		in   AckInput
 		none bool
 	}{
-		{AckInput{Text: "check if this project is working", Recent: []string{"open the vita project"}, Projects: []string{"vita"}, CallMe: "Luiz", Language: "English"}, false},
-		{AckInput{Text: "build the app", Projects: []string{"vita"}, CallMe: "Luiz", Language: "English"}, false},
-		{AckInput{Text: "is the build passing on vita?", Projects: []string{"vita"}, CallMe: "Luiz", Language: "English"}, false},
-		{AckInput{Text: "roda os testes do vita", Projects: []string{"vita"}, CallMe: "Luiz", Language: "Portuguese"}, false},
-		{AckInput{Text: "thanks, that's great", Projects: []string{"vita"}, CallMe: "Luiz", Language: "English"}, true},
+		{AckInput{Text: "check if this project is working", Recent: []string{"open the vita project"}, Projects: []string{"vita"}, Language: "English"}, false},
+		{AckInput{Text: "build the app", Projects: []string{"vita"}, Language: "English"}, false},
+		{AckInput{Text: "is the build passing on vita?", Projects: []string{"vita"}, Language: "English"}, false},
+		{AckInput{Text: "roda os testes do vita", Projects: []string{"vita"}, Language: "Portuguese"}, false},
+		{AckInput{Text: "thanks, that's great", Projects: []string{"vita"}, Language: "English"}, true},
 	} {
 		start := time.Now()
 		line, err := streamFirstSentence(m, ackSystem, ackPrompt(c.in), 5*time.Second) // measure, not the 0.8 s cut

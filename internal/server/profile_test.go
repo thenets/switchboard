@@ -40,7 +40,7 @@ func TestProfileDefaultsAndUpdates(t *testing.T) {
 		t.Fatal("a refused update changed the profile")
 	}
 	ev := eventsOf(t, s, "profile")
-	if len(ev) != 3 || ev[2].Text != "Name: Luiz. Call him Luiz. His name sounds like LOO-eez. Spoken lines are in English." {
+	if len(ev) != 3 || ev[2].Text != "Name: Luiz. Preferred name: Luiz. His name sounds like LOO-eez. Spoken lines are in English." {
 		t.Fatalf("profile events: %+v", ev)
 	}
 	// Kept in the registry: defaults are not written back.

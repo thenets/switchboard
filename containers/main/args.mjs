@@ -114,3 +114,15 @@ export function endCallRecord(kind, why, time) {
   if (kind !== "voice" && kind !== "voice-acked") return null;
   return { end_call: true, why: why || "", time };
 }
+
+// The server handles the personalized goodbye separately.
+export function profilePrompt(p) {
+  const lines = [
+    "Address the user as you. Omit his name from greetings, acknowledgments, questions, updates and answers. The server uses it in the goodbye. Mention it only when he asks or the name itself matters to the task.",
+  ];
+  if (p?.call_me) lines.push(`Preferred name: ${p.call_me}.`);
+  if (p?.name && p.name !== p.call_me) lines.push(`Name: ${p.name}.`);
+  if (p?.pronunciation) lines.push(`His name sounds like "${p.pronunciation}". Write it the usual way.`);
+  if (p?.language && !/^english$/i.test(p.language)) lines.push(`Speak to him (the speak tool) in ${p.language}.`);
+  return lines.join(" ");
+}

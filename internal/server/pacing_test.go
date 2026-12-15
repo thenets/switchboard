@@ -621,3 +621,17 @@ func TestPacingSetting(t *testing.T) {
 		t.Fatalf("setting: %+v", st.VoicePacing)
 	}
 }
+
+func TestAckPromptOmitsProfileName(t *testing.T) {
+	s, _, m, _ := pacedMain(t, &fakeLines{})
+	name, language := "Sam", "Portuguese"
+	if _, err := s.SetProfile(ProfileUpdate{Name: &name, Language: &language}); err != nil {
+		t.Fatal(err)
+	}
+	s.mu.Lock()
+	in := s.ackInputLocked(m.ID, "roda os testes")
+	s.mu.Unlock()
+	if prompt := ackPrompt(in); strings.Contains(prompt, name) || !strings.Contains(prompt, language) {
+		t.Fatalf("ack prompt should include only the language from the profile: %s", prompt)
+	}
+}

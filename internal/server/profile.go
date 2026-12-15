@@ -112,7 +112,7 @@ func profileText(p Profile) string {
 	if p.Name == "" && p.CallMe == "" {
 		return "No name is set. Spoken lines are in " + p.Language + "."
 	}
-	t := "Call him " + p.CallMe + "."
+	t := "Preferred name: " + p.CallMe + "."
 	if p.Name != "" {
 		t = "Name: " + p.Name + ". " + t
 	}
