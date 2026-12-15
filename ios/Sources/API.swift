@@ -637,6 +637,45 @@ final class Connection: Sendable {
         }
     }
 
+    func readSnapshot(_ path: String, token: String) async throws -> NativeSnapshot {
+        try await retrying("GET") { base in
+            var reader = NativeSnapshotReader()
+            #if DEBUG
+            if let transport = SessionPerfTransport.forBase(base) {
+                let data = try await transport.response("GET", path)
+                for byte in data { try reader.read(byte) }
+                try Task.checkCancellation()
+                return try reader.finish()
+            }
+            #endif
+            guard base.hasPrefix("https://"), let url = URL(string: base + path) else {
+                throw APIError(message: "Bad server address: \(base)")
+            }
+            var req = URLRequest(url: url)
+            req.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+            do {
+                let (file, response) = try await session.download(for: req)
+                defer { try? FileManager.default.removeItem(at: file) }
+                if let http = response as? HTTPURLResponse, http.statusCode >= 300 {
+                    throw APIError(message: "Server answered \(http.statusCode)", unauthorized: http.statusCode == 401,
+                                   status: http.statusCode)
+                }
+                let input = try FileHandle(forReadingFrom: file)
+                defer { try? input.close() }
+                try FileManager.default.removeItem(at: file)
+                while let chunk = try input.read(upToCount: 64 << 10), !chunk.isEmpty {
+                    try Task.checkCancellation()
+                    for byte in chunk { try reader.read(byte) }
+                }
+                try Task.checkCancellation()
+                return try reader.finish()
+            } catch {
+                try Task.checkCancellation()
+                throw Connection.explain(error, keyMismatch: check.mismatched)
+            }
+        }
+    }
+
     /// POSTs a body that is JSON already; only the status matters.
     func post(raw body: Data, _ path: String, token: String?) async throws {
         try await retrying("POST") { base in try await post(raw: body, path, token: token, at: base) }

@@ -617,6 +617,13 @@ session.
   so the client can reload `/items`. Historical and live ops share sequence
   order. Clients omitting `batch=1` receive individual op frames and reset
   notices.
+
+  `/items` uses the same JSON response for old and new clients. The server
+  encodes one item at a time. The app downloads the snapshot to its sandbox,
+  unlinks the temporary file before decoding, then reads 64 KiB at a time
+  and publishes once the complete snapshot is validated. Snapshot items of
+  1 MiB or more use a separate unlinked temporary file during decoding. The
+  app retains the folded transcript for scrolling through history.
 - **`/events` gains**:
   - `session.mode`, sent when a session's mode is chosen or changes.
   - `session.activity`: at most one per second per session, `{text}`, for the

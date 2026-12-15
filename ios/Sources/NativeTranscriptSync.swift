@@ -1,3 +1,4 @@
+import Darwin
 import Foundation
 
 /// Incremental SSE framing with a bound that also permits large legacy ops.
@@ -46,6 +47,143 @@ struct SessionEventReader {
 enum NativeSyncError: Error, Equatable {
     case oversized, interrupted, malformed, gap, staleSnapshot
     case snapshotHint, reset, finished
+}
+
+/// Frame each value in the snapshot's items array before decoding. Keep the
+/// JSON envelope so the existing decoder still validates the cursor and state.
+struct NativeSnapshotReader {
+    private var envelope: [UInt8] = []
+    private var item: [UInt8] = []
+    private var itemFile: ItemFile?
+    private var items: [JSONValue] = []
+    private var envelopeBoundary = JSONBoundary()
+    private var itemBoundary = JSONBoundary()
+    private var readingItems = false
+    private var readItems = false
+    private var needsItem = false
+    private let decoder = JSONDecoder()
+    private let bufferBytes: Int
+
+    init(bufferBytes: Int = 1 << 20) {
+        precondition(bufferBytes > 0)
+        self.bufferBytes = bufferBytes
+    }
+
+    mutating func read(_ byte: UInt8) throws {
+        if readingItems {
+            try readItem(byte)
+            return
+        }
+        if byte == 0x5B, envelopeBoundary.depth == 1, !envelopeBoundary.quoted,
+           let colon = envelope.lastIndex(where: { !Self.whitespace($0) }), envelope[colon] == 0x3A,
+           envelope[..<colon].reversed().drop(while: Self.whitespace).starts(with: "\"items\"".utf8.reversed()) {
+            guard !readItems else { throw NativeSyncError.malformed }
+            readingItems = true
+        } else {
+            try envelopeBoundary.read(byte)
+        }
+        guard envelope.count < SessionEventReader.maxBytes else { throw NativeSyncError.oversized }
+        envelope.append(byte)
+    }
+
+    private mutating func readItem(_ byte: UInt8) throws {
+        if itemBoundary.depth == 0, !itemBoundary.quoted, byte == 0x2C || byte == 0x5D {
+            if !item.isEmpty || itemFile != nil {
+                let data = try itemFile?.read(lastChunk: item) ?? Data(item)
+                items.append(try decoder.decode(JSONValue.self, from: data))
+                item.removeAll(keepingCapacity: true)
+                itemFile = nil
+            } else if needsItem || byte == 0x2C {
+                throw NativeSyncError.malformed
+            }
+            needsItem = byte == 0x2C
+            if !needsItem {
+                readingItems = false
+                readItems = true
+                envelope.append(byte)
+            }
+            return
+        }
+        if item.isEmpty, itemFile == nil, Self.whitespace(byte) { return }
+        try itemBoundary.read(byte)
+        item.append(byte)
+        if item.count == bufferBytes {
+            if itemFile == nil { itemFile = try ItemFile() }
+            try itemFile?.append(item)
+            item.removeAll(keepingCapacity: true)
+        }
+    }
+
+    func finish() throws -> NativeSnapshot {
+        guard readItems, !readingItems, envelopeBoundary.depth == 0, !envelopeBoundary.quoted else {
+            throw NativeSyncError.interrupted
+        }
+        var snapshot = try decoder.decode(NativeSnapshot.self, from: Data(envelope))
+        snapshot.items = items
+        return snapshot
+    }
+
+    private static func whitespace(_ byte: UInt8) -> Bool {
+        byte == 0x20 || byte == 0x09 || byte == 0x0A || byte == 0x0D
+    }
+
+    /// Tool results from older journals can exceed the in-memory record budget.
+    private final class ItemFile {
+        private let handle: FileHandle
+
+        init() throws {
+            let path = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString).path
+            let fd = open(path, O_CREAT | O_EXCL | O_RDWR | O_CLOEXEC, 0o600)
+            guard fd >= 0 else { throw Self.fileError() }
+            // The data stays accessible via the descriptor and is reclaimed
+            // even if the app exits during a snapshot.
+            guard unlink(path) == 0 else {
+                let error = Self.fileError()
+                close(fd)
+                throw error
+            }
+            handle = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
+        }
+
+        private static func fileError() -> POSIXError {
+            POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
+        }
+
+        func append(_ bytes: [UInt8]) throws {
+            try handle.write(contentsOf: Data(bytes))
+        }
+
+        func read(lastChunk: [UInt8]) throws -> Data {
+            try append(lastChunk)
+            let length = Int(try handle.offset())
+            guard let bytes = mmap(nil, length, PROT_READ, MAP_PRIVATE, handle.fileDescriptor, 0), bytes != MAP_FAILED
+            else { throw Self.fileError() }
+            return Data(bytesNoCopy: bytes, count: length, deallocator: .unmap)
+        }
+    }
+
+    private struct JSONBoundary {
+        var depth = 0
+        var quoted = false
+        private var escaped = false
+
+        mutating func read(_ byte: UInt8) throws {
+            if quoted {
+                if escaped { escaped = false }
+                else if byte == 0x5C { escaped = true }
+                else if byte == 0x22 { quoted = false }
+                return
+            }
+            switch byte {
+            case 0x22: quoted = true
+            case 0x7B, 0x5B: depth += 1
+            case 0x7D, 0x5D:
+                guard depth > 0 else { throw NativeSyncError.malformed }
+                depth -= 1
+            default: break
+            }
+        }
+    }
 }
 
 enum NativeStreamEvent: Decodable, Sendable {

@@ -111,6 +111,60 @@ final class NativeTranscriptSyncTests: XCTestCase {
         }
     }
 
+    func testSnapshotReaderMatchesLegacyJSONAndRejectsIncompleteSnapshots() throws {
+        let json = #"""
+        {"state":{"busy":true,"activity":"a string with [ ]"}, "unknown":["items",{"items":[]}],
+         "items" : [{"id":"first","type":"assistant_text","text":"braces [}], escaped quote \" and 🚀"},
+                    {"id":"second","type":"tool_call","output":{"text":"more, [nested] content"}}],
+         "seq":42}
+        """#
+        let expected = try JSONDecoder().decode(NativeSnapshot.self, from: Data(json.utf8))
+        let bytes = Array(json.utf8)
+        var reader = NativeSnapshotReader(bufferBytes: 32)
+        for byte in bytes.dropLast() { try reader.read(byte) }
+        XCTAssertThrowsError(try reader.finish())
+        try reader.read(try XCTUnwrap(bytes.last))
+        XCTAssertEqual(NativeTranscript(snapshot: try reader.finish()), NativeTranscript(snapshot: expected))
+
+        for malformed in [#"{"seq":0,"items":[{},]}"#, #"{"seq":0,"items":[,{}]}"#,
+                          #"{"seq":0,"items":[],"items":[]}"#, #"{"seq":0,"items":[{} {}]}"#] {
+            XCTAssertThrowsError(try {
+                var reader = NativeSnapshotReader()
+                for byte in malformed.utf8 { try reader.read(byte) }
+                return try reader.finish()
+            }())
+        }
+    }
+
+    func testStreamedSnapshotsAgainstPinnedHTTPSFixture() async throws {
+        let env = ProcessInfo.processInfo.environment
+        guard let url = env["SB_SNAPSHOT_FIXTURE_URL"], let pin = env["SB_SNAPSHOT_FIXTURE_PIN"] else {
+            throw XCTSkip("Set SB_SNAPSHOT_FIXTURE_URL and SB_SNAPSHOT_FIXTURE_PIN for a local session fixture server.")
+        }
+        let connection = Connection(base: url, pin: pin)
+        let clock = ContinuousClock()
+        for profile in ["representative", "stress"] {
+            let path = "/snapshots/\(profile)"
+            let expected: NativeSnapshot = try await connection.call("GET", path, token: "fixture")
+            _ = try await connection.readSnapshot(path, token: "fixture")
+            var full: [Duration] = []
+            var streamed: [Duration] = []
+            for _ in 0..<5 {
+                let fullStart = clock.now
+                let legacy: NativeSnapshot = try await connection.call("GET", path, token: "fixture")
+                full.append(fullStart.duration(to: clock.now))
+                let streamedStart = clock.now
+                let actual = try await connection.readSnapshot(path, token: "fixture")
+                streamed.append(streamedStart.duration(to: clock.now))
+                XCTAssertEqual(legacy.seq, expected.seq)
+                XCTAssertEqual(actual.seq, expected.seq)
+                XCTAssertEqual(actual.state, expected.state)
+                XCTAssertEqual(actual.items, expected.items)
+            }
+            print("SB_SNAPSHOT_HTTPS \(profile) items=\(expected.items.count) whole=\(full.sorted()[2]) streamed=\(streamed.sorted()[2])")
+        }
+    }
+
     func testCancellationDiscardsSnapshotThatArrivesAfterTheViewCloses() async {
         let loader = PausedSnapshot()
         let seen = Seen()

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/url"
 	"slices"
@@ -339,7 +340,7 @@ func (s *Server) Handler() http.Handler {
 			return
 		}
 		tail, _ := strconv.Atoi(r.URL.Query().Get("tail"))
-		reply(w, j.Snapshot(tail), nil)
+		writeSessionSnapshot(w, r, j.Snapshot(tail))
 	})
 	handle("GET /sessions/{id}/stream", read, func(w http.ResponseWriter, r *http.Request) {
 		if !s.visible(w, r) {
@@ -1306,6 +1307,39 @@ func (s *Server) serveEvents(w http.ResponseWriter, r *http.Request) {
 			send(s.life.restart)
 			return
 		}
+	}
+}
+
+// Write the existing JSON representation without allocating an encoded copy
+// of the entire transcript. The journal captured all items at one cursor.
+func writeSessionSnapshot(w http.ResponseWriter, r *http.Request, snapshot native.Snapshot) {
+	w.Header().Set("Content-Type", "application/json")
+	if _, err := fmt.Fprintf(w, `{"seq":%d,"items":[`, snapshot.Seq); err != nil {
+		return
+	}
+	for i, item := range snapshot.Items {
+		if r.Context().Err() != nil {
+			return
+		}
+		data, err := json.Marshal(item)
+		if err != nil {
+			return
+		}
+		if i != 0 {
+			if _, err := io.WriteString(w, ","); err != nil {
+				return
+			}
+		}
+		if _, err := w.Write(data); err != nil {
+			return
+		}
+	}
+	if _, err := io.WriteString(w, `],"state":`); err != nil {
+		return
+	}
+	state, err := json.Marshal(snapshot.State)
+	if err == nil {
+		_, _ = w.Write(append(state, '}', '\n'))
 	}
 }
 

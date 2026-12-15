@@ -622,7 +622,7 @@ extension API {
     func nativeTranscriptSource(session: String) -> NativeTranscriptSync.Source {
         let path = "/sessions/\(session)"
         return NativeTranscriptSync.Source(
-            snapshot: { try await call("GET", path + "/items") },
+            snapshot: { try await conn.readSnapshot(path + "/items", token: token) },
             stream: { seq, replay, consume in
                 let query = "?after=\(seq)&batch=1" + (replay ? "&replay=1" : "")
                 try await conn.readStream(path + "/stream" + query, token: token, consume: consume)

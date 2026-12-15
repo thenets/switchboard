@@ -7,7 +7,7 @@ final class SessionPerfUITests: XCTestCase {
     private var snapshot: Int64 = 3_000
     private var legacy = false
 
-    private func launch(cycleMode: Bool = false) throws {
+    private func launch(cycleMode: Bool = false, pauseCatchup: Bool = false) throws {
         let environment = ProcessInfo.processInfo.environment
         guard environment["SB_PERF"] == "1" else {
             throw XCTSkip("Set TEST_RUNNER_SB_PERF=1 and build with SB_PERF=1 to run the offline performance UI tests.")
@@ -17,7 +17,8 @@ final class SessionPerfUITests: XCTestCase {
         snapshot = try XCTUnwrap(["small": 300, "representative": 3_000, "large": 15_000, "stress": 50_000][profile])
         legacy = environment["SB_PERF_LEGACY"] == "1"
         app.launchEnvironment = ["SB_PERF_PROFILE": profile, "SB_PERF_LEGACY": legacy ? "1" : "0",
-                                 "SB_PERF_CYCLES": cycleMode ? "1" : "0"]
+                                 "SB_PERF_CYCLES": cycleMode ? "1" : "0",
+                                 "SB_PERF_PAUSE_CATCHUP": pauseCatchup ? "1" : "0"]
         app.launch()
         XCTAssertTrue(element("perfStats").waitForExistence(timeout: 10), "performance fixtures must load")
     }
@@ -180,6 +181,45 @@ final class SessionPerfUITests: XCTestCase {
         app.buttons["Back"].tap()
         XCTAssertTrue(app.buttons["Performance task"].waitForExistence(timeout: 5))
         record("taskNavigation", since: navStart, sample())
+    }
+
+    func testNavigationAndTypingBeforeReplayCompletes() throws {
+        guard (ProcessInfo.processInfo.environment["SB_PERF_UI_PROFILE"] ?? "") == "large" else {
+            throw XCTSkip("Run with the large profile to pause midway through a batched replay.")
+        }
+        try launch(pauseCatchup: true)
+        app.buttons["Performance session"].tap()
+        let sessionPaused = waitForMetric("perf-session.catchupPaused", greaterThan: 0)
+        XCTAssertLessThan(sessionPaused["perf-session.publicationsSeq", default: 0], snapshot)
+        let navigationStart = ContinuousClock.now
+        app.buttons["Back"].tap()
+        XCTAssertTrue(app.buttons["Performance task"].waitForExistence(timeout: 5))
+        record("navigationDuringCatchup", since: navigationStart, sample())
+
+        app.buttons["Performance task"].tap()
+        let worker = "perf-task-worker"
+        let taskPaused = waitForMetric("\(worker).catchupPaused", greaterThan: 0)
+        XCTAssertLessThan(taskPaused["\(worker).publicationsSeq", default: 0], snapshot)
+        let start = ContinuousClock.now
+        let field = element("composerField")
+        XCTAssertTrue(field.waitForExistence(timeout: 8))
+        field.tap()
+        let keyboard = app.keyboards.firstMatch
+        if !keyboard.waitForExistence(timeout: 5) { field.tap() }
+        guard keyboard.waitForExistence(timeout: 8) else {
+            XCTFail("The task composer did not acquire keyboard focus during catch-up.")
+            return
+        }
+        app.typeText("Draft during catch-up")
+        XCTAssertEqual(field.value as? String, "Draft during catch-up")
+        let typing = sample()
+        XCTAssertLessThan(typing["\(worker).publicationsSeq", default: 0], snapshot)
+        record("typingDuringCatchup", since: start, typing)
+
+        app.buttons["Stream 1"].tap()
+        _ = waitForSeq(snapshot + 70, scope: worker)
+        XCTAssertTrue(turn(Int(snapshot / 100)).waitForExistence(timeout: 8))
+        XCTAssertEqual(field.value as? String, "Draft during catch-up")
     }
 
     func testRepeatedSessionSwitches() throws {

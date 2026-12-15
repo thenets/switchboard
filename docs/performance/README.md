@@ -23,6 +23,20 @@ make perf-ios-ui IOS_SIM=sb-backlog-check
 
 Use the name of an installed simulator in place of `sb-backlog-check` or pass `PERF_DESTINATION='platform=iOS Simulator,id=…'`. The iOS targets generate fixtures, regenerate the Xcode project and opt in to copying fixtures into a Debug app. Run them sequentially. For a dedicated test phone use `make perf-device IOS_DEVICE=… IOS_TEAM_ID=…`. This installs a development build under the Switchboard app identifier and can replace an installed build.
 
+The large UI profile also pauses replay after the first batch in a dedicated
+test. It checks that Back works while the session cursor is below the replay
+boundary, then checks that the task composer accepts input before the cursor
+reaches that boundary. The existing unpaused tests measure catch-up and live
+streaming on both pages.
+
+For a transport comparison, serve each generated fixture's `snapshot` object
+at `/snapshots/representative` and `/snapshots/stress` on a loopback HTTPS
+server. Run `NativeTranscriptSyncTests/testStreamedSnapshotsAgainstPinnedHTTPSFixture`
+with `TEST_RUNNER_SB_SNAPSHOT_FIXTURE_URL` and
+`TEST_RUNNER_SB_SNAPSHOT_FIXTURE_PIN` set to that server. The test sends the
+bearer token `fixture`, checks decoded equality and reports the median of
+five whole-body and incremental reads.
+
 For comparisons, use the same machine, profile, simulator runtime or physical phone, OS, build configuration and toolchain. Record the revision and working tree changes. Warm up once and repeat runs with power and thermal conditions held steady. Compare medians and inspect unusual runs in the Xcode test results under `ios/build/PerfDerivedData/Logs/Test`. Use Instruments on a physical iPhone to inspect the main thread, animation hitches and allocations during a reconnect, including while typing and scrolling. After closing a page, distinguish the full transcript kept by NativeCache from allocations that keep growing on subsequent visits.
 
 ## Interpreting results
@@ -81,3 +95,20 @@ The dedicated Swift suite also forces batch replay through the incremental SSE p
 With `PERF_PROFILE=large`, both pages reached 15,000 in 17 publications (the initial snapshot and 16 batches), received live output, replayed 15 missed operations across backgrounding and reached 15,100 while scrolled back. Reopening the cached session requested 15,100 and did not publish old output again. Use `make perf-ios-ui PERF_PROFILE=large PERF_CYCLES=4 IOS_SIM=sb-backlog-check` to also run 20 opens across five sessions and capture footprint after each pass.
 
 On a separate iOS 27.0 simulator (`sb-sim-fail`) the four-pass large run passed in 74.6 seconds. The sampled footprint started at 39.0 MB and ended successive passes at 84.0, 85.5, 86.0 and 85.6 MB. The first pass submitted 7,635 item decodes and 85 row builds. Neither count increased on the next 15 opens. The run still recorded a maximum display-link gap of 2.44 seconds. Check navigation on a physical device before treating this as a responsiveness guarantee. This test covers reuse of five cached sessions. It does not establish a bound on memory as the number of distinct sessions grows.
+
+After switching the snapshot reader to incremental decoding, the unpaused
+large simulator scenarios again published 17 times by cursor 15,000 and
+reached 15,100 after replaying the background gap and receiving live output.
+The first usable transcript took 6.88 seconds in the session scenario and
+5.86 seconds in the task scenario, including XCUITest gestures and waits. The
+respective maximum display-link gaps sampled by that point were 1.12 and
+0.57 seconds on a host running concurrent builds. These samples describe the
+simulator run and cannot establish a physical iPhone responsiveness budget.
+
+With the current file-backed reader on optimized macOS Swift, a pinned
+loopback HTTPS comparison produced identical decoded snapshots. Across three
+measured reads after warm-up, median whole-body and bounded-read times were
+17.8 and 21.0 ms for the 300-item representative snapshot and 193.2 and
+241.8 ms for the 5,000-item stress snapshot. The bounded reader trades a
+temporary file transfer and incremental decoding for a smaller encoded
+buffer in memory.

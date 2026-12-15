@@ -81,6 +81,7 @@ actor SessionPerfTransport {
     static let plan = "perf-plan"
     static let cycleSessions = (1...5).map { (id: "perf-cycle-\($0)", title: "Cycle session \($0)") }
     static let cycleMode = ProcessInfo.processInfo.environment["SB_PERF_CYCLES"] == "1"
+    private static let pauseCatchup = ProcessInfo.processInfo.environment["SB_PERF_PAUSE_CATCHUP"] == "1"
 
     static let profile = ProcessInfo.processInfo.environment["SB_PERF_PROFILE"]
     static let result: Result<SessionPerfTransport, Error>? = profile.map { profile in
@@ -207,7 +208,8 @@ actor SessionPerfTransport {
         }
         if cursor < snapshotSeq {
             let lines = replay.dropFirst(Int(cursor - initialSeq))
-            try await sendReplay(lines, after: cursor, batch: batch, epoch: epoch, consume: consume)
+            try await sendReplay(lines, after: cursor, batch: batch, epoch: epoch,
+                                 pause: Self.pauseCatchup ? id : nil, consume: consume)
             cursor = snapshotSeq
         }
         if cursor >= snapshotSeq { latest[id] = max(latest[id, default: 0], snapshotSeq) }
@@ -233,7 +235,7 @@ actor SessionPerfTransport {
         throw URLError(.networkConnectionLost)
     }
 
-    private func sendReplay(_ lines: ArraySlice<String>, after: Int64, batch: Bool, epoch: Int,
+    private func sendReplay(_ lines: ArraySlice<String>, after: Int64, batch: Bool, epoch: Int, pause: String? = nil,
                             consume: @Sendable (String) async throws -> Void) async throws {
         let batch = batch && lines.count > 32
         var index = lines.startIndex
@@ -255,6 +257,12 @@ actor SessionPerfTransport {
             try await consume(frame(slice, after: cursor, batch: batch && firstBytes <= 128 * 1024))
             cursor += Int64(slice.count)
             index = upper
+            if let pause, stage == 0, index < lines.endIndex {
+                SessionPerfStats.increment(pause, "catchupPaused")
+                while stage == 0, foreground, connectionEpoch == epoch {
+                    try await Task.sleep(for: .milliseconds(30))
+                }
+            }
         }
     }
 
