@@ -23,6 +23,12 @@ message send failures, audio failures and speech fallback. An ordinary pause
 that produces a no-speech result does not count. A report is evidence to
 investigate. A permission boundary may be functioning correctly.
 
+In a channel, explicit reports of Switchboard approval problems go to
+private Bug reports. Requests for project tasks and tickets stay separate.
+For a follow-up such as “If you saved it, we can end the call”, Switchboard
+checks the previous voice turn on the same device, channel and plan for a
+recent report. Without that evidence it asks for a direct hang-up request.
+
 The server keeps up to 100 reports for seven days. It groups repeats in the
 same scope within ten minutes and keeps references to up to six affected
 turns per group. Only the owner can open reports. Chat excerpts are read from

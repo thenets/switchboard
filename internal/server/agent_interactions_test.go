@@ -187,3 +187,29 @@ func TestAgentInteractionMainSpeechMatchesMessage(t *testing.T) {
 		})
 	}
 }
+
+func TestAgentInteractionConditionalGoodbyeNeedsEvidence(t *testing.T) {
+	s := assistantChannel(t)
+	a := newAPICaller(t, s)
+	s.cfg.ChannelAssistant = testAssistant(func(_ string, _ func(string, json.RawMessage) (string, error)) (string, error) {
+		return "I saved a report.", nil
+	})
+	interactionTurn(t, a, "What did you do?", true)
+	got := interactionTurn(t, a, "If you created it, we can finish this call.", true)
+	if got.HungUp || !strings.Contains(got.Reply, "couldn’t verify") {
+		t.Fatalf("missing receipt clarification: %q", got.Reply)
+	}
+}
+
+func TestAgentInteractionReportScope(t *testing.T) {
+	s := assistantChannel(t)
+	a := newAPICaller(t, s)
+	s.cfg.ChannelAssistant = testAssistant(func(_ string, _ func(string, json.RawMessage) (string, error)) (string, error) {
+		return "Project discussion.", nil
+	})
+	for _, text := range []string{"Don't create a bug report about approval prompts.", "Create a draft task for a bug report in the checkout approval flow.", "If we finish this call, can we still test it?", "If you already created it, we can't finish this call."} {
+		if got := interactionTurn(t, a, text, true); got.HungUp || got.Reply != "Project discussion." || len(s.reg.Bugs) != 0 {
+			t.Fatalf("misrouted %q: %s", text, got.Reply)
+		}
+	}
+}

@@ -1,0 +1,18 @@
+{
+  "language":"English",
+  "turns":[
+    {
+      "user":"You have another bug. You always ask me to allow commands inside Codex. Let's create a bug report for that.",
+      "reply":"I saved the approval issue in Switchboard’s private Bug reports.",
+      "speech":"I saved the approval issue in Switchboard’s private Bug reports.",
+      "reports":1
+    },
+    {
+      "user":"Yeah, that sounds great. So if you've already created it, we can finish this call.",
+      "reply":"Okay, bye.",
+      "speech":"Okay, bye.",
+      "reports":1,
+      "hangup":true
+    }
+  ]
+}

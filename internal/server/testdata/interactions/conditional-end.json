@@ -1,0 +1,24 @@
+{
+  "language": "English",
+  "turns": [
+    {
+      "user": "Report that the voice changed language.",
+      "rounds": [
+        {
+          "text": "Saved locally.\n[sb-bug:reply]",
+          "spoken": "Saved locally."
+        }
+      ],
+      "reply": "Saved locally.",
+      "speech": "Saved locally.",
+      "reports": 1
+    },
+    {
+      "user": "If you're already created, we can finish this call.",
+      "reply": "Okay, bye.",
+      "speech": "Okay, bye.",
+      "reports": 1,
+      "hangup": true
+    }
+  ]
+}

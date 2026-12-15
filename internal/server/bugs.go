@@ -427,14 +427,62 @@ func (s *Server) captureCall(w http.ResponseWriter, conv string) {
 	reply(w, map[string]string{"id": id}, nil)
 }
 
+// A request to report Switchboard itself is private. Keep project bugs and
+// explicit task or ticket requests on the normal planning path.
+var reportRequest = regexp.MustCompile(`\b(?:(?:create|file|save|log|submit) (?:a |the |this )?bug report|report (?:this|that|a) bug)\b`)
+var reportExcluded = regexp.MustCompile(`\b(?:dont|do not|never|shouldnt|should not) (?:create|file|save|log|submit|report)\b|\b(?:openlinear|github|ticket|draft|project|jira)\b`)
+var approvalProblem = regexp.MustCompile(`\b(?:allow|approval|approvals|permission|permissions|approve)\b`)
+var switchboardProblem = regexp.MustCompile(`\b(?:switchboard|you have (?:another |a )?bug|you (?:always |keep )?ask(?:ing)?|harness|codex|voice mode)\b`)
+
+func privateReportKind(words string) string {
+	if !reportRequest.MatchString(words) || reportExcluded.MatchString(words) || !switchboardProblem.MatchString(words) {
+		return ""
+	}
+	if approvalProblem.MatchString(words) {
+		return "approval"
+	}
+	return "other"
+}
+
+// Accept a bounded completion condition, including common ASR contractions.
+// Never treat an arbitrary phrase ending in "finish this call" as a goodbye.
+var reportGoodbye = regexp.MustCompile(`^(?:(?:yeah|yes|ok|okay|great|that sounds great|so|thanks|thank you) )*if (?:you(?:ve|re)? (?:already )?(?:created|filed|saved|reported|logged)(?: it| the (?:bug )?report)?|the (?:bug )?report is (?:ready|saved|filed|created)) (?:then )?(?:we can|you can|lets) (?:(?:finish|end) (?:this|the) call|hang up)(?: now)?$`)
+
+func (s *Server) localBugReceiptLocked(t *Task) bool {
+	words := strings.Join(foldWords(t.Text), " ")
+	raw := strings.Join(foldWords(t.Raw), " ")
+	if kind := privateReportKind(words); kind != "" && (raw == "" || privateReportKind(raw) == kind) {
+		line := "I couldn’t save the report."
+		if s.recordBugLocked(kind, "channel", t, "", s.now(), 0) != "" {
+			line = "I saved the issue in Switchboard’s private Bug reports."
+			if kind == "approval" {
+				line = "I saved the approval issue in Switchboard’s private Bug reports."
+			}
+		}
+		s.assistantReplyLocked(t, line)
+		return true
+	}
+	if t.Conversation && reportGoodbye.MatchString(words) && (raw == "" || reportGoodbye.MatchString(raw)) {
+		if s.previousReportLocked(t, true) {
+			s.endChannelConversationLocked(t)
+		} else {
+			s.assistantReplyLocked(t, "I couldn’t verify a saved report. Say “end the call” to hang up anyway.")
+		}
+		return true
+	}
+	switch words {
+	case "did you report it", "did you report the bug", "did you log it", "can you create the bug report for this":
+		if s.previousReportLocked(t, false) {
+			s.assistantReplyLocked(t, "Yes. I recorded it locally in Switchboard’s Bug reports.")
+			return true
+		}
+	}
+	return false
+}
+
 // Only acknowledge a diagnostic tied to the immediately preceding request
 // from this device. A model's statement that it filed something is not proof.
-func (s *Server) localBugReceiptLocked(t *Task) bool {
-	switch strings.Join(foldWords(t.Text), " ") {
-	case "did you report it", "did you report the bug", "did you log it":
-	default:
-		return false
-	}
+func (s *Server) previousReportLocked(t *Task, inCall bool) bool {
 	for i := len(s.reg.Tasks) - 1; i >= 0; i-- {
 		prior := s.reg.Tasks[i]
 		if prior == t || prior.Channel != t.Channel || prior.Plan != t.Plan || prior.Created.After(t.Created) {
@@ -443,9 +491,11 @@ func (s *Server) localBugReceiptLocked(t *Task) bool {
 		if prior.OwnerDevice != t.OwnerDevice || prior.Origin != OriginLuiz || !prior.Assistant || prior.Status != TaskDone {
 			return false
 		}
+		if inCall && (!prior.Conversation || prior.HungUp || t.Created.Sub(taskEnd(prior)) > 2*time.Minute) {
+			return false
+		}
 		for _, report := range s.reg.Bugs {
 			if report.Source == "channel" && report.Channel == t.Channel && report.Plan == t.Plan && slices.Contains(report.Tasks, prior.ID) {
-				s.assistantReplyLocked(t, "Yes. I recorded it locally in Switchboard’s Bug reports.")
 				return true
 			}
 		}
