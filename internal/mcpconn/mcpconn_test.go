@@ -65,7 +65,7 @@ func createFixtureConnection(t *testing.T, b *Broker, server *httptest.Server, a
 	return conn
 }
 
-func TestLegacyGlobalApprovalsReopenAsAskAlways(t *testing.T) {
+func TestGlobalApprovalsReopenWithMatchingCredentialGrant(t *testing.T) {
 	dir := t.TempDir()
 	b, err := New(dir, Options{})
 	if err != nil {
@@ -86,10 +86,109 @@ func TestLegacyGlobalApprovalsReopenAsAskAlways(t *testing.T) {
 	}
 	for _, mode := range []ApprovalMode{AllowReadOnly, AllowReadWrite} {
 		c, err := reopened.Get(string(mode))
-		if err != nil || c.ApprovalMode != AskAlways || !c.Authenticated || !c.Enabled || !c.Main ||
+		if err != nil || c.ApprovalMode != mode || !c.Authenticated || !c.Enabled || !c.Main ||
 			len(c.Channels) != 1 || c.Channels[0] != "build" || len(c.AutoTools) != 0 {
 			t.Fatalf("reopened %s connection = %#v, %v", mode, c, err)
 		}
+	}
+}
+
+func TestGlobalApprovalRequiresValidCredentialGrant(t *testing.T) {
+	for _, scenario := range []struct {
+		name string
+		edit func(*storedConnection, *Token)
+	}{
+		{"different grant", func(_ *storedConnection, t *Token) { t.GrantID = "replacement-grant" }},
+		{"missing grant", func(c *storedConnection, t *Token) { c.AutoToolGrant, t.GrantID = "", "" }},
+		{"missing access token", func(_ *storedConnection, t *Token) { t.AccessToken = "" }},
+		{"different endpoint", func(_ *storedConnection, t *Token) { t.Resource += "/other" }},
+		{"expired token", func(_ *storedConnection, t *Token) { t.ExpiresAt = time.Now().Add(-time.Hour) }},
+	} {
+		t.Run(scenario.name, func(t *testing.T) {
+			dir := t.TempDir()
+			b, err := New(dir, Options{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			conn, err := b.Create(Connection{Name: "Fixture", URL: "https://fixture.example/mcp", Auth: AuthBearer,
+				Enabled: true, Main: true, ApprovalMode: AllowReadWrite}, testBearer)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var saved []storedConnection
+			if err := readJSON(b.configPath, &saved, maxStoreSize); err != nil {
+				t.Fatal(err)
+			}
+			var secret credentials
+			path := b.secretPath(conn)
+			if err := readJSON(path, &secret, maxSecretSize); err != nil {
+				t.Fatal(err)
+			}
+			scenario.edit(&saved[0], &secret.Token)
+			if err := writeJSON(b.configPath, saved, maxStoreSize); err != nil {
+				t.Fatal(err)
+			}
+			if err := storeCredentials(path, secret); err != nil {
+				t.Fatal(err)
+			}
+			b, err = New(dir, Options{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			conn, err = b.Get(conn.ID)
+			if err != nil || conn.ApprovalMode != AskAlways {
+				t.Fatalf("reopened connection = %#v, %v", conn, err)
+			}
+		})
+	}
+}
+
+func TestGlobalApprovalSurvivesOAuthRefreshAndResetsOnRevocation(t *testing.T) {
+	dir := t.TempDir()
+	b, err := New(dir, Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	c, err := b.Create(Connection{Name: "Fixture", URL: "https://fixture.example/mcp", Auth: AuthOAuth,
+		Enabled: true, Main: true, ApprovalMode: AskAlways}, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.ApprovalMode = AllowReadWrite
+	if _, err := b.Update(c.ID, c, nil); !errors.Is(err, ErrInvalid) {
+		t.Fatalf("automatic approval before OAuth authorization = %v", err)
+	}
+	token := Token{AccessToken: testBearer, RefreshToken: "fixture-refresh", GrantID: "fixture-grant"}
+	c, err = b.Reauthorize(c, token)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.ApprovalMode = AllowReadWrite
+	c, err = b.Update(c.ID, c, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	token.AccessToken = "refreshed-fixture-token"
+	if err := b.PutTokenForConnection(c, token); err != nil {
+		t.Fatal(err)
+	}
+	b, err = New(dir, Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	current, err := b.Get(c.ID)
+	if err != nil || current.ApprovalMode != AllowReadWrite || !current.Authenticated {
+		t.Fatalf("refreshed connection = %#v, %v", current, err)
+	}
+	if err := b.ClearTokenForConnection(current); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := b.Update(current.ID, current, nil); !errors.Is(err, ErrConflict) {
+		t.Fatalf("stale update after credential removal = %v", err)
+	}
+	current, err = b.Get(current.ID)
+	if err != nil || current.ApprovalMode != AskAlways || current.Authenticated {
+		t.Fatalf("revoked connection = %#v, %v", current, err)
 	}
 }
 

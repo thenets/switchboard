@@ -49,6 +49,10 @@ const (
 	AllowReadWrite ApprovalMode = "allow_read_write"
 )
 
+func (m ApprovalMode) AllowsUnreviewedTools() bool {
+	return m == AllowReadOnly || m == AllowReadWrite
+}
+
 // Connection contains the owner's settings and public authorization state.
 // PrivateCAPEM is write-only. Revision identifies the current configuration in
 // this process so callers can bind a pending approval or sign-in to it.
@@ -91,6 +95,12 @@ type Token struct {
 	Resource     string    `json:"resource,omitempty"`
 	GrantID      string    `json:"grant_id,omitempty"`
 	ClientSecret string    `json:"client_secret,omitempty"`
+}
+
+func (t Token) hasApprovalGrant(c Connection) bool {
+	return t.GrantID != "" && t.Resource == c.URL && strings.EqualFold(t.TokenType, "Bearer") &&
+		validBearer(t.AccessToken) && (t.ExpiresAt.IsZero() || time.Now().Before(t.ExpiresAt) ||
+		(c.Auth == AuthOAuth && t.RefreshToken != ""))
 }
 
 type credentials struct {
@@ -161,7 +171,7 @@ func New(stateDir string, options Options) (*Broker, error) {
 			return nil, fmt.Errorf("read MCP credentials: %w", err)
 		}
 		if stored.AutoToolGrant != secret.Token.GrantID ||
-			c.ApprovalMode == AllowReadOnly || c.ApprovalMode == AllowReadWrite {
+			(c.ApprovalMode.AllowsUnreviewedTools() && !secret.Token.hasApprovalGrant(c)) {
 			c.ResetApprovals()
 		}
 		outbound, err := b.validate(c, secret.CA)
@@ -254,6 +264,9 @@ func (b *Broker) update(id string, c Connection, bearer *string, oauth *Token) (
 	if !ok {
 		return Connection{}, ErrNotFound
 	}
+	if c.Revision != 0 && c.Revision != old.connection.Revision {
+		return Connection{}, ErrConflict
+	}
 	c.ID = id
 	return b.save(c, old, bearer, oauth)
 }
@@ -339,6 +352,7 @@ func (b *Broker) save(c Connection, old entry, bearer *string, oauth *Token) (Co
 		if c.Auth != AuthOAuth {
 			return Connection{}, ErrInvalid
 		}
+		c.ResetApprovals()
 		secret.Token = *oauth
 	}
 	if c.Auth == AuthBearer {
@@ -351,6 +365,12 @@ func (b *Broker) save(c Connection, old entry, bearer *string, oauth *Token) (Co
 		if !validBearer(secret.Token.AccessToken) {
 			return Connection{}, fmt.Errorf("%w: enter a valid bearer token", ErrInvalid)
 		}
+	}
+	if c.ApprovalMode.AllowsUnreviewedTools() && !secret.Token.hasApprovalGrant(c) {
+		if old.connection.ApprovalMode != c.ApprovalMode {
+			return Connection{}, fmt.Errorf("%w: authorize the MCP connection before allowing automatic calls", ErrInvalid)
+		}
+		c.ResetApprovals()
 	}
 	path := b.secretPath(c)
 	changedSecret := !sameEndpoint || secret != old.secret
@@ -474,9 +494,7 @@ func (b *Broker) Reauthorize(original Connection, token Token) (Connection, erro
 	if err != nil {
 		return Connection{}, err
 	}
-	c := old.connection
-	c.ResetApprovals()
-	return b.save(c, old, nil, &token)
+	return b.save(old.connection, old, nil, &token)
 }
 
 func (b *Broker) PutToken(id string, token Token) error {
@@ -500,9 +518,7 @@ func (b *Broker) ClearTokenForConnection(original Connection) error {
 	if original.Revision != e.connection.Revision || e.connection.Auth != AuthOAuth {
 		return ErrConflict
 	}
-	c := e.connection
-	c.ResetApprovals()
-	_, err := b.save(c, e, nil, &Token{})
+	_, err := b.save(e.connection, e, nil, &Token{})
 	return err
 }
 
