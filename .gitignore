@@ -13,3 +13,5 @@ test/machines/.build/
 containers/opencode/sb-relay
 containers/claude/sb-relay
 containers/codex/sb-relay
+macos/.build/
+macos/.swiftpm/
