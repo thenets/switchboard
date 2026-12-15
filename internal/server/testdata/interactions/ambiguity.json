@@ -1,0 +1,26 @@
+{
+  "language": "English",
+  "turns": [
+    {
+      "user": "Can you speak to the worker?",
+      "forced": true,
+      "rounds": [{"tool":"propose_worker", "input":{"objective":""}}],
+      "reply": "What specific question should I send to the harness? Nothing has been sent.",
+      "speech": "What specific question should I send to the harness? Nothing has been sent."
+    },
+    {
+      "user": "Don't ask the worker. List the drafts.",
+      "rounds": [
+        {"tool": "list_tasks", "input": {}},
+        {"text": "There are no drafts.", "spoken": "There are no drafts."}
+      ],
+      "reply": "There are no drafts.",
+      "speech": "There are no drafts."
+    },
+    {
+      "user": "We can't end the call.",
+      "reply": "Did you mean to end the call? Say ‘end the call’ to hang up.",
+      "speech": "Did you mean to end the call? Say ‘end the call’ to hang up."
+    }
+  ]
+}

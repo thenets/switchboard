@@ -1,0 +1,29 @@
+{
+  "language": "English",
+  "busy": true,
+  "turns": [
+    {
+      "user": "Is the worker busy?",
+      "rounds": [
+        {"tool": "worker_status", "input": {}, "resultContains": "codex is busy"},
+        {"text": "The formatter check is active.", "spoken": "Yes. It is still running. Unrequested recap."}
+      ],
+      "reply": "The formatter check is active.",
+      "speech": "The formatter check is active."
+    },
+    {
+      "user": "Create one draft for testing the cache.",
+      "chat": true,
+      "rounds": [
+        {"tool": "create_task", "input": {"title": "Test cache"}, "resultContains": "Created"},
+        {"tool": "create_task", "input": {"title": "Duplicate"}, "toolError": true, "resultContains": "only one action"},
+        {"text": "One draft created."}
+      ],
+      "drafts": 1,
+      "reply": "One draft created.",
+      "speech": "One draft created."
+    },
+    {"user": "Thank you.", "drafts": 1, "reply": "You're welcome.", "speech": "You're welcome."},
+    {"user": "We can finish the call.", "drafts": 1, "hangup": true, "reply": "Okay, bye.", "speech": "Okay, bye."}
+  ]
+}

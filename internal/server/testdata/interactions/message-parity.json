@@ -1,0 +1,17 @@
+{
+  "language": "English",
+  "turns": [
+    {
+      "user": "Were you able to restart the worker?",
+      "rounds": [{"text":"I cannot restart it. The worker is idle. Nothing was sent.","spoken":"I will restart it now."}],
+      "reply":"I cannot restart it. The worker is idle. Nothing was sent.",
+      "speech":"I cannot restart it. The worker is idle. Nothing was sent."
+    },
+    {
+      "user":"What should I check?",
+      "rounds":[{"text":"Check the branch. Check the build. Wait for review.\n\nDo not deploy."}],
+      "reply":"Check the branch. Check the build. Wait for review.\n\nDo not deploy.",
+      "speech":"Check the branch. Check the build. Wait for review. Do not deploy."
+    }
+  ]
+}

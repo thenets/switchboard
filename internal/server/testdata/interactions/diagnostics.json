@@ -1,0 +1,18 @@
+{
+  "language": "English",
+  "turns": [
+    {
+      "user": "Report that the voice changed language.",
+      "rounds": [{"text": "Saved locally.\n[sb-bug:reply]", "spoken": "Saved locally."}],
+      "reply": "Saved locally.",
+      "speech": "Saved locally.",
+      "reports": 1
+    },
+    {
+      "user": "Did you report it?",
+      "reply": "Yes. I recorded it locally in Switchboard’s Bug reports.",
+      "speech": "Yes. I recorded it locally in Switchboard’s Bug reports.",
+      "reports": 1
+    }
+  ]
+}

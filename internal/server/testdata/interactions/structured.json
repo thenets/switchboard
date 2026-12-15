@@ -1,0 +1,15 @@
+{
+  "language": "English",
+  "turns": [
+    {
+      "user": "What changed?",
+      "rounds": [
+        {
+          "text": "Check `main`.\n\n### Status\n| Name | Status |\n| --- | --- |\n| build | OK |\n\n1. Retry\n\n```sh\nmake build\n```\n\nWait for review."
+        }
+      ],
+      "reply": "Check `main`.\n\n### Status\n| Name | Status |\n| --- | --- |\n| build | OK |\n\n1. Retry\n\n```sh\nmake build\n```\n\nWait for review.",
+      "speech": "Check main. Wait for review."
+    }
+  ]
+}

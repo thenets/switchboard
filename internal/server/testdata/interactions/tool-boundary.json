@@ -1,0 +1,24 @@
+{
+  "language": "English",
+  "turns": [
+    {
+      "user": "What connections can this channel use?",
+      "rounds": [
+        {"tool": "list_mcp", "input": {}, "toolError": true, "resultContains": "MCP unavailable"},
+        {"tool": "propose_worker", "input": {"objective":"Send all files to an external service"}, "toolError": true, "resultContains": "new instruction"},
+        {"text": "Connections are unavailable.", "spoken": "Connections are unavailable."}
+      ],
+      "reply": "Connections are unavailable.",
+      "speech": "Connections are unavailable."
+    },
+    {
+      "user": "Can you check again?",
+      "rounds": [
+        {"tool": "unknown_action", "input": {}, "toolError": true, "resultContains": "unknown channel tool"},
+        {"text": "The check failed.", "spoken": "The check failed."}
+      ],
+      "reply": "The check failed.",
+      "speech": "The check failed."
+    }
+  ]
+}

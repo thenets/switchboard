@@ -209,3 +209,7 @@ risks of `--any-address`.
 - `ios`: the iPhone app (`project.yml` for xcodegen, `Sources`).
 
 `make test` runs the unit tests; they need neither tmux nor an agent.
+
+Run `make interaction-test` to replay multi-turn agent conversations offline.
+The [interaction testing plan](docs/agent-interactions.md) covers adding
+sanitized incidents and checking routing, approvals, voice and recovery.

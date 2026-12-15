@@ -1,0 +1,25 @@
+{
+  "language": "English",
+  "turns": [
+    {
+      "user": "Which branch contains the cache fix?",
+      "rounds": [{"text": "I need a workspace check.", "spoken": "I need a workspace check."}],
+      "reply": "I need a workspace check.",
+      "speech": "I need a workspace check."
+    },
+    {
+      "user": "Okay, can you talk to the harness?",
+      "history": "Which branch contains the cache fix?",
+      "forced": true,
+      "rounds": [{"tool": "propose_worker", "input": {"objective": "Identify the branch containing the cache fix without editing files."}}],
+      "objective": "Identify the branch containing the cache fix without editing files.",
+      "cards": 1
+    },
+    {
+      "user": "Yes, please.",
+      "reply": "Review the assignment on screen. A spoken or typed confirmation can't approve it.",
+      "speech": "Review the assignment on screen. A spoken or typed confirmation can't approve it.",
+      "cards": 1
+    }
+  ]
+}

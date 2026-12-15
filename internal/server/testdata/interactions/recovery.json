@@ -1,0 +1,13 @@
+{
+  "language": "Portuguese",
+  "turns": [
+    {"user": "Quais são as tarefas?", "rounds": [{"failure": true}], "failed": true, "reports": 1},
+    {
+      "user": "Mostre as tarefas.",
+      "rounds": [{"tool": "list_tasks", "input": {}}, {"text": "Nenhuma tarefa.", "spoken": "Nenhuma tarefa."}],
+      "reply": "Nenhuma tarefa.",
+      "speech": "Nenhuma tarefa.",
+      "reports": 1
+    }
+  ]
+}

@@ -1,4 +1,4 @@
-.PHONY: build test ci main-test fmt-check agent-images sb-node machines-test version
+.PHONY: build test interaction-test ci main-test fmt-check agent-images sb-node machines-test version
 
 # Version stamping (internal/version, docs/production.md §1). Every Go
 # binary built here carries the same three values:
@@ -37,6 +37,11 @@ version:
 test:
 	go vet ./...
 	go test ./...
+
+# Offline conversation replays plus adjacent approval, recovery and delivery checks.
+# Keep the explicit skip even on developer hosts configured for live smoke tests.
+interaction-test: main-test
+	go test -count=1 -v ./internal/server -skip 'Live' -run '^Test(AgentInteraction|ChannelAssistant|ChannelDelegation|MainAssignment|MainFreshAssignment|MainCodexWorker|MainFallback|MainContinuity|MCPAssistant|BugReports|SpokenGoodbye|VoiceCallEnd)'
 
 # ci: the checks .forgejo/workflows/ci.yml runs on every push to main, to
 # run here before pushing. The iOS app is not in it (docs/production.md,
