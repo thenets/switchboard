@@ -12,7 +12,7 @@ final class MCPServersTests: XCTestCase {
         XCTAssertTrue(server.allowsPrivateHost)
         XCTAssertEqual(server.status, "Authorization needed")
         XCTAssertTrue(server.channelIDs.isEmpty)
-        XCTAssertTrue(server.automaticTools.isEmpty)
+        XCTAssertFalse(server.usesSelectedToolApprovals)
     }
 
     func testOAuthSecretRequiresAClientAndTrustedHTTPSIssuer() throws {
