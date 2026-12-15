@@ -50,9 +50,22 @@ final class FakeMouth: Mouth {
     private(set) var said: [String] = []
     private(set) var cues: [Cue] = []
     var holdSentCue = false
+    var holdSpeech = false
     private var sentCue: CheckedContinuation<Void, Never>?
-    func say(_ text: String) async { said.append(text); await Task.yield() }
-    func stop() { releaseSentCue() }
+    private var speech: CheckedContinuation<Void, Never>?
+    func say(_ text: String) async {
+        said.append(text)
+        if holdSpeech {
+            await withCheckedContinuation { speech = $0 }
+        } else {
+            await Task.yield()
+        }
+    }
+    func stop() {
+        releaseSentCue()
+        speech?.resume()
+        speech = nil
+    }
     func cue(_ cue: Cue) async {
         cues.append(cue)
         if cue == .sent && holdSentCue {
@@ -67,6 +80,7 @@ final class FakeMouth: Mouth {
 
 @MainActor
 final class FakeLine: Line {
+    var allowsConcurrentTurns = false
     private(set) var sent: [String] = []
     /// Each sent turn's `interrupted`.
     private(set) var interrupted: [Bool] = []
@@ -124,6 +138,24 @@ final class CallTests: XCTestCase {
             try? await Task.sleep(for: .milliseconds(5))
         }
         XCTFail("timed out waiting for: \(what) (phase \(call.phase), said \(mouth.said), sent \(line.sent))")
+    }
+
+    func testChannelFollowupAndWorkerAnswerIndependently() async {
+        line.allowsConcurrentTurns = true
+        call.start()
+        await until("listening") { [self] in ear.parkedNow }
+        ear.say("Run the tests")
+        await until("listening during work") { [self] in ear.parkedNow && line.sent.count == 1 }
+        line.push(.taskOpened(task: "t1"))
+        ear.say("List the tasks")
+        await until("second turn") { [self] in ear.parkedNow && line.sent.count == 2 }
+        XCTAssertEqual(call.pendingChannelTurns, 2)
+        line.push(.reply(task: "t2", text: "Two tasks."))
+        await until("side reply") { [self] in ear.parkedNow && mouth.said == ["Two tasks."] }
+        XCTAssertEqual(call.pendingChannelTurns, 1)
+        line.push(.reply(task: "t1", text: "Tests passed."))
+        line.push(.reply(task: "t1", text: "Tests passed."))
+        await until("worker result") { [self] in ear.parkedNow && mouth.said == ["Two tasks.", "Tests passed."] }
     }
 
     func testTwoTurnConversation() async {
@@ -315,21 +347,57 @@ final class CallTests: XCTestCase {
         XCTAssertEqual(line.sent, [], "the answer is never sent to the main session")
     }
 
-    func testOnlyExactWordsApprove() async {
+    func testAmbiguousApprovalStaysOutOfDispatch() async {
         call.start()
         await until("listening") { [self] in ear.parkedNow }
         line.push(.startPending(CallRequest(session: "s1", name: "w", agent: "opencode", folder: "w")))
         await until("asked") { [self] in mouth.said.count == 1 && ear.parkedNow }
-        // Not a decision on the phone: it goes to the main session as a turn
-        // (the server judges short approvals from the words, stop.go).
-        ear.say("yes sure")
-        await until("sent") { [self] in line.sent == ["yes sure"] }
+        ear.say("Yes, please")
+        await until("review reminder") { [self] in ear.parkedNow && mouth.said.last == "Review the pending approval on screen." }
+        ear.say("Sim, por favor")
+        await until("second reminder") { [self] in ear.parkedNow && mouth.said.count == 3 }
+        ear.say("Allow 2")
+        await until("numbered response stays on screen") { [self] in ear.parkedNow && mouth.said.count == 4 }
         XCTAssertTrue(line.answers.isEmpty)
-        line.push(.reply(task: "t1", text: "Okay."))
-        await until("back to listening") { [self] in ear.parkedNow && mouth.said.last == "Okay." }
-        // Not asked again.
-        try? await Task.sleep(for: .milliseconds(50))
-        XCTAssertEqual(mouth.said.count, 2)
+        XCTAssertTrue(line.sent.isEmpty)
+    }
+
+    func testStaleApprovalDoesNotAnswerTheNextRequest() async {
+        let first = CallRequest(session: "s1", name: "first", agent: "codex", folder: "first")
+        let second = CallRequest(session: "s2", name: "second", agent: "codex", folder: "second")
+        call.start()
+        await until("listening") { [self] in ear.parkedNow }
+        call.handle(.starts([first, second]))
+        await until("first request") { [self] in ear.parkedNow && mouth.said.last?.contains("first") == true }
+        ear.say("Allow")
+        call.handle(.starts([second]))
+        await until("second request") { [self] in ear.parkedNow && mouth.said.last?.contains("second") == true }
+        XCTAssertTrue(line.answers.isEmpty)
+        XCTAssertTrue(line.sent.isEmpty)
+        ear.say("Deny")
+        await until("second request denied") { [self] in line.answers.count == 1 }
+        XCTAssertEqual(line.answers.first?.0, "s2")
+        XCTAssertEqual(line.answers.first?.1, false)
+    }
+
+    func testChannelDelegationRequiresTheScreen() async {
+        line.allowsConcurrentTurns = true
+        let request = ActionRequest(id: "a1", kind: "channel.delegate", target: "t1", label: "codex",
+                                    title: "Send to codex in #docs?", detail: "Fix the docs.", why: nil,
+                                    asked: nil, channel: "docs")
+        call.start()
+        await until("listening") { [self] in ear.parkedNow }
+        call.handle(.channelApprovals([request]))
+        call.handle(.ack(task: "t1", text: "Review the delegation on screen."))
+        await until("screen reminder") { [self] in ear.parkedNow && mouth.said == ["Review the delegation on screen."] }
+        ear.say("Allow")
+        await until("approval redirected to the screen") { [self] in ear.parkedNow && mouth.said.count == 2 }
+        XCTAssertTrue(line.answers.isEmpty)
+        XCTAssertTrue(line.sent.isEmpty)
+        call.handle(.channelApprovals([]))
+        call.handle(.reply(task: "t1", text: "Updated the docs."))
+        await until("worker result") { [self] in ear.parkedNow && mouth.said.last == "Updated the docs." }
+        XCTAssertFalse(mouth.said.contains { $0.contains("Say allow") })
     }
 
     /// TN-495: what he says while a start waits for approval is his turn,
@@ -412,6 +480,40 @@ final class CallTests: XCTestCase {
         XCTAssertEqual(mouth.said, ["Ending the call."])
     }
 
+    func testNaturalEndPhraseInterruptsAReply() async {
+        mouth.holdSpeech = true
+        call.start()
+        await until("listening") { [self] in ear.parkedNow }
+        line.push(.reply(task: "t1", text: "A reply being read."))
+        await until("speaking") { [self] in call.phase == .speaking && mouth.said.count == 1 }
+        mouth.holdSpeech = false
+        call.bargeIn()
+        await until("listening after interruption") { [self] in ear.parkedNow }
+        ear.say("Okay, that's fine, we can finish the call.")
+        await until("ended") { [self] in call.phase == .ended }
+        XCTAssertEqual(line.sent, [])
+        XCTAssertEqual(mouth.said, ["A reply being read.", "Ending the call."])
+    }
+
+    func testAmbiguousEndPhraseDuringApprovalAsksForAnExplicitHangup() async {
+        call.start()
+        await until("listening") { [self] in ear.parkedNow }
+        line.push(.startPending(CallRequest(session: "s1", name: "api", agent: "claude", folder: "api")))
+        await until("approval question") { [self] in call.phase == .asking && ear.parkedNow }
+        ear.say("No, it is fine that we can’t finish the call.")
+        await until("clarified and listening") { [self] in
+            mouth.said.last?.hasPrefix("Did you mean to end the call?") == true && ear.parkedNow
+        }
+        XCTAssertEqual(call.phase, .listening)
+        XCTAssertTrue(line.answers.isEmpty)
+        XCTAssertTrue(line.sent.isEmpty)
+        ear.say("Tudo bem, podemos encerrar a chamada.")
+        await until("ended on explicit request") { [self] in call.phase == .ended }
+        XCTAssertEqual(mouth.said.last, "Ending the call.")
+        XCTAssertTrue(line.answers.isEmpty)
+        XCTAssertTrue(line.sent.isEmpty)
+    }
+
     func testSilenceKeepsTheCallOpenUntilTheIdleLimit() async {
         ear.script = [.silence, .silence]
         call.start()
@@ -441,10 +543,28 @@ final class CallTests: XCTestCase {
         XCTAssertEqual(CallController.decision("Permitir"), true)
         XCTAssertEqual(CallController.decision("permito"), true)
         XCTAssertNil(CallController.decision("yes"))
+        XCTAssertNil(CallController.decision("allow 2"))
         XCTAssertNil(CallController.decision("approve the thing"))
+        for response in ["Please.", "Por favor.", "Yes, please", "yes sure", "go ahead and do it", "Sim, por favor!", "Não, obrigado", "Pode fazer", "approve all"] {
+            XCTAssertTrue(CallController.isApprovalResponse(response), response)
+        }
+        XCTAssertFalse(CallController.isApprovalResponse("Yes, what are the next steps?"))
+        XCTAssertFalse(CallController.isApprovalResponse("Allow me to explain"))
         XCTAssertTrue(CallController.isEndPhrase("End call."))
         XCTAssertTrue(CallController.isEndPhrase("Desligar"))
         XCTAssertFalse(CallController.isEndPhrase("end the build call"))
+        for request in ["No, that's fine, thank you. Let’s finish the call.", "No, it is fine that we can finish the call.",
+                        "Could you hang up, please?", "Não, tudo bem. Vamos encerrar a ligação, por favor."] {
+            XCTAssertTrue(CallController.isEndPhrase(request), request)
+        }
+        for phrase in ["Okay, that's fine, thank you.", "Thank you.", "No end the call.", "Don't hang up.",
+                       "We can finish the call, no.", "We can finish the call when the tests pass.",
+                       "Não podemos terminar a chamada.", "Vamos encerrar a ligação com o cliente."] {
+            XCTAssertFalse(CallController.isEndPhrase(phrase), phrase)
+        }
+        XCTAssertNotNil(CallController.callEndClarification("Okay, we can't end the call, thank you."))
+        XCTAssertNotNil(CallController.callEndClarification("Não podemos encerrar a ligação."))
+        XCTAssertNil(CallController.callEndClarification("We can't finish the call until tomorrow."))
     }
 }
 

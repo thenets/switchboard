@@ -90,7 +90,8 @@ final class Voice {
 
     /// `hints`: the target's word list (VocabCache.beginListen), given to
     /// the recognizer as contextual strings.
-    func startListening(api: API? = nil, hints: [String] = []) async {
+    func startListening(api: API? = nil, target: VocabTarget? = nil, phoneRetry: Bool = false) async {
+        let hints = target.map { VocabCache.shared.beginListen($0, source: api) } ?? []
         Diag.log("dict.tap", ["state": "\(state)"])
         guard state == .idle else { Diag.log("dict.ignored", ["reason": "not_idle", "state": "\(state)"]); return }
         problem = nil
@@ -122,10 +123,25 @@ final class Voice {
         }
         do {
             let session = AVAudioSession.sharedInstance()
-            try session.setCategory(.playAndRecord, mode: .measurement,
-                                    options: [.defaultToSpeaker, .allowBluetoothHFP])
+            let choice: MicrophoneChoice = phoneRetry ? .phone : .saved
+            let options: AVAudioSession.CategoryOptions = choice == .automatic
+                ? [.defaultToSpeaker, .allowBluetoothHFP]
+                : choice.plan(echoCancel: false, inputs: [], outputs: []).options
+            try session.setCategory(.playAndRecord, mode: .measurement, options: options)
             try session.setActive(true, options: .notifyOthersOnDeactivation)
             audioSessionActive = true
+            if let port = choice.port {
+                let ports = session.availableInputs ?? []
+                let preferred = ports.first { $0.portType == port }
+                guard let mic = preferred ?? ports.first(where: { $0.portType == .builtInMic }) else {
+                    throw APIError(message: "No microphone available.")
+                }
+                try session.setPreferredInput(mic)
+                if phoneRetry { problem = "No sound from Bluetooth. Please repeat into the iPhone mic." }
+                else if preferred == nil { problem = "Selected microphone unavailable. Using the iPhone mic." }
+            } else {
+                try session.setPreferredInput(nil)
+            }
 
             let input = engine.inputNode
             let format = input.outputFormat(forBus: 0)
@@ -137,12 +153,12 @@ final class Voice {
 
             let req = SFSpeechAudioBufferRecognitionRequest()
             req.shouldReportPartialResults = true
-            req.requiresOnDeviceRecognition = onDevice // audio stays on the phone
+            req.requiresOnDeviceRecognition = onDevice // Apple live recognition, independent of host finalization
             req.addsPunctuation = true
             if !hints.isEmpty { req.contextualStrings = hints }
             request = req
             let languageID = locale.identifier.replacingOccurrences(of: "_", with: "-")
-            let host = api.flatMap { HostRecognition.enabled(api: $0, locale: languageID, hints: hints) }
+            let host = api.flatMap { HostRecognition.enabled(api: $0, locale: languageID, hints: hints, target: target) }
             self.host = host
 
             level.reset()
@@ -155,7 +171,7 @@ final class Voice {
             Diag.log("dict.start", ["on_device": onDevice, "language": language, "session": Diag.session(),
                                     "hints": hints.count])
             lastHeard = Date()
-            watchForPause(id: id)
+            watchForPause(id: id, api: api, target: target, phoneRetry: phoneRetry)
             task = Self.recognize(rec, req) { [weak self] text, done, failure in
                 Task { @MainActor in self?.heard(text, done: done, failure: failure, id: id) }
             }
@@ -193,19 +209,23 @@ final class Voice {
         deactivateAudioSession()
         let fallback = transcript
         var text = fallback
+        if !fallback.isEmpty { problem = nil }
         if let host {
             let finish = Task {
                 guard !Task.isCancelled else { return fallback }
-                return await host.finish(fallback: fallback)
+                return await host.finish(fallback: fallback) { [weak self] in
+                    guard self?.recordingID == id else { return }
+                    self?.problem = HostRecognition.fallbackMessage
+                }
             }
             hostFinish = finish
             text = await finish.value
             guard recordingID == id else { return nil }
         }
-        if !text.isEmpty { problem = nil }
+        if text.isEmpty && problem == nil { problem = "No speech detected. Please try again." }
         resetListening()
         Diag.log("dict.result", [:], text: text)
-        return text
+        return text.isEmpty ? nil : text
     }
 
     func cancelListening() {
@@ -217,7 +237,7 @@ final class Voice {
 
     /// Partial results arrive as words are recognised, so the time since the
     /// transcript last changed is the time since the last word.
-    private func watchForPause(id: UUID) {
+    private func watchForPause(id: UUID, api: API?, target: VocabTarget?, phoneRetry: Bool) {
         pauseWatch?.cancel()
         let started = Date()
         pauseWatch = Task { [weak self] in
@@ -225,8 +245,24 @@ final class Voice {
                 try? await Task.sleep(for: .milliseconds(250))
                 guard !Task.isCancelled, let self, self.recordingID == id, self.state == .listening else { return }
                 let quiet = Date().timeIntervalSince(self.lastHeard)
-                if !self.transcript.isEmpty && quiet >= Self.pauseToSend
-                    || self.transcript.isEmpty && Date().timeIntervalSince(started) >= Self.giveUpAfter {
+                let elapsed = Date().timeIntervalSince(started)
+                if self.transcript.isEmpty {
+                    if !phoneRetry, elapsed >= 3, !self.level.hasSignal,
+                       AVAudioSession.sharedInstance().currentRoute.inputs.contains(where: { $0.portType == .bluetoothHFP }) {
+                        Diag.log("dict.mic_fallback")
+                        self.pauseWatch = nil
+                        self.resetListening()
+                        await self.startListening(api: api, target: target, phoneRetry: true)
+                        return
+                    }
+                    if self.appleDone || elapsed >= Self.giveUpAfter {
+                        Diag.log("dict.empty", ["signal": self.level.hasSignal])
+                        self.pauseWatch = nil
+                        self.resetListening()
+                        if self.problem == nil || phoneRetry { self.problem = "No speech detected. Check your microphone and try again." }
+                        return
+                    }
+                } else if quiet >= Self.pauseToSend {
                     Diag.log("dict.pause", ["heard": !self.transcript.isEmpty])
                     self.pauseWatch = nil
                     await self.onPause?()
@@ -240,10 +276,11 @@ final class Voice {
         guard recordingID == id, !appleDone else { return }
         if let text, !text.isEmpty, text != transcript {
             transcript = text
+            problem = nil
             lastHeard = Date()
         }
         if let failure { Diag.log("dict.error", ["error": failure, "heard": !transcript.isEmpty, "state": "\(state)"]) }
-        if let failure, transcript.isEmpty, state == .finishing {
+        if let failure, transcript.isEmpty {
             problem = "Didn't catch that (\(failure))."
         }
         if done {

@@ -8,6 +8,7 @@ final class HostRecognition {
     static let settingKey = "hostRecognition"
     private let clip = RecognitionClip()
     private let api: API
+    private let target: VocabTarget?
     private let locale: String
     private let hints: [String]
 
@@ -21,10 +22,10 @@ final class HostRecognition {
         let text: String
     }
 
-    static func enabled(api: API, locale: String, hints: [String]) -> HostRecognition? {
+    static func enabled(api: API, locale: String, hints: [String], target: VocabTarget?) -> HostRecognition? {
         guard UserDefaults.standard.bool(forKey: settingKey),
               let language = supportedLocale(locale) else { return nil }
-        return HostRecognition(api: api, locale: language, hints: hints)
+        return HostRecognition(api: api, locale: language, hints: hints, target: target)
     }
 
     static func supportedLocale(_ identifier: String) -> String? {
@@ -35,8 +36,9 @@ final class HostRecognition {
         }
     }
 
-    private init(api: API, locale: String, hints: [String]) {
+    private init(api: API, locale: String, hints: [String], target: VocabTarget?) {
         self.api = api
+        self.target = target
         self.locale = locale
         self.hints = Array(hints.filter { $0.utf8.count <= 256 }.prefix(100))
         Task {
@@ -57,27 +59,34 @@ final class HostRecognition {
         return text
     }
 
-    func finish(fallback: String) async -> String {
-        guard !Task.isCancelled, !fallback.isEmpty else { return fallback }
+    static let fallbackMessage = "Host recognition unavailable. Using the iPhone transcript."
+
+    func finish(fallback: String, onFallback: () -> Void) async -> String {
+        guard UserDefaults.standard.bool(forKey: Self.settingKey), !Task.isCancelled, !fallback.isEmpty else { return fallback }
         let start = Date()
         guard let pcm = await Task.detached(priority: .userInitiated, operation: { [clip] in
             clip.pcm()
         }).value, !Task.isCancelled else {
+            if !Task.isCancelled { onFallback() }
             Diag.log("asr.host_fallback", ["reason": "capture"])
             return fallback
         }
         do {
             let body = Request(locale: locale, hints: hints, pcm: pcm)
-            let response: Response = try await api.call("POST", "/asr", body: body, timeout: 3)
+            let path = target.map { "/asr?" + $0.recognitionQuery } ?? "/asr"
+            let response: Response = try await api.call("POST", path, body: body, timeout: 3)
             try Task.checkCancellation()
             let chosen = Self.select(response.text, fallback: fallback)
-            let accepted = !response.text.isEmpty && chosen == response.text
+            let candidate = response.text.trimmingCharacters(in: .whitespacesAndNewlines)
+            let accepted = !candidate.isEmpty && chosen == candidate
+            if !accepted { onFallback() }
             Diag.log(accepted ? "asr.host_success" : "asr.host_fallback",
                      ["reason": accepted ? "recognized" : "rejected", "locale": locale,
                       "ms": Int(Date().timeIntervalSince(start) * 1000), "hints": hints.count])
             return chosen
         } catch {
             if !Task.isCancelled {
+                onFallback()
                 Diag.log("asr.host_fallback", ["reason": "request", "status": (error as? APIError)?.status ?? 0])
             }
             return fallback

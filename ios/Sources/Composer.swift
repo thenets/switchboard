@@ -192,6 +192,11 @@ struct Composer: View {
     @State private var demoWords = ""
     #endif
 
+    private var liveCaption: String? {
+        guard let callCaption, let count = voiceMode.call?.pendingChannelTurns, count > 0 else { return callCaption }
+        return "\(callCaption) · \(count) pending"
+    }
+
     var body: some View {
         VStack(spacing: 0) {
             if let error = error ?? voice.problem ?? voiceMode.shownProblem {
@@ -202,7 +207,7 @@ struct Composer: View {
                     .padding(.horizontal, 8).padding(.bottom, 8)
             }
             if conversation {
-                VoiceOrb(mood: orbMood, heard: heardWords, loudness: orbLoudness, destination: callCaption)
+                VoiceOrb(mood: orbMood, heard: heardWords, loudness: orbLoudness, destination: liveCaption)
                     .transition(VoiceOrb.exit)
             }
             ComposerGlassContainer {
@@ -255,7 +260,7 @@ struct Composer: View {
         .task {
             if ProcessInfo.processInfo.environment["SB_CALL"] == "1" { await startConversation() }
         }
-        .onAppear { voice.onPause = { await dictationPaused() } }
+        .onAppear { voice.onPause = { dictationPaused() } }
         .onDisappear {
             cancelDictation()
             voice.onPause = nil
@@ -593,12 +598,13 @@ struct Composer: View {
         beforeDictation = draft
         wave.reset()
         wave.level = voice.level
-        await voice.startListening(api: api, hints: VocabCache.shared.beginListen(vocabTarget, source: api))
+        await voice.startListening(api: api, target: vocabTarget)
     }
 
     /// The word list this composer's dictation uses: its channel's, its
     /// session's, or the main session's.
     private var vocabTarget: VocabTarget {
+        if case let .to(destination) = call { return destination.recognitionTarget }
         if let channelID { return .channel(channelID) }
         return .session(sessionID ?? mainID ?? "main")
     }
@@ -615,12 +621,9 @@ struct Composer: View {
         draft = join(beforeDictation, said)
     }
 
-    private func dictationPaused() async {
-        if voice.transcript.isEmpty {
-            cancelDictation()
-        } else {
-            await stopDictation()
-        }
+    // Leave deliberate pauses in the same draft until Stop or Send.
+    private func dictationPaused() {
+        if voice.transcript.isEmpty { cancelDictation() }
     }
 
     @discardableResult

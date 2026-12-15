@@ -61,6 +61,66 @@ final class FakeAudioSession: AudioSessionControl {
 }
 
 final class AudioRouteTests: XCTestCase {
+    @MainActor
+    func testSilentHeadsetRetriesOnPhoneAndKeepsBluetoothOutput() async throws {
+        let session = FakeAudioSession()
+        session.earbuds = .hfp
+        let router = AudioRouter(session: session, echoCancel: true)
+        _ = try router.start()
+        XCTAssertEqual(session.preferredInputPort, .bluetoothHFP)
+        try router.usePhoneMic()
+        router.routeChanged(.categoryChange)
+        try router.configure(activate: true, trigger: "recover")
+        XCTAssertEqual(session.preferredInputPort, .builtInMic)
+        XCTAssertEqual(session.outputPorts, [.bluetoothA2DP])
+        XCTAssertEqual(router.plan?.voiceProcessing, false)
+    }
+
+    @MainActor
+    func testChoosePhoneThenBluetoothWithoutBargeInAndRecoverFromDisconnect() async throws {
+        let session = FakeAudioSession()
+        session.earbuds = .hfp
+        let router = AudioRouter(session: session, echoCancel: false, choice: .phone)
+        _ = try router.start()
+        XCTAssertEqual(session.preferredInputPort, .builtInMic)
+        XCTAssertEqual(session.outputPorts, [.bluetoothA2DP])
+        try router.select(.bluetooth)
+        XCTAssertEqual(session.preferredInputPort, .bluetoothHFP)
+        XCTAssertEqual(router.plan?.voiceProcessing, false)
+        session.earbuds = nil
+        router.routeChanged(.oldDeviceUnavailable)
+        XCTAssertEqual(session.preferredInputPort, .builtInMic)
+        session.earbuds = .hfp
+        router.routeChanged(.newDeviceAvailable)
+        XCTAssertEqual(session.preferredInputPort, .bluetoothHFP)
+        try router.select(.automatic)
+        XCTAssertEqual(session.preferredInputPort, .builtInMic)
+    }
+
+    @MainActor
+    func testExplicitChoiceOverridesSilentHeadsetFallback() async throws {
+        let session = FakeAudioSession()
+        session.earbuds = .hfp
+        let router = AudioRouter(session: session, echoCancel: true)
+        _ = try router.start()
+        try router.usePhoneMic()
+        try router.select(.bluetooth)
+        XCTAssertFalse(router.phoneFallback)
+        XCTAssertEqual(session.preferredInputPort, .bluetoothHFP)
+        XCTAssertEqual(router.plan?.voiceProcessing, true)
+        try router.select(.phone)
+        XCTAssertEqual(session.preferredInputPort, .builtInMic)
+        XCTAssertEqual(router.plan?.voiceProcessing, false)
+    }
+
+    func testSpecificExternalInputWins() {
+        let ports: [AVAudioSession.Port] = [.builtInMic, .bluetoothHFP, .headsetMic, .usbAudio]
+        for choice in [MicrophoneChoice.wired, .usb, .bluetooth, .phone] {
+            let plan = choice.plan(echoCancel: true, inputs: ports, outputs: [.bluetoothA2DP])
+            XCTAssertEqual(plan.preferredInput, choice.port)
+        }
+    }
+
     // MARK: the decision
 
     /// The bug: Bluetooth earbuds connected (they offer HFP and A2DP), barge-in

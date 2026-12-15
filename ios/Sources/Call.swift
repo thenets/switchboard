@@ -50,6 +50,8 @@ enum LineEvent: Equatable, Sendable {
     case mainBusy(Bool)
     case permissions([AgentSession])
     case projectApprovals([ActionRequest])
+    case channelApprovals([ActionRequest])
+    case starts([CallRequest])
     case startPending(CallRequest)
     case startResolved(session: String)
     case connected(Bool)
@@ -90,12 +92,17 @@ struct CallRequest: Equatable, Sendable {
 }
 
 @MainActor protocol Line: AnyObject {
+    var allowsConcurrentTurns: Bool { get }
     func events() -> AsyncStream<LineEvent>
     /// Sends what Luiz said; returns the new task's id. `interrupted`: the
     /// turn he began by talking over a reply (the server tells the main
     /// session the replies to his earlier messages weren't read aloud).
     func send(_ text: String, interrupted: Bool) async throws -> String
     func answer(_ request: CallRequest, allow: Bool) async throws
+}
+
+extension Line {
+    var allowsConcurrentTurns: Bool { false }
 }
 
 @MainActor @Observable
@@ -110,6 +117,7 @@ final class CallController {
     /// Live words while Luiz speaks.
     private(set) var partial = ""
     private(set) var lastSaid = ""
+    private(set) var replyNumber = 0
     private(set) var lastReply = ""
     private(set) var problem: String?
     private(set) var online = false
@@ -168,6 +176,8 @@ final class CallController {
     var jobLimit: TimeInterval = 1800
     private var mainBusy = false
     private var requests: [CallRequest] = []
+    private var screenApprovals: Set<String> = []
+    private var refreshingApprovals = false
     private var askedRequests: Set<String> = []
     /// The request `ask()` is asking about now.
     private var askingNow: String?
@@ -191,8 +201,10 @@ final class CallController {
     /// the main session is busy with no acknowledged job (pacing: after an
     /// acknowledgment he may talk while the machine works).
     var working: Bool {
-        (inFlight > 0 && !ackedInFlight) || !openTasks.subtracting(acked).isEmpty || (mainBusy && activeJobs == 0)
+        (inFlight > 0 && !ackedInFlight) || (!line.allowsConcurrentTurns && !openTasks.subtracting(acked).isEmpty) || (mainBusy && activeJobs == 0)
     }
+
+    var pendingChannelTurns: Int { line.allowsConcurrentTurns ? openTasks.count : 0 }
 
     /// Turns being sent (the POST in flight), and whether an
     /// acknowledgment for one of them came already.
@@ -254,10 +266,14 @@ final class CallController {
         toSay.removeAll()
         spokenTasks.formUnion(closedWithoutReply)
         closedWithoutReply.removeAll()
-        spokenTasks.formUnion(sentTasks)
-        spokenTasks.formUnion(openTasks)
-        staleTasks.formUnion(sentTasks)
-        staleTasks.formUnion(openTasks)
+        // Cutting a channel answer must not discard an unrelated worker's
+        // eventual result. Completed replies are already in spokenTasks.
+        if !line.allowsConcurrentTurns {
+            spokenTasks.formUnion(sentTasks)
+            spokenTasks.formUnion(openTasks)
+            staleTasks.formUnion(sentTasks)
+            staleTasks.formUnion(openTasks)
+        }
         cuts += 1
         interrupting = true
         bargedIn = true
@@ -315,7 +331,8 @@ final class CallController {
             // The answer supersedes queued updates, and its own
             // acknowledgment if that hasn't been said yet.
             toSay.removeAll { $0.kind == .progress || ($0.kind == .ack && $0.task == task) }
-            let about = Self.mentionsApproval(text) ? Set(requests.filter { $0.permission == nil }.map(\.session)) : []
+            let about = Self.mentionsApproval(text)
+                ? Set(requests.filter { $0.permission == nil && $0.projectApproval == nil }.map(\.session)) : []
             toSay.append(Utterance(text: text, task: task, kind: .reply, aboutStarts: about))
             lastActivity = now()
         case let .ack(task, text):
@@ -375,6 +392,9 @@ final class CallController {
             }
         case let .projectApprovals(pending):
             let project = pending.count == 1 ? pending.first.flatMap { $0.isProjectPermission ? $0 : nil } : nil
+            screenApprovals = Set(pending.filter {
+                $0.isChannelDelegation || $0.isProjectReview || ($0.isProjectPermission && $0.id != project?.id)
+            }.map(\.id))
             for req in requests where req.projectApproval != nil && req.key != project?.id {
                 resolve(req.key)
             }
@@ -382,6 +402,14 @@ final class CallController {
                 requests.append(CallRequest(session: "", name: project.label, agent: "", folder: "",
                                             projectApproval: project))
             }
+        case let .channelApprovals(pending):
+            screenApprovals = Set(pending.filter(\.isChannelDelegation).map(\.id))
+        case let .starts(pending):
+            let keys = Set(pending.map(\.key))
+            for req in requests where req.permission == nil && req.projectApproval == nil && !keys.contains(req.key) {
+                resolve(req.key)
+            }
+            for req in pending where !requests.contains(where: { $0.key == req.key }) { requests.append(req) }
         case let .startPending(req):
             if !requests.contains(where: { $0.key == req.key }) { requests.append(req) }
         case let .startResolved(session):
@@ -391,6 +419,10 @@ final class CallController {
             online = up
             problem = up ? nil : "Reconnecting to the server…"
             hearingProblem = false
+            refreshingApprovals = !up
+            if !up {
+                for req in requests { resolve(req.key) }
+            }
         case let .goodbye(task):
             // Its line came first (`speak`), so it is queued already.
             closing = true
@@ -455,6 +487,10 @@ final class CallController {
         approveByVoice ? requests.first { !askedRequests.contains($0.key) && ($0.projectApproval == nil || requests.count == 1) } : nil
     }
 
+    private var hasApprovals: Bool { !requests.isEmpty || !screenApprovals.isEmpty || refreshingApprovals }
+
+    private static let reviewOnScreen = "Review the pending approval on screen."
+
     // MARK: the loop
 
     private func loop() async {
@@ -472,6 +508,7 @@ final class CallController {
                 let next = toSay.removeFirst()
                 let text = next.text
                 phase = .speaking
+                replyNumber &+= 1
                 lastReply = text
                 print("switchboard: call: saying \"\(text)\"")
                 var f: [String: any Sendable] = ["left": toSay.count, "kind": next.kind.rawValue]
@@ -517,6 +554,7 @@ final class CallController {
         }
         phase = .listening
         partial = ""
+        let hadApprovals = hasApprovals
         let heard = await ear.listen { [weak self] words in self?.partial = words }
         Diag.shared.heard(Diag.kind(heard), ["working": working, "queued": toSay.count, "idle_s": Int(now().timeIntervalSince(lastActivity))])
         partial = ""
@@ -530,15 +568,14 @@ final class CallController {
         switch heard {
         case let .said(text):
             lastActivity = now()
-            if Self.isEndPhrase(text) {
-                Diag.log("call.end", ["reason": "end_phrase"])
-                await mouth.say("Ending the call.")
-                end()
-                return
+            if await handleCallEnding(text) { return }
+            if (hadApprovals || hasApprovals) && Self.isApprovalResponse(text) {
+                await mouth.say(Self.reviewOnScreen)
+            } else {
+                await send(text)
             }
-            await send(text)
         case .silence:
-            if !working && toSay.isEmpty && activeJobs == 0 && now().timeIntervalSince(lastActivity) >= idleLimit {
+            if !working && (!line.allowsConcurrentTurns || openTasks.isEmpty) && toSay.isEmpty && activeJobs == 0 && now().timeIntervalSince(lastActivity) >= idleLimit {
                 Diag.log("call.end", ["reason": "idle_limit"])
                 await mouth.say("Ending the call.")
                 end()
@@ -548,17 +585,27 @@ final class CallController {
         }
     }
 
-    /// The microphone or the recognizer couldn't listen. Once could be a
-    /// blip; twice in a row is shown on the screen, with one problem tone,
-    /// so he knows it isn't hearing him. Each retry waits `retryDelay`, so a
-    /// broken recognizer is never asked again in a tight loop.
+    private func handleCallEnding(_ text: String) async -> Bool {
+        if Self.isEndPhrase(text) {
+            Diag.log("call.end", ["reason": "end_phrase"])
+            await mouth.say("Ending the call.")
+            end()
+            return true
+        }
+        if let question = Self.callEndClarification(text) {
+            toSay.insert(Utterance(text: question), at: 0)
+            listenNow = true
+            return true
+        }
+        return false
+    }
+
+    /// Show the first error immediately. Only repeated failures need a tone.
     private func failed(_ why: String) async {
         failures += 1
-        if failures == 2 {
-            problem = "Can't hear you: \(why)"
-            hearingProblem = true
-            await mouth.cue(.problem)
-        }
+        problem = "Can't hear you: \(why)"
+        hearingProblem = true
+        if failures == 2 { await mouth.cue(.problem) }
         try? await Task.sleep(for: retryDelay)
     }
 
@@ -588,7 +635,7 @@ final class CallController {
             do {
                 let task = try await line.send(text, interrupted: wasInterrupting)
                 sentTasks.insert(task)
-                if cuts != cutsBefore {
+                if cuts != cutsBefore && !line.allowsConcurrentTurns {
                     // He talked over a line while this was in flight: like
                     // every turn before the cut, its replies are stale.
                     spokenTasks.insert(task)
@@ -613,10 +660,9 @@ final class CallController {
         await mouth.cue(.sent)
     }
 
-    /// Answering a worker request by voice: only the exact words count here.
-    /// Anything else he says is his turn, sent to the main session like any
-    /// other (TN-495: a task given with the start was dropped); the server
-    /// still takes a short "allow" there as approval (stop.go).
+    /// Exact decision words can answer the request just read aloud. Short
+    /// ambiguous answers stay on the phone because dispatch can interpret
+    /// them as approvals. Other speech remains an ordinary turn.
     private func ask(_ req: CallRequest) async {
         askedRequests.insert(req.key)
         askingNow = req.key
@@ -638,26 +684,24 @@ final class CallController {
         Diag.shared.heard(Diag.kind(heard), ["asking": req.session], text: { if case let .said(t) = heard { t } else { nil } }())
         partial = ""
         guard phase != .ended else { return }
-        // Answered on the screen while he spoke (TN-497): nothing to say
-        // about it; a decision word is moot, anything else is his turn.
+        // The onscreen decision can arrive before recognition finishes.
         let open = requests.contains { $0.key == req.key }
         guard case let .said(text) = heard else {
             if heard == .silence, open { await mouth.say("I'll leave it on the screen.") }
             return
         }
         lastActivity = now()
-        if Self.isEndPhrase(text) {
-            Diag.log("call.end", ["reason": "end_phrase"])
-            await mouth.say("Ending the call.")
-            end()
-            return
-        }
+        if await handleCallEnding(text) { return }
         if let allow = Self.decision(text) {
             guard open else {
                 Diag.log("call.decision_moot", ["session": req.session])
                 return
             }
-            if req.projectApproval != nil && requests.count != 1 {
+            guard approveByVoice, !refreshingApprovals else {
+                await mouth.say(Self.reviewOnScreen)
+                return
+            }
+            if req.projectApproval != nil && (requests.count != 1 || !screenApprovals.isEmpty) {
                 await mouth.say("Several requests are waiting. Select the request on screen.")
                 return
             }
@@ -668,6 +712,10 @@ final class CallController {
             } catch {
                 await mouth.say("That didn't go through: \(error.localizedDescription)")
             }
+            return
+        }
+        if Self.isApprovalResponse(text) {
+            if open { await mouth.say(Self.reviewOnScreen) }
             return
         }
         await send(text)
@@ -696,8 +744,8 @@ final class CallController {
     nonisolated static func normalized(_ text: String) -> String {
         text.lowercased()
             .folding(options: .diacriticInsensitive, locale: nil)
-            .components(separatedBy: CharacterSet.letters.union(.whitespaces).inverted).joined()
-            .split(separator: " ").joined(separator: " ")
+            .components(separatedBy: CharacterSet.letters.inverted)
+            .filter { !$0.isEmpty }.joined(separator: " ")
     }
 
     /// The text talks about approving something ("tap Allow", "waiting
@@ -707,20 +755,89 @@ final class CallController {
         return !words.isDisjoint(with: ["allow", "approve", "approval", "approved", "aprovar", "aprovacao", "permitir"])
     }
 
+    private static func callWords(_ text: String) -> String {
+        normalized(text.components(separatedBy: CharacterSet(charactersIn: "'’‘`")).joined())
+    }
+
+    private static let callEndFiller =
+        "ok|okay|um|uh|well|so|alright|all right|thanks|thank you|thanks a lot|thank you so much|" +
+        "thats fine|thats ok|thats okay|its fine(?: that)?|it is fine(?: that)?|please|now|then|" +
+        "valeu|obrigado|obrigada|muito obrigado|muito obrigada|por favor|tudo bem(?: que)?|tudo certo|agora|entao"
+
+    private static let callEndCore =
+        "end call|hang up|encerrar chamada|desliga|" +
+        "(?:(?:lets|we can|you can|can you|could you) )?(?:(?:end|finish|stop|wrap up) (?:the|this) call|hang up)|" +
+        "(?:(?:vamos|podemos|pode) )?(?:(?:encerrar|terminar|desligar) a (?:chamada|ligacao)|encerrar|desligar)|" +
+        "(?:encerra|desliga)(?: a chamada)?"
+
+    private static let callEndPattern = callPattern(callEndCore)
+    private static let ambiguousCallEndEnglish = callPattern("we cant (?:(?:finish|end) (?:the|this) call|hang up)")
+    private static let ambiguousCallEndPortuguese = callPattern("nao podemos (?:(?:encerrar|terminar) a chamada|encerrar a ligacao)")
+
+    private static func callPattern(_ core: String) -> String {
+        "^(?:(?:\(callEndFiller)) )*(?:\(core))(?: (?:\(callEndFiller)))*$"
+    }
+
+    private static func callPhrase(_ text: String) -> String {
+        let boundaries = CharacterSet(charactersIn: ",.;:!?—–")
+        let clauses = text.components(separatedBy: boundaries).map(callWords).filter { !$0.isEmpty }
+        return clauses.drop(while: { $0 == "no" || $0 == "nao" }).joined(separator: " ")
+    }
+
     static func isEndPhrase(_ text: String) -> Bool {
-        ["end call", "end the call", "hang up", "encerrar", "encerrar chamada", "desligar", "desliga"]
-            .contains(normalized(text))
+        guard text.rangeOfCharacter(from: .decimalDigits) == nil else { return false }
+        return callPhrase(text).range(of: callEndPattern, options: .regularExpression) != nil
+    }
+
+    static func callEndClarification(_ text: String) -> String? {
+        guard text.rangeOfCharacter(from: .decimalDigits) == nil else { return nil }
+        let phrase = callPhrase(text)
+        if phrase.range(of: ambiguousCallEndEnglish, options: .regularExpression) != nil {
+            return "Did you mean to end the call? Say ‘end the call’ to hang up."
+        }
+        if phrase.range(of: ambiguousCallEndPortuguese, options: .regularExpression) != nil {
+            return "Você quis encerrar a chamada? Diga ‘encerrar a chamada’ para desligar."
+        }
+        return nil
     }
 
     /// true allow/approve, false deny, nil anything else. "Allow" is the
     /// word the main session and the prompt use (TN-497). Bare "yes"/"sim" don't
     /// count: too easy to pick up from the room.
     static func decision(_ text: String) -> Bool? {
-        switch normalized(text) {
+        guard text.rangeOfCharacter(from: .decimalDigits) == nil else { return nil }
+        return switch normalized(text) {
         case "allow", "allowed", "approve", "approved", "permitir", "permitido", "permito", "permite",
              "aprovar", "aprovado", "aprova", "aprovo": true
         case "deny", "denied", "negar", "nega", "negado", "nego": false
         default: nil
         }
+    }
+
+    static func isApprovalResponse(_ text: String) -> Bool {
+        if decision(text) != nil { return true }
+        let normalized = normalized(text)
+        if normalized.hasPrefix("approve request ") || normalized.hasPrefix("deny request ") { return true }
+        let filler: Set = ["please", "ok", "okay", "um", "uh", "oh", "well", "so", "just", "now", "then",
+                           "sure", "thanks", "thank", "you", "por", "favor", "gentileza", "obrigado", "obrigada", "agora"]
+        let tokens = normalized.split(separator: " ").map(String.init)
+        let words = tokens.filter { !filler.contains($0) }
+        if words.isEmpty { return !Set(tokens).isDisjoint(with: ["ok", "okay", "sure", "please", "favor", "gentileza"]) }
+        let phrase = words.joined(separator: " ")
+        if ["go ahead", "do it", "not", "never mind", "of course", "pode sim", "pode ser", "pode fazer",
+            "pode seguir", "pode ir", "pode mandar", "vai em frente", "em frente", "manda ver", "com certeza", "de acordo"].contains(phrase) {
+            return true
+        }
+        let decisions: Set = ["yes", "yeah", "yep", "confirm", "confirmed", "no", "nope", "reject", "decline", "cancel",
+                              "sim", "nao", "pode", "claro", "confirmo", "confirma", "confirmar", "aceito", "aceita",
+                              "autorizo", "autoriza", "autorizar", "beleza", "certo", "fechado", "recuso", "recusar"]
+        let objects: Set = ["all", "them", "it", "both", "everything", "these", "those", "the", "sessions", "close", "and",
+                            "stop", "do", "go", "ahead", "channel", "channels", "archive", "delete", "remove", "task",
+                            "tasks", "schedule", "schedules", "isso", "ele", "ela", "eles", "elas", "tudo", "todos",
+                            "todas", "o", "a", "os", "as", "canal", "canais", "sessao", "sessoes", "tarefa", "tarefas",
+                            "fechar", "fecha", "parar", "pare", "cancelar", "arquivar", "excluir", "deletar", "fazer"]
+        let cues = words.map { decision($0) != nil || decisions.contains($0) }
+        let phrases = zip(words, words.dropFirst()).contains { ["go ahead", "do it"].contains("\($0.0) \($0.1)") }
+        return (phrases || cues.contains(true)) && zip(words, cues).allSatisfy { objects.contains($0.0) || $0.1 }
     }
 }

@@ -14,6 +14,12 @@ enum CallTarget: Hashable, Sendable {
         }
     }
 
+    var recognitionTarget: VocabTarget {
+        var destination = vocab
+        if case let .task(plan, _) = self { destination.plan = plan }
+        return destination
+    }
+
     var diagnostics: [String: any Sendable] {
         switch self {
         case let .main(session): ["route": "main", "session": session]
@@ -32,6 +38,12 @@ enum CallTarget: Hashable, Sendable {
 final class ServerLine: Line {
     let api: API
     private(set) var target: CallTarget
+    var allowsConcurrentTurns: Bool {
+        switch target {
+        case .channel, .task: true
+        case .main: false
+        }
+    }
     /// The main session's id when the call targets Everything.
     var mainID: String {
         if case let .main(id) = target { return id }
@@ -115,6 +127,7 @@ final class ServerLine: Line {
 
     func answer(_ request: CallRequest, allow: Bool) async throws {
         if let project = request.projectApproval {
+            guard project.isProjectPermission else { throw APIError(message: "Review this request on screen.") }
             try await api.answerRequest(project.id, allow: allow, voice: true)
             return
         }
@@ -130,6 +143,14 @@ final class ServerLine: Line {
         }
     }
 
+    private func approvals(_ requests: [ActionRequest]) -> LineEvent {
+        switch target {
+        case .main: return .projectApprovals(requests)
+        case let .channel(channel), let .task(_, channel):
+            return .channelApprovals(requests.filter { $0.isChannelDelegation && $0.channel == channel })
+        }
+    }
+
     func events() -> AsyncStream<LineEvent> {
         AsyncStream { cont in
             let task = Task { @MainActor in
@@ -141,6 +162,7 @@ final class ServerLine: Line {
                     // stream missed shows up here, and repeats are harmless.
                     let resync = Task { @MainActor in
                         try? await Task.sleep(for: .milliseconds(300))
+                        guard !Task.isCancelled else { return }
                         await self.resync(cont)
                     }
                     do {
@@ -171,6 +193,7 @@ final class ServerLine: Line {
             let sessions = try await api.sessions()
             if case .send(let id) = MainRetry.route(mainID, in: sessions) { target = .main(id) }
             let tasks = try await api.tasks(session: mainID)
+            guard !Task.isCancelled else { return }
             let replied = tasks.filter { $0.status == "done" && !($0.reply ?? "").isEmpty }
             if history == nil { history = Set(replied.map(\.id)) }
             for task in tasks where task.status == "queued" || task.status == "running" {
@@ -184,10 +207,9 @@ final class ServerLine: Line {
                 cont.yield(.mainBusy(main.status == "busy"))
             }
             cont.yield(permissions(sessions))
-            if let approvals = try? await api.actionRequests() { cont.yield(.projectApprovals(approvals)) }
-            for s in sessions where s.status == "waiting" && s.prompt == "start" {
-                cont.yield(.startPending(Self.request(s)))
-            }
+            if let requests = try? await api.actionRequests() { cont.yield(approvals(requests)) }
+            guard !Task.isCancelled else { return }
+            cont.yield(.starts(sessions.filter { $0.status == "waiting" && $0.prompt == "start" }.map(Self.request)))
             cont.yield(.connected(true))
             Diag.log("line.resync", ["tasks": tasks.count, "open": tasks.filter { $0.status == "queued" || $0.status == "running" }.count,
                                      "main_status": sessions.first(where: { $0.id == mainID })?.status])
@@ -200,10 +222,13 @@ final class ServerLine: Line {
     private func resyncChannel(_ channel: String, _ cont: AsyncStream<LineEvent>.Continuation) async {
         do {
             let tasks = try await api.channelTasks(channel)
+            guard !Task.isCancelled else { return }
             for task in tasks where mine.contains(task.id) {
                 for event in Self.channelTaskEvents(task) { cont.yield(event) }
             }
             if let sessions = try? await api.sessions() { cont.yield(permissions(sessions)) }
+            if let requests = try? await api.actionRequests() { cont.yield(approvals(requests)) }
+            guard !Task.isCancelled else { return }
             cont.yield(.connected(true))
         } catch {
             Diag.log("line.resync_failed", Diag.error(error, target.diagnostics))
@@ -215,12 +240,18 @@ final class ServerLine: Line {
     private func resyncTask(_ plan: String, _ cont: AsyncStream<LineEvent>.Continuation) async {
         do {
             if let sessions = try? await api.sessions() { cont.yield(permissions(sessions)) }
+            if let requests = try? await api.actionRequests() { cont.yield(approvals(requests)) }
             let tasks = try await api.planMessages(plan).filter(\.isPlanning)
+            guard !Task.isCancelled else { return }
             mine.formUnion(tasks.map(\.id))
             let replied = tasks.filter { $0.status == "done" && !($0.reply ?? "").isEmpty }
             if history == nil { history = Set(replied.map(\.id)) }
             for t in tasks where t.status == "queued" || t.status == "running" {
                 cont.yield(.taskOpened(task: t.id))
+            }
+            for t in tasks where t.delegation?.state == "awaiting_approval" && sentConversationTurns.contains(t.id) {
+                cont.yield(.taskOpened(task: t.id))
+                cont.yield(.ack(task: t.id, text: "Review the delegation on screen."))
             }
             for t in replied {
                 let endsThisCall = t.hung_up == true && sentConversationTurns.contains(t.id)
@@ -242,10 +273,9 @@ final class ServerLine: Line {
             VocabCache.shared.changed(project: e.text ?? "")
             return []
         }
-        if case .main = target,
-           ["request.filed", "request.answered", "request.dropped", "request.withdrawn"].contains(e.type),
-           let approvals = try? await api.actionRequests() {
-            return [.projectApprovals(approvals)]
+        if ["request.filed", "request.answered", "request.dropped", "request.withdrawn"].contains(e.type),
+           let requests = try? await api.actionRequests() {
+            return [approvals(requests)]
         }
         if e.type == "session.permissions" || e.type == "session.answered",
            let sessions = try? await api.sessions() {
@@ -294,14 +324,14 @@ final class ServerLine: Line {
 
     func planEvents(_ event: ServerEvent) async -> [LineEvent] {
         guard case let .task(plan, channel) = target, let id = event.task else { return [] }
-        let endsCall = event.type == "voice.end"
-        if !(endsCall ? sentConversationTurns : mine).contains(id),
+        let needsOwnTurn = event.type == "voice.end" || event.type == "voice.ack"
+        if !(needsOwnTurn ? sentConversationTurns : mine).contains(id),
            event.plan == plan, event.channel == channel,
            !Self.taskEvents(event, mine: [id]).isEmpty {
             // A server-side status reply can precede the POST response.
             await registerSent(id)
         }
-        let events = Self.taskEvents(event, mine: endsCall ? sentConversationTurns : mine)
+        let events = Self.taskEvents(event, mine: needsOwnTurn ? sentConversationTurns : mine)
         return events.filter { event in
             guard case let .reply(task, _) = event else { return true }
             return planReplies.insert(task).inserted
@@ -309,6 +339,9 @@ final class ServerLine: Line {
     }
 
     static func channelTaskEvents(_ task: AgentTask) -> [LineEvent] {
+        if task.delegation?.state == "awaiting_approval" {
+            return [.taskOpened(task: task.id), .ack(task: task.id, text: "Review the delegation on screen.")]
+        }
         switch task.status {
         case "queued", "running", "waiting":
             return [.taskOpened(task: task.id)]
@@ -365,7 +398,7 @@ final class ServerLine: Line {
     static func taskEvents(_ e: ServerEvent, mine: Set<String>) -> [LineEvent] {
         guard let task = e.task, mine.contains(task) else { return [] }
         switch e.type {
-        case "speak", "task.queued", "task.status", "task.done", "task.failed", "task.lost", "voice.end":
+        case "speak", "task.queued", "task.status", "task.done", "task.failed", "task.lost", "voice.end", "voice.ack":
             return mainEvents(e)
         default:
             return []

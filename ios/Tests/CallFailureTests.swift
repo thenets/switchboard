@@ -69,11 +69,11 @@ final class CallFailureTests: XCTestCase {
         XCTAssertNil(call.problem, "hearing again clears it")
     }
 
-    func testOneFailureAloneIsNotShown() async {
+    func testOneFailureIsShownWithoutATone() async {
         ear.script = [.failed("blip")]
         call.start()
         await until("listening again") { [self] in ear.parkedNow && ear.listens == 2 }
-        XCTAssertNil(call.problem)
+        XCTAssertEqual(call.problem, "Can't hear you: blip")
         XCTAssertEqual(tones(.problem), 0)
     }
 
@@ -235,6 +235,21 @@ final class CallFailureTests: XCTestCase {
 /// MicEar's decision at each poll (the recognizer's ways of ending, with
 /// made-up times).
 final class ListenVerdictTests: XCTestCase {
+    func testSilentBluetoothFallback() {
+        func needsPhone(_ elapsed: Double, signal: Bool = false, tried: Bool = false,
+                        bluetooth: Bool = true, text: String = "", buffers: Int = 30) -> Bool {
+            MicEar.needsPhoneMic(bluetooth: bluetooth, tried: tried, hasSignal: signal,
+                                 elapsed: elapsed, buffers: buffers, transcript: text)
+        }
+        XCTAssertTrue(needsPhone(3))
+        XCTAssertTrue(needsPhone(2, buffers: 0))
+        XCTAssertFalse(needsPhone(2))
+        XCTAssertFalse(needsPhone(4, signal: true))
+        XCTAssertFalse(needsPhone(4, tried: true))
+        XCTAssertFalse(needsPhone(4, bluetooth: false))
+        XCTAssertFalse(needsPhone(4, text: "hello"))
+    }
+
     func verdict(_ p: MicEar.Poll) -> Heard? { MicEar.verdict(p, pause: 1.2, window: 45) }
 
     func testTheRecognizersTimeLimitMidSentenceKeepsTheWords() {
@@ -507,6 +522,19 @@ final class HostSpeechPlaybackTests: XCTestCase {
         XCTAssertEqual(result, .fallback)
     }
 
+    func testHostCanStartAfterTheOldOneSecondCutoff() async {
+        let playback = HostSpeechPlayback()
+        let result = await playback.play { consume in
+            try await Task.sleep(for: .milliseconds(1150))
+            try await consume(Data([0, 0]))
+        } schedule: { _, played in
+            Task { @MainActor in played() }
+            return true
+        }
+        XCTAssertEqual(result, .played)
+        XCTAssertEqual(playback.framesPlayed, 1)
+    }
+
     func testTimeoutReturnsFallbackAndIgnoresAnUncooperativeLateFrame() async {
         let playback = HostSpeechPlayback(firstAudioTimeout: .milliseconds(50))
         let gate = Gate()
@@ -525,25 +553,28 @@ final class HostSpeechPlaybackTests: XCTestCase {
         XCTAssertEqual(result, .fallback)
         gate.release()
         await until { gate.rejected }
+        XCTAssertEqual(playback.framesPlayed, 0)
     }
 
-    func testQueueBackpressuresAndDrainsBeforeFinishingAfterAStreamFailure() async {
+    func testBluetoothQueueCoversDelayedFirstCompletionAndDrainsAfterStreamFailure() async {
         let playback = HostSpeechPlayback()
-        let reply = start(playback, frames: 4)
+        let reply = start(playback, frames: 21)
         defer { playback.stop() }
-        await until { callbacks.count >= 2 }
-        guard callbacks.count == 2 else { return XCTFail("Only two frames may be queued") }
+        // At 80 ms/frame, the first A2DP completion may arrive after 6
+        // frames have rendered. No completion is required to queue 1.5 s.
+        await until { callbacks.count >= 19 }
+        guard callbacks.count == 19 else { return XCTFail("Expected bounded audio lookahead") }
         XCTAssertTrue(playback.isPlaying)
         callbacks[0]()
-        await until { callbacks.count >= 3 }
-        guard callbacks.count == 3 else { return XCTFail("One free slot should admit one frame") }
+        await until { callbacks.count >= 20 }
+        guard callbacks.count == 20 else { return XCTFail("One free slot should admit one frame") }
         callbacks[1]()
-        await until { callbacks.count == 4 }
-        guard callbacks.count == 4 else { return }
-        callbacks[2]()
+        await until { callbacks.count == 21 }
+        guard callbacks.count == 21 else { return }
+        for callback in callbacks[2..<20] { callback() }
         await Task.yield()
         XCTAssertNil(outcome)
-        callbacks[3]()
+        callbacks[20]()
         await reply.value
         XCTAssertEqual(outcome, .played)
         XCTAssertFalse(playback.isPlaying)
@@ -551,12 +582,12 @@ final class HostSpeechPlaybackTests: XCTestCase {
 
     func testStopReleasesBackpressureAndDropsLatePlayerCompletions() async {
         let playback = HostSpeechPlayback()
-        let reply = start(playback, frames: 4)
-        await until { callbacks.count == 2 }
+        let reply = start(playback, frames: 30)
+        await until { callbacks.count == 19 }
         playback.stop()
         callbacks.forEach { $0() }
         await reply.value
-        XCTAssertEqual(callbacks.count, 2)
+        XCTAssertEqual(callbacks.count, 19)
         XCTAssertEqual(outcome, .cancelled)
         XCTAssertFalse(playback.isPlaying)
     }
@@ -564,7 +595,7 @@ final class HostSpeechPlaybackTests: XCTestCase {
     private func start(_ playback: HostSpeechPlayback, frames: Int) -> Task<Void, Never> {
         Task {
             outcome = await playback.play { consume in
-                for _ in 0..<frames { try await consume(Data([0, 0])) }
+                for _ in 0..<frames { try await consume(Data(count: 3840)) }
                 throw HostSpeechFrames.FramingError.prematureEOF
             } schedule: { _, played in
                 self.callbacks.append(played)

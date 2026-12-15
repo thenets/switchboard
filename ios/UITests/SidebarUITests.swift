@@ -133,7 +133,32 @@ final class SidebarUITests: XCTestCase {
         XCTAssertTrue(app.switches["hostRecognition"].firstMatch.waitForExistence(timeout: 5))
         sleep(1)
         shot("6-access")
+        let microphone = app.buttons["microphoneInput"].firstMatch
+        XCTAssertTrue(microphone.waitForExistence(timeout: 5))
+        microphone.tap()
+        let phone = app.buttons["iPhone microphone"].firstMatch
+        XCTAssertTrue(phone.waitForExistence(timeout: 5))
+        shot("6-microphone")
+        phone.tap()
+        XCTAssertTrue(microphone.label.contains("iPhone microphone"))
+        microphone.tap()
+        app.buttons["Automatic"].firstMatch.tap()
         app.buttons["Back"].tap()
+    }
+
+    func testCallMicrophoneMenu() {
+        let app = XCUIApplication()
+        app.launchEnvironment = ["SB_OFFLINE": "1", "SB_COMPOSER_DEMO": "speaking",
+                                 "SB_MAIN_DEMO": "turn", "SB_SAMPLE_CHANNELS": "1"]
+        app.launch()
+        let mic = app.buttons["Mute"].firstMatch
+        XCTAssertTrue(mic.waitForExistence(timeout: 15))
+        mic.press(forDuration: 1)
+        let input = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Microphone'")).firstMatch
+        XCTAssertTrue(input.waitForExistence(timeout: 5))
+        input.tap()
+        XCTAssertTrue(app.buttons["iPhone microphone"].firstMatch.waitForExistence(timeout: 5))
+        app.buttons["Automatic"].firstMatch.tap()
     }
 
     func testAccessLoadsStagedServerUpdate() throws {

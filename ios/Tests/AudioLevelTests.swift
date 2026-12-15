@@ -17,6 +17,17 @@ final class AudioLevelTests: XCTestCase {
         return b
     }
 
+    func testSilentBuffersAndRealSignal() {
+        let level = AudioLevel()
+        for _ in 0..<30 { level.measure(buffer(amplitude: 0)) }
+        XCTAssertFalse(level.hasSignal)
+        level.measure(buffer(amplitude: 0.1))
+        level.measure(buffer(amplitude: 0))
+        XCTAssertTrue(level.hasSignal)
+        level.reset()
+        XCTAssertFalse(level.hasSignal)
+    }
+
     func testLoudness() {
         XCTAssertEqual(AudioLevel.loudness(buffer(amplitude: 0)), 0)
         XCTAssertEqual(AudioLevel.loudness(buffer(amplitude: 1)), 1, "full scale is the top")

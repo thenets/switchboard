@@ -166,6 +166,7 @@ final class BargeInTests: XCTestCase {
     var enabled = true
     var ready = true
     var preroll = 0
+    var ducks: [Bool] = []
     var clock = Date(timeIntervalSince1970: 0)
 
     override func setUp() async throws {
@@ -177,6 +178,7 @@ final class BargeInTests: XCTestCase {
         watcher = BargeIn(call: call, level: { [unowned self] in mic },
                           enabled: { [unowned self] in enabled },
                           ready: { [unowned self] in ready },
+                          duck: { [unowned self] in ducks.append($0) },
                           probe: { [unowned self] in probe },
                           onBargeIn: { [unowned self] in preroll += 1 })
     }
@@ -245,7 +247,8 @@ final class BargeInTests: XCTestCase {
         XCTAssertEqual(mouth.stops, 0)
         probe.hears("Wait, use")
         let after = try XCTUnwrap(talk(0.8, for: 1))
-        XCTAssertEqual(after, 0.025, accuracy: 0.001, "the first reading with words")
+        XCTAssertEqual(after, 0.125, accuracy: 0.001)
+        XCTAssertEqual(ducks, [true, false])
         XCTAssertEqual(probe.stops, [true], "its audio goes to his turn")
 
         XCTAssertEqual(call.phase, .listening, "straight from speaking to listening")
@@ -260,10 +263,43 @@ final class BargeInTests: XCTestCase {
         XCTAssertEqual(mouth.said, ["First."])
     }
 
+    func testPhoneMicWithBluetoothPlayback() {
+        XCTAssertTrue(CallAudio.canInterrupt(echoCancelled: false, outputs: [.bluetoothA2DP]))
+        XCTAssertTrue(CallAudio.canInterrupt(echoCancelled: false, outputs: [.headphones]))
+        XCTAssertFalse(CallAudio.canInterrupt(echoCancelled: false, outputs: [.builtInSpeaker]))
+        XCTAssertFalse(CallAudio.canInterrupt(echoCancelled: false, outputs: [.bluetoothA2DP, .builtInSpeaker]))
+        XCTAssertFalse(CallAudio.canInterrupt(echoCancelled: false, outputs: []))
+        XCTAssertTrue(CallAudio.canInterrupt(echoCancelled: true, outputs: [.builtInSpeaker]))
+    }
+
+    func testDuckRequiresWordsAndRecoversOnCorrectionAndRouteLoss() async {
+        await speaking()
+        probing()
+        for words in ["first", "uh hmm", ""] {
+            probe.hears(words)
+            XCTAssertNil(talk(0.9, for: 0.05))
+        }
+        XCTAssertTrue(ducks.isEmpty)
+        probe.hears("wait")
+        XCTAssertNil(talk(0.9, for: 0.025))
+        XCTAssertEqual(ducks, [true])
+        XCTAssertEqual(mouth.stops, 0)
+        probe.hears("first")
+        XCTAssertNil(talk(0.9, for: 0.025))
+        XCTAssertEqual(ducks, [true, false])
+        probe.hears("stop")
+        XCTAssertNil(talk(0.9, for: 0.025))
+        ready = false
+        XCTAssertNil(talk(0.9, for: 0.3))
+        XCTAssertEqual(ducks, [true, false, true, false])
+        XCTAssertEqual(probe.stops, [false])
+    }
+
     func testEnergyWithoutWordsNeverCuts() async {
         await speaking()
         // The TV: loud for 5 s, the probe hears nothing it can make words of.
         XCTAssertNil(talk(0.9, for: 5))
+        XCTAssertTrue(ducks.isEmpty)
         XCTAssertEqual(call.phase, .speaking)
         XCTAssertEqual(mouth.stops, 0)
         XCTAssertEqual(preroll, 0)
@@ -309,7 +345,7 @@ final class BargeInTests: XCTestCase {
         XCTAssertNil(talk(0.8, for: 0.225))
         XCTAssertEqual(probe.starts, 2)
         probe.hears("hold on")
-        XCTAssertNotNil(talk(0.8, for: 0.1))
+        XCTAssertNotNil(talk(0.8, for: 0.15))
     }
 
     func testTheProbeEndsWhenTheLevelDrops() async {

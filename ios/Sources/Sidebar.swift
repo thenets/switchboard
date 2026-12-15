@@ -765,6 +765,7 @@ struct AccessSheet: View {
     @Environment(\.openURL) private var openURL
     @Environment(\.scenePhase) private var scenePhase
 
+    @AppStorage(MicrophoneChoice.key) private var microphone = MicrophoneChoice.automatic
     @AppStorage(HostRecognition.settingKey) private var hostRecognition = false
     @AppStorage(VoiceMode.hostSpeechSettingKey) private var hostSpeech = false
     @State private var reach = AccessReach.load()
@@ -816,9 +817,18 @@ struct AccessSheet: View {
                     .padding(.trailing, Theme.groupPadH)
                     .accessibilityIdentifier("callHostSpeech")
                     separator
+                    Menu {
+                        MicrophoneOptions()
+                    } label: {
+                        row("Microphone", detail: microphone.display, systemImage: "mic",
+                            chevron: "chevron.up.chevron.down")
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityIdentifier("microphoneInput")
+                    separator
                     Toggle(isOn: $hostRecognition) {
                         row("Use host recognition", detail: "Send call and dictation audio to your host.",
-                            systemImage: "mic")
+                            systemImage: "text.bubble")
                     }
                     .padding(.trailing, Theme.groupPadH)
                     .accessibilityIdentifier("hostRecognition")
@@ -1153,7 +1163,7 @@ struct AccessReach: Equatable {
 
         var title: String { self == .microphone ? "Microphone" : "Speech recognition" }
         var systemImage: String { self == .microphone ? "mic" : "waveform" }
-        var why: String { self == .microphone ? "For dictation and voice mode" : "Turns what you say into text, on this iPhone" }
+        var why: String { self == .microphone ? "For dictation and voice mode" : "Live captions for calls and dictation" }
         var grantedDetail: String { self == .microphone ? "Dictation and voice mode" : "On this iPhone" }
     }
 

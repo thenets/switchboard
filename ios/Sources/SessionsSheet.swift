@@ -530,7 +530,6 @@ struct SessionPage: View {
         .onAppear {
             voice.onPause = {
                 if voice.transcript.isEmpty { cancelDictation() }
-                else { await stopDictation() }
             }
         }
         .onDisappear {
@@ -1163,7 +1162,7 @@ struct SessionPage: View {
         typing = false
         error = nil
         beforeDictation = draft
-        await voice.startListening(api: api, hints: VocabCache.shared.beginListen(.session(sessionID), source: api))
+        await voice.startListening(api: api, target: .session(sessionID))
     }
 
     @discardableResult

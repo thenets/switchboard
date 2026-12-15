@@ -29,6 +29,55 @@ struct AudioPlan: Equatable {
     }
 }
 
+/// A saved preference survives disconnects. iOS may hide HFP until the
+/// category allows it, so Bluetooth must be selectable before activation.
+enum MicrophoneChoice: String, CaseIterable {
+    case automatic, phone, bluetooth, wired, usb
+    static let key = "microphoneInput"
+    static let changed = Notification.Name("switchboard.microphoneInputChanged")
+    static var saved: Self { UserDefaults.standard.string(forKey: key).flatMap(Self.init) ?? .automatic }
+
+    var port: AVAudioSession.Port? {
+        switch self {
+        case .automatic: nil
+        case .phone: .builtInMic
+        case .bluetooth: .bluetoothHFP
+        case .wired: .headsetMic
+        case .usb: .usbAudio
+        }
+    }
+
+    var title: String {
+        switch self {
+        case .automatic: "Automatic"
+        case .phone: "iPhone microphone"
+        case .bluetooth: "Bluetooth microphone"
+        case .wired: "Wired headset"
+        case .usb: "USB microphone"
+        }
+    }
+
+    var display: String {
+        guard self != .phone, let port else { return title }
+        return AVAudioSession.sharedInstance().availableInputs?.first { $0.portType == port }?.portName ?? title
+    }
+
+    func plan(echoCancel: Bool, inputs: [AVAudioSession.Port], outputs: [AVAudioSession.Port]) -> AudioPlan {
+        guard let port else { return AudioRoute.plan(echoCancel: echoCancel, inputs: inputs, outputs: outputs) }
+        let wanted: AVAudioSession.Port = inputs.contains(port) ? port : .builtInMic
+        var plan = AudioRoute.plan(echoCancel: false, inputs: [], outputs: outputs)
+        plan.preferredInput = wanted
+        plan.why = wanted == port ? "selected microphone" : "selected microphone unavailable"
+        if self == .bluetooth { plan.options.insert(.allowBluetoothHFP) }
+        if wanted == .bluetoothHFP { plan.output = "bluetooth_hfp" }
+        if wanted == .headsetMic || wanted == .usbAudio { plan.output = "wired" }
+        // Voice processing couples input and output. Keep it off when
+        // Bluetooth playback must coexist with the built-in microphone.
+        plan.voiceProcessing = echoCancel && (wanted != .builtInMic || plan.output == "speaker")
+        return plan
+    }
+}
+
 enum AudioRoute {
     static let bluetoothOutputs: Set<AVAudioSession.Port> = [.bluetoothA2DP, .bluetoothHFP, .bluetoothLE]
     static let wiredOutputs: Set<AVAudioSession.Port> = [.headphones, .usbAudio]
@@ -131,12 +180,15 @@ final class SystemAudioSession: AudioSessionControl {
 final class AudioRouter {
     let session: AudioSessionControl
     let echoCancel: Bool
+    private(set) var phoneFallback = false
+    private(set) var choice: MicrophoneChoice
     private(set) var plan: AudioPlan?
     /// Earbuds came or went: the engine has to restart on the new route
     /// (CallAudio.restartEngine).
     var onDeviceChange: ((AudioPlan) -> Void)?
 
-    init(session: AudioSessionControl, echoCancel: Bool) {
+    init(session: AudioSessionControl, echoCancel: Bool, choice: MicrophoneChoice = .automatic) {
+        self.choice = choice
         self.session = session
         self.echoCancel = echoCancel
     }
@@ -145,6 +197,31 @@ final class AudioRouter {
     func start() throws -> AudioPlan {
         plan = nil
         return try configure(activate: true, trigger: "start")
+    }
+
+    func select(_ next: MicrophoneChoice) throws {
+        let old = (choice, phoneFallback)
+        choice = next
+        phoneFallback = false
+        do {
+            try configure(activate: true, trigger: "mic_selection")
+        } catch {
+            (choice, phoneFallback) = old
+            _ = try? configure(activate: true, trigger: "mic_restore")
+            throw error
+        }
+    }
+
+    /// Keep the phone mic for the rest of this call, even if iOS sends
+    /// another category-change notification while switching out of HFP.
+    func usePhoneMic() throws {
+        phoneFallback = true
+        do {
+            try configure(activate: true, trigger: "silent_headset")
+        } catch {
+            phoneFallback = false
+            throw error
+        }
     }
 
     /// The category, the session on, then the microphone and output for the
@@ -173,7 +250,9 @@ final class AudioRouter {
     }
 
     private func decide() -> AudioPlan {
-        AudioRoute.plan(echoCancel: echoCancel, inputs: session.availableInputPorts, outputs: session.outputPorts)
+        (phoneFallback ? MicrophoneChoice.phone : choice).plan(
+            echoCancel: echoCancel && !phoneFallback, inputs: session.availableInputPorts,
+            outputs: session.outputPorts)
     }
 
     @discardableResult

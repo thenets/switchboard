@@ -51,7 +51,7 @@ targets:
           - CFBundleURLName: org.thenets.switchboard.pair
             CFBundleURLSchemes: [switchboard]
         NSMicrophoneUsageDescription: Switchboard listens when you tap the mic button, or for the whole of a voice conversation, to turn what you say into requests for the agent.
-        NSSpeechRecognitionUsageDescription: Switchboard turns your voice into text on this iPhone, to send it to the agent.
+        NSSpeechRecognitionUsageDescription: Switchboard uses speech recognition for calls and dictation. If you enable host recognition, completed clips also go to your paired host.
         NSLocalNetworkUsageDescription: Switchboard talks to your Switchboard server on the local network.
         # The server has a self-signed certificate, trusted by its pinned key
         # (API.swift PinCheck), at a LAN IP or a Tailscale name, so ATS's CA

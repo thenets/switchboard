@@ -13,6 +13,11 @@ import UIKit
 /// smoothed (quick to rise, slower to fall), so the drawing doesn't flicker.
 final class AudioLevel: @unchecked Sendable {
     private let lock = NSLock()
+    private var signal = false
+    var hasSignal: Bool {
+        lock.lock(); defer { lock.unlock() }
+        return signal
+    }
     private var target = 0.0
     private var value = 0.0
     private var last: Date?
@@ -20,11 +25,11 @@ final class AudioLevel: @unchecked Sendable {
     func measure(_ buffer: AVAudioPCMBuffer) { set(Self.loudness(buffer)) }
 
     func set(_ v: Double) {
-        lock.lock(); target = v; lock.unlock()
+        lock.lock(); target = v; signal = signal || v > 0; lock.unlock()
     }
 
     func reset() {
-        lock.lock(); target = 0; value = 0; last = nil; lock.unlock()
+        lock.lock(); signal = false; target = 0; value = 0; last = nil; lock.unlock()
     }
 
     /// The latest buffer's level, unsmoothed (barge-in's detector).
@@ -260,10 +265,27 @@ final class CallAudio {
     init(files: [URL] = [], microphone: Bool = true, echoCancel: Bool = false) {
         self.files = files
         usesMicrophone = microphone && files.isEmpty
-        router = AudioRouter(session: SystemAudioSession(), echoCancel: microphone && files.isEmpty && echoCancel)
+        router = AudioRouter(session: SystemAudioSession(), echoCancel: microphone && files.isEmpty && echoCancel,
+                             choice: usesMicrophone ? .saved : .automatic)
     }
 
-    /// A reply is playing through the engine (so it is echo-cancelled).
+    // Voice processing would force the phone mic + A2DP route back to HFP.
+    // Check the actual output, including immediately after disconnection.
+    nonisolated static func canInterrupt(echoCancelled: Bool, outputs: [AVAudioSession.Port]) -> Bool {
+        echoCancelled || (!outputs.isEmpty && outputs.allSatisfy {
+            $0 == .headphones || $0 == .bluetoothA2DP || $0 == .bluetoothHFP || $0 == .bluetoothLE
+        })
+    }
+
+    var canInterrupt: Bool {
+        Self.canInterrupt(echoCancelled: echoCancelled, outputs: router.session.outputPorts)
+    }
+
+    func duckReply(_ ducked: Bool) {
+        speechPlayer.volume = ducked ? 0.15 : 1
+    }
+
+    /// Both host speech and rendered iPhone speech use this player.
     var playingThroughEngine: Bool { hostSpeech?.isPlaying == true || (speechDone != nil && speechHeard) }
 
     func start() throws {
@@ -294,8 +316,7 @@ final class CallAudio {
 
     func stop() {
         Diag.log("audio.stop", ["running": running])
-        hostPrewarm?.cancel()
-        hostPrewarm = nil
+        cancelHostPrewarm()
         observers.forEach(NotificationCenter.default.removeObserver)
         observers = []
         router.onDeviceChange = nil
@@ -318,6 +339,15 @@ final class CallAudio {
     /// crashes, so it is put back. A phone call or Siri pauses the call.
     private func watch() {
         let nc = NotificationCenter.default
+        observers.append(nc.addObserver(forName: MicrophoneChoice.changed, object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self, self.usesMicrophone, self.running else { return }
+                self.pendingInput = .saved
+                // Wake an empty listen. A partial transcript or playing
+                // reply gets to finish before the route changes.
+                self.onRestart?()
+            }
+        })
         observers.append(nc.addObserver(forName: .AVAudioEngineConfigurationChange, object: engine, queue: .main) { [weak self] _ in
             MainActor.assumeIsolated { self?.scheduleRestart() }
         })
@@ -368,6 +398,24 @@ final class CallAudio {
         // interruption may have left the route elsewhere (TN-491).
         do { try router.configure(activate: true, trigger: "recover") } catch { Diag.log("audio.reactivate_failed", Diag.error(error)) }
         restartEngine()
+    }
+
+    private(set) var pendingInput: MicrophoneChoice?
+
+    func switchMic(to choice: MicrophoneChoice? = nil) throws {
+        guard running, !interrupted else { throw APIError(message: "Audio interrupted.") }
+        gate.open(nil)
+        removeInputTap()
+        engine.stop()
+        configureVoiceProcessing(false)
+        defer { restartEngine() }
+        if let choice {
+            pendingInput = nil
+            try router.select(choice)
+        } else {
+            try router.usePhoneMic()
+        }
+        gate.level.reset()
     }
 
     private func restartEngine() {
@@ -453,7 +501,7 @@ final class CallAudio {
             Diag.log("audio.voice_processing", Diag.error(error, ["requested": enabled]))
         }
         echoCancelled = input.isVoiceProcessingEnabled
-        gate.keepPreroll(echoCancelled)
+        gate.keepPreroll(router.echoCancel)
     }
 
     /// After a restart that didn't bring the microphone back (no input
@@ -517,11 +565,32 @@ final class CallAudio {
 
     // MARK: speech
 
-    func prewarmHostSpeech(_ api: API, locale: String) {
+    func cancelHostPrewarm() {
         hostPrewarm?.cancel()
-        hostPrewarm = Task {
+        hostPrewarm = nil
+    }
+
+    func prewarmHostSpeech(_ api: API, locale: String, afterInterruption: Bool = false) {
+        cancelHostPrewarm()
+        Diag.log("tts.host_prewarm_start", ["locale": locale])
+        hostPrewarm = Task.detached(priority: .userInitiated) {
+            let start = Date()
             do {
-                try await api.prewarmHostSpeech(locale: locale)
+                if afterInterruption { try await Task.sleep(for: .milliseconds(250)) }
+                for attempt in 1...4 {
+                    try Task.checkCancellation()
+                    do {
+                        let ready = try await api.prewarmHostSpeech(locale: locale)
+                        try Task.checkCancellation()
+                        Diag.log(ready ? "tts.host_ready" : "tts.host_prewarm_requested",
+                                 ["locale": locale, "attempt": attempt,
+                                  "ms": Int(Date().timeIntervalSince(start) * 1000)])
+                        return
+                    } catch let error as APIError where error.status == 429 && attempt < 4 {
+                        // A previous stream may still be releasing the worker.
+                        try await Task.sleep(for: .milliseconds(250 * attempt))
+                    }
+                }
             } catch {
                 if !Task.isCancelled { Diag.log("tts.host_prewarm_failed", Diag.error(error)) }
             }
@@ -545,6 +614,11 @@ final class CallAudio {
         if hostSpeech === playback {
             hostSpeech = nil
             speechPlayer.stop()
+        }
+        // A barge-in can retire the synthesis process. Start its replacement
+        // during the next listen, unless the call ended or another reply began.
+        if outcome == .cancelled, running, hostSpeech == nil {
+            prewarmHostSpeech(api, locale: locale, afterInterruption: true)
         }
         return outcome
     }
@@ -734,7 +808,17 @@ final class CallAudio {
 final class MicEar: Ear {
     private let audio: CallAudio
     private let language: String
+    var recognitionTarget: @MainActor () -> VocabTarget? = { nil }
     private let hostRecognitionAPI: API?
+    var feedback: (String?) -> Void = { _ in }
+    private var triedPhone = false
+    private var lastInput: AVAudioSession.Port?
+
+    nonisolated static func needsPhoneMic(bluetooth: Bool, tried: Bool, hasSignal: Bool,
+                                          elapsed: TimeInterval, buffers: Int, transcript: String) -> Bool {
+        bluetooth && !tried && transcript.isEmpty && (buffers == 0 || !hasSignal)
+            && elapsed >= (buffers == 0 ? noSoundAfter : 3)
+    }
     var pause: TimeInterval = 1.2
     var window: TimeInterval = 45
     private(set) var onDevice = false
@@ -767,6 +851,19 @@ final class MicEar: Ear {
 
     func listen(onPartial: @escaping @MainActor (String) -> Void) async -> Heard {
         guard !listening, !Task.isCancelled else { return .cancelled }
+        if let input = audio.pendingInput {
+            do {
+                try audio.switchMic(to: input)
+                triedPhone = false
+                feedback(nil)
+            } catch {
+                return .failed("Couldn’t change the microphone. Check your connection and try again.")
+            }
+        }
+        if let selected = audio.router.choice.port, !audio.router.phoneFallback,
+           selected != audio.router.plan?.preferredInput {
+            feedback("Selected microphone unavailable. Using the iPhone mic.")
+        }
         stopped = false
         wantsTurn = false
         listening = true
@@ -783,13 +880,20 @@ final class MicEar: Ear {
         if !words.isEmpty { req.contextualStrings = words }
         let hostRecognition = hostRecognitionAPI.flatMap { api in
             HostRecognition.enabled(api: api, locale: rec.locale.identifier.replacingOccurrences(of: "_", with: "-"),
-                                    hints: words)
+                                    hints: words, target: recognitionTarget())
         }
         Diag.shared.asrStart(["on_device": onDevice, "language": language, "pause": pause, "window": window,
                               "hints": words.count])
 
         let box = Heard.Box()
         let task = Self.recognize(rec, req, into: box)
+        // Ignore setup noise and the opening cue. After a working turn,
+        // normal pauses on the same microphone must not switch the route.
+        let input = audio.router.plan?.preferredInput
+        if input != lastInput {
+            audio.gate.level.reset()
+            lastInput = input
+        }
         audio.gate.open(req, hostRecognition: hostRecognition)
         let feeding = audio.playNextFile()
 
@@ -813,7 +917,9 @@ final class MicEar: Ear {
         let task = Task {
             defer { result.finish() }
             guard !Task.isCancelled else { return }
-            let text = await hostRecognition.finish(fallback: fallback)
+            let text = await hostRecognition.finish(fallback: fallback) { [weak self] in
+                self?.feedback(HostRecognition.fallbackMessage)
+            }
             if !Task.isCancelled { result.yield(text) }
         }
         refinement = (task, result)
@@ -831,6 +937,7 @@ final class MicEar: Ear {
                                  onPartial: @MainActor (String) -> Void) async -> Heard {
         let started = Date()
         let firstBuffer = audio.gate.received
+        var warned = false
         var transcript = ""
         var lastChange = Date()
         while true {
@@ -843,6 +950,7 @@ final class MicEar: Ear {
             if !text.isEmpty, text != transcript {
                 transcript = text
                 lastChange = Date()
+                feedback(nil)
                 Diag.shared.asrPartial()
                 onPartial(text)
             }
@@ -856,6 +964,33 @@ final class MicEar: Ear {
                             elapsed: now.timeIntervalSince(started), done: done,
                             error: failure?.code, errorText: failure?.text ?? "", buffers: buffers,
                             wantsTurn: wantsTurn)
+            if audio.usesMicrophone, transcript.isEmpty, !wantsTurn {
+                let bluetooth = audio.router.plan?.preferredInput == .bluetoothHFP
+                if Self.needsPhoneMic(bluetooth: bluetooth, tried: triedPhone,
+                                      hasSignal: audio.gate.level.hasSignal, elapsed: poll.elapsed,
+                                      buffers: buffers, transcript: transcript) {
+                    triedPhone = true
+                    Diag.log("asr.mic_fallback", ["buffers": buffers, "elapsed": poll.elapsed])
+                    do {
+                        try audio.switchMic()
+                        feedback("No sound from Bluetooth. Please repeat into the iPhone mic.")
+                        return .cancelled
+                    } catch {
+                        Diag.log("asr.mic_fallback_failed", Diag.error(error))
+                        return .failed("Couldn’t switch microphones. Disconnect Bluetooth and try again.")
+                    }
+                }
+                if !warned, poll.speechQuiet.isFinite, poll.speechQuiet >= 3 {
+                    warned = true
+                    feedback("I heard sound but couldn’t recognize the words. Please repeat.")
+                    Diag.log("asr.no_words", ["buffers": buffers])
+                }
+                if !warned, poll.elapsed >= 6, !audio.gate.level.hasSignal {
+                    warned = true
+                    feedback("No microphone signal. Check your mic and try speaking again.")
+                    Diag.log("asr.no_signal", ["buffers": buffers])
+                }
+            }
             if let heard = Self.verdict(poll, pause: pause, window: window) {
                 if heard == .cancelled, let file { audio.replay(file) }
                 if buffers == 0 {
@@ -928,7 +1063,7 @@ final class MicEar: Ear {
         #endif
         let req = SFSpeechAudioBufferRecognitionRequest()
         req.shouldReportPartialResults = true
-        req.requiresOnDeviceRecognition = onDevice // audio stays on the phone
+        req.requiresOnDeviceRecognition = onDevice // Apple live recognition, independent of host finalization
         req.addsPunctuation = true
         return (rec, req)
     }
@@ -981,8 +1116,9 @@ struct SpeechChunk: @unchecked Sendable {
 
 // MARK: - mouth
 
-/// A single host reply. The reader waits for a player slot after scheduling
-/// two frames, and the call waits for the last queued frame to play.
+/// Start on the first frame and keep enough audio scheduled to cover Bluetooth
+/// latency. dataPlayedBack includes output latency, so a two-frame queue
+/// (160 ms) can drain long before the first completion reaches the app.
 @MainActor
 final class HostSpeechPlayback {
     enum Outcome: Equatable {
@@ -992,7 +1128,14 @@ final class HostSpeechPlayback {
         case cancelled
     }
 
-    private static let capacity = 2
+    private static let bytesPerSecond = 24_000 * 2 // mono Int16
+    private static let highWaterBytes = bytesPerSecond * 3 / 2
+    private static let maxBuffers = 64 // also bound tiny frames
+    private var queuedBytes = 0
+    private var totalBytes = 0
+    private var peakBytes = 0
+    private var emptyDuringStream = 0
+    private var firstScheduled: Date?
     private let firstAudioTimeout: Duration
     private var transfer: Task<Void, Never>?
     private var firstAudioTimer: Task<Void, Never>?
@@ -1002,10 +1145,13 @@ final class HostSpeechPlayback {
     private var pending = 0
     private var started = false
     private var inputEnded = false
+    private(set) var framesPlayed = 0
 
     var isPlaying: Bool { pending > 0 }
 
-    init(firstAudioTimeout: Duration = .seconds(1)) {
+    // A cold Pocket worker can take four seconds. A ready worker starts
+    // immediately and stream failures still fall back without waiting.
+    init(firstAudioTimeout: Duration = .seconds(5)) {
         self.firstAudioTimeout = firstAudioTimeout
     }
 
@@ -1042,7 +1188,11 @@ final class HostSpeechPlayback {
 
     func stop() { finish(.cancelled) }
 
-    func playbackFailed() { finish(started ? .played : .fallback) }
+    func playbackFailed() {
+        guard done != nil else { return }
+        Diag.log("tts.host_playback_failed", ["started": started, "frames": framesPlayed])
+        finish(started ? .played : .fallback)
+    }
 
     private func enqueue(_ pcm: Data, deadline: ContinuousClock.Instant,
                          schedule: @MainActor (Data, @escaping @MainActor () -> Void) -> Bool) async throws {
@@ -1052,15 +1202,23 @@ final class HostSpeechPlayback {
             firstAudioExpired()
             throw CancellationError()
         }
-        guard schedule(pcm, { [weak self] in self?.framePlayed() }) else {
+        let bytes = pcm.count
+        guard schedule(pcm, { [weak self] in self?.framePlayed(bytes: bytes) }) else {
             playbackFailed()
             throw CancellationError()
         }
-        started = true
-        firstAudioTimer?.cancel()
+        if !started {
+            started = true
+            firstScheduled = Date()
+            Diag.log("tts.host_first_frame", ["ms": Diag.shared.elapsed("tts")])
+            firstAudioTimer?.cancel()
+        }
         pending += 1
         if pending == 1 { watchPlayback() }
-        if pending == Self.capacity {
+        queuedBytes += bytes
+        totalBytes += bytes
+        peakBytes = max(peakBytes, queuedBytes)
+        while queuedBytes >= Self.highWaterBytes || pending >= Self.maxBuffers {
             await withCheckedContinuation { slot = $0 }
             try Task.checkCancellation()
         }
@@ -1078,9 +1236,15 @@ final class HostSpeechPlayback {
         if pending == 0 { finish(started ? .played : .fallback) }
     }
 
-    private func framePlayed() {
+    private func framePlayed(bytes: Int) {
         guard done != nil, pending > 0 else { return }
+        framesPlayed += 1
+        if framesPlayed == 1 {
+            Diag.log("tts.host_played", ["ms": Diag.shared.elapsed("tts")])
+        }
         pending -= 1
+        queuedBytes -= bytes
+        if pending == 0 && !inputEnded { emptyDuringStream += 1 }
         let waiter = slot
         slot = nil
         waiter?.resume()
@@ -1106,6 +1270,13 @@ final class HostSpeechPlayback {
     private func finish(_ outcome: Outcome) {
         guard let result = done else { return }
         done = nil
+        if let firstScheduled {
+            Diag.log("tts.host_queue", ["audio_ms": totalBytes * 1000 / Self.bytesPerSecond,
+                                        "elapsed_ms": Int(Date().timeIntervalSince(firstScheduled) * 1000),
+                                        "peak_ms": peakBytes * 1000 / Self.bytesPerSecond,
+                                        "empty": emptyDuringStream, "frames": framesPlayed,
+                                        "outcome": String(describing: outcome)])
+        }
         pending = 0
         firstAudioTimer?.cancel()
         playbackTimer?.cancel()
@@ -1131,7 +1302,7 @@ final class SpeechMouth: Mouth {
     init(audio: CallAudio, hostSpeechAPI: API? = nil, language: String = "") {
         self.audio = audio
         self.hostSpeechAPI = hostSpeechAPI
-        hostLocale = Self.hostSpeechLocale(language.isEmpty ? Locale.current.identifier : language)
+        hostLocale = Self.hostSpeechLocale(language)
         synth.usesApplicationAudioSession = true
         synth.delegate = delegate
         delegate.onEnd = { [weak self] id in
@@ -1140,23 +1311,23 @@ final class SpeechMouth: Mouth {
     }
 
     /// The first utterance after launch is slow to start: say nothing once.
-    func warmUp() {
+    func warmUpLocalVoice() {
         let u = AVSpeechUtterance(string: " ")
         u.volume = 0
         synth.speak(u)
-        if let hostSpeechAPI { audio.prewarmHostSpeech(hostSpeechAPI, locale: hostLocale) }
     }
 
     func say(_ text: String) async {
         cut = false
         Diag.shared.mark("tts")
-        Diag.log("tts.start", text: text)
+        Diag.log("tts.start", ["requested": hostSpeechAPI == nil ? "iphone" : "host"], text: text)
         if let hostSpeechAPI {
             let locale = switch Voice.languageCode(of: text) {
             case "pt-BR": "pt-BR"
             case "en-US": "en-US"
             default: hostLocale
             }
+            Diag.log("tts.host_request", ["locale": locale])
             switch await audio.speakOnHost(text, locale: locale, api: hostSpeechAPI) {
             case .played:
                 await finishSpeaking()
@@ -1173,7 +1344,10 @@ final class SpeechMouth: Mouth {
         }
         // Through the call's engine, so the orb can follow the voice; if the
         // synthesizer renders nothing, it speaks it itself as before.
-        if await !audio.speak(utterance(text), with: synth), !cut {
+        let local = utterance(text)
+        Diag.log("tts.iphone", ["reason": hostSpeechAPI == nil ? "setting" : "fallback",
+                                "voice": local.voice?.name ?? "default"])
+        if await !audio.speak(local, with: synth), !cut {
             synth.stopSpeaking(at: .immediate)
             print("switchboard: engine playback didn't finish; the synthesizer speaks it")
             Diag.log("tts.fallback", ["ms": Diag.shared.elapsed("tts")])
@@ -1195,7 +1369,8 @@ final class SpeechMouth: Mouth {
     }
 
     static func hostSpeechLocale(_ language: String) -> String {
-        switch language.lowercased().split(whereSeparator: { $0 == "-" || $0 == "_" }).first {
+        let identifier = language.isEmpty ? Locale.current.identifier : language
+        switch identifier.lowercased().split(whereSeparator: { $0 == "-" || $0 == "_" }).first {
         case "pt", "portuguese": return "pt-BR"
         default: return "en-US"
         }

@@ -158,11 +158,17 @@ final class BargeIn {
     /// the next request).
     private let onBargeIn: () -> Void
     private var watching: Task<Void, Never>?
-    private var wasLive = false
+    private var activeReply: Int?
+    private var duckedAt: Date?
+    private let duck: (Bool) -> Void
+    private let playing: () -> Bool
+    static let duckDuration: TimeInterval = 0.1
 
     init(call: CallController, level: @escaping () -> Double,
          enabled: @escaping () -> Bool = { BargeIn.isOn() },
          ready: @escaping () -> Bool = { true },
+         playing: @escaping () -> Bool = { true },
+         duck: @escaping (Bool) -> Void = { _ in },
          probe: @escaping () -> BargeInProbe,
          onBargeIn: @escaping () -> Void = {}) {
         self.call = call
@@ -170,21 +176,25 @@ final class BargeIn {
         self.level = level
         self.enabled = enabled
         self.ready = ready
+        self.duck = duck
+        self.playing = playing
         self.onBargeIn = onBargeIn
     }
 
     /// One reading at `now`; true if it cut the reply.
     @discardableResult
     func tick(at now: Date = Date()) -> Bool {
-        // Playing a reply it can hear past: each reply re-arms (and settles).
         let live = call.phase == .speaking && !call.muted && enabled() && ready()
-        defer { wasLive = live }
-        guard live else {
-            endProbe(handOver: false)
-            detector.disarm()
-            return false
+        if !live || activeReply != call.replyNumber {
+            reset()
         }
-        if !wasLive { detector.arm(at: now) }
+        guard live else { return false }
+        // Allow an active probe to finish during the short playback tail.
+        guard playing() || probe != nil else { return false }
+        if activeReply == nil {
+            activeReply = call.replyNumber
+            detector.arm(at: now)
+        }
         let level = level()
         guard let probe else {
             // Loud enough for long enough: ask the recognizer, the reply plays on.
@@ -201,13 +211,22 @@ final class BargeIn {
         if level >= detector.threshold { lastLoud = now }
         let heard = probe.heard
         if BargeInWords.cut(heard, reply: call.lastReply) {
-            print("switchboard: call: barge-in (\"\(heard.map(\.text).joined(separator: " "))\")")
-            Diag.log("barge.cut", ["words": heard.count, "heard": heard.map(\.text).joined(separator: " "), "ms": Int(now.timeIntervalSince(probeStarted) * 1000)])
+            guard let duckedAt else {
+                self.duckedAt = now
+                duck(true)
+                Diag.log("barge.duck", ["words": heard.count, "ms": Int(now.timeIntervalSince(probeStarted) * 1000)])
+                return false
+            }
+            guard now.timeIntervalSince(duckedAt) >= Self.duckDuration - 1e-6 else { return false }
+            Diag.log("barge.cut", ["words": heard.count, "ms": Int(now.timeIntervalSince(probeStarted) * 1000)])
             endProbe(handOver: true)
             onBargeIn()
             call.bargeIn()
+            reset()
             return true
         }
+        // Speech can revise a partial into filler or an echo.
+        restoreVolume()
         if now.timeIntervalSince(probeStarted) >= Self.probeWindow - 1e-3
             || now.timeIntervalSince(lastLoud) >= Self.probeQuiet - 1e-3 {
             if !heard.isEmpty { print("switchboard: call: not a barge-in (\"\(heard.map(\.text).joined(separator: " "))\")") }
@@ -217,6 +236,19 @@ final class BargeIn {
             detector.arm(at: now, settled: true)
         }
         return false
+    }
+
+    private func restoreVolume() {
+        guard duckedAt != nil else { return }
+        duckedAt = nil
+        duck(false)
+    }
+
+    private func reset() {
+        restoreVolume()
+        endProbe(handOver: false)
+        detector.disarm()
+        activeReply = nil
     }
 
     private func endProbe(handOver: Bool) {
@@ -238,7 +270,7 @@ final class BargeIn {
     func stop() {
         watching?.cancel()
         watching = nil
-        endProbe(handOver: false)
+        reset()
     }
 }
 
@@ -248,11 +280,15 @@ extension BargeIn {
         guard audio.usesMicrophone, audio.router.echoCancel else { return nil }
         let gate = audio.gate
         let b = BargeIn(call: call, level: { gate.level.latest },
-                        ready: { [weak audio] in
-                            guard let audio else { return false }
-                            return audio.echoCancelled && audio.playingThroughEngine
-                        },
+                        ready: { [weak audio] in audio?.canInterrupt == true },
+                        playing: { [weak audio] in audio?.playingThroughEngine == true },
+                        duck: { [weak audio] in audio?.duckReply($0) },
                         probe: { MicProbe(gate: gate, language: language) })
+        // A phone mic at a distance can produce brief peaks between syllables.
+        // These only open recognition. Volume still requires non-echo words.
+        b.detector.hold = 0.1
+        b.detector.settle = 0.1
+        Diag.log("barge.ready", ["available": audio.canInterrupt, "echo_cancelled": audio.echoCancelled])
         b.start()
         return b
     }

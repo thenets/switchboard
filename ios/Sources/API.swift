@@ -1021,12 +1021,12 @@ struct MessageBody: Encodable, Sendable {
 }
 
 extension API {
-    func prewarmHostSpeech(locale: String) async throws {
+    func prewarmHostSpeech(locale: String) async throws -> Bool {
         try await conn.readHostSpeech("", locale: locale, token: token) { _ in }
     }
 
     func readHostSpeech(_ text: String, locale: String, consume: HostSpeechFrames.Consumer) async throws {
-        try await conn.readHostSpeech(text, locale: locale, token: token, consume: consume)
+        _ = try await conn.readHostSpeech(text, locale: locale, token: token, consume: consume)
     }
 }
 
@@ -1037,12 +1037,13 @@ extension Connection {
     }
 
     fileprivate func readHostSpeech(_ text: String, locale: String, token: String,
-                                   consume: HostSpeechFrames.Consumer) async throws {
+                                   consume: HostSpeechFrames.Consumer) async throws -> Bool {
         let base = self.base
         guard base.hasPrefix("https://"), let url = URL(string: base + "/tts") else {
             throw APIError(message: "Bad server address: \(base)")
         }
-        var request = URLRequest(url: url, timeoutInterval: 8)
+        var request = URLRequest(url: url, timeoutInterval: text.isEmpty ? 20 : 8)
+        if text.isEmpty { request.setValue("wait", forHTTPHeaderField: "X-Switchboard-Warmup") }
         request.httpMethod = "POST"
         request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
@@ -1053,7 +1054,7 @@ extension Connection {
             let task = bytes.task
             defer { task.cancel() }
             // Also cancel the transfer while the consumer is waiting for space in the player.
-            try await withTaskCancellationHandler {
+            return try await withTaskCancellationHandler {
                 guard let http = response as? HTTPURLResponse else {
                     throw APIError(message: "Invalid host speech response.")
                 }
@@ -1062,11 +1063,12 @@ extension Connection {
                     throw APIError(message: "Server answered \(http.statusCode)", unauthorized: http.statusCode == 401,
                                    status: http.statusCode)
                 }
-                if text.isEmpty { return }
+                if text.isEmpty { return http.value(forHTTPHeaderField: "X-Switchboard-Warmup") == "ready" }
                 guard http.mimeType?.lowercased() == "application/octet-stream" else {
                     throw APIError(message: "Invalid host speech content type.")
                 }
                 try await HostSpeechFrames.read(bytes, consume: consume)
+                return true
             } onCancel: {
                 task.cancel()
             }

@@ -179,7 +179,7 @@ struct SessionView: View {
                             } else if voice.state == .idle {
                                 typing = false
                                 Task {
-                                    await voice.startListening(api: api, hints: VocabCache.shared.beginListen(.session(sessionID), source: api))
+                                    await voice.startListening(api: api, target: .session(sessionID))
                                 }
                             }
                         } onRelease: { held in

@@ -1,4 +1,5 @@
 import SwiftUI
+import AVFAudio
 import UIKit
 
 // OWNER: agent "composer" (docs/duet-ui.md). The hands-free conversation:
@@ -17,6 +18,7 @@ final class VoiceMode {
     private(set) var problem: String?
     /// When the conversation started.
     private(set) var startedAt: Date?
+    private var recognitionNotice: String?
     private var audio: CallAudio?
     /// Cuts a reply when he talks over it (nil: barge-in off or no echo
     /// cancellation). docs/voice-call.md, "Barge-in".
@@ -95,6 +97,12 @@ final class VoiceMode {
         }
         let audio = parts.audio
         let call = CallController(ear: parts.ear, mouth: parts.mouth, line: parts.line)
+        if let ear = parts.ear as? MicEar {
+            ear.feedback = { [weak self, weak call] message in
+                guard let self, let call, self.call === call else { return }
+                self.recognitionNotice = message
+            }
+        }
         audio?.onInterruption = { began in call.interruption(began: began) }
         audio?.onRestart = { call.audioRestarted() }
         // However it ends (a spoken goodbye, "end call", the idle limit),
@@ -132,7 +140,14 @@ final class VoiceMode {
             let turns = script.split(separator: "|").map(String.init)
             return .success(Parts(ear: ScriptEar(turns), mouth: SilentMouth(), line: line, audio: nil))
         }
+        let hostSpeech = UserDefaults.standard.bool(forKey: hostSpeechSettingKey)
         let audio = CallAudio(files: files, microphone: true, echoCancel: BargeIn.isOn())
+        // Load the model concurrently with permissions, Bluetooth routing
+        // and engine setup. No reply or microphone audio is needed.
+        if hostSpeech {
+            audio.prewarmHostSpeech(api, locale: SpeechMouth.hostSpeechLocale(language))
+        }
+        defer { if !audio.running { audio.cancelHostPrewarm() } }
         do {
             if audio.usesMicrophone {
                 let voice = Voice()
@@ -146,16 +161,16 @@ final class VoiceMode {
         } catch {
             return .failure(StartProblem(message: "Couldn't start the audio: \(error.localizedDescription)"))
         }
-        let hostSpeech = UserDefaults.standard.bool(forKey: hostSpeechSettingKey)
         let mouth = SpeechMouth(audio: audio, hostSpeechAPI: hostSpeech ? api : nil, language: language)
-        mouth.warmUp()
+        mouth.warmUpLocalVoice()
         let ear = MicEar(audio: audio, language: language, hostRecognitionAPI: api)
-        ear.hints = { VocabCache.shared.beginListen(target.vocab, source: api) }
+        ear.recognitionTarget = { line.target.recognitionTarget }
+        ear.hints = { VocabCache.shared.beginListen(line.target.vocab, source: api) }
         return .success(Parts(ear: ear, mouth: mouth, line: line, audio: audio, files: files.count))
     }
 
     /// What the screen should say is wrong, if anything.
-    var shownProblem: String? { problem ?? call?.problem }
+    var shownProblem: String? { problem ?? call?.problem ?? recognitionNotice }
 
     /// How loud the turn is, for the orb: the microphone while he talks,
     /// the playback while the reply is read. nil: nothing to measure.
@@ -180,6 +195,7 @@ final class VoiceMode {
         call?.end()
         audio?.stop()
         audio = nil
+        recognitionNotice = nil
         call = nil
         target = nil
         destination = nil
@@ -314,6 +330,22 @@ struct SeededRandom {
 
 // MARK: - the input bar during a conversation
 
+struct MicrophoneOptions: View {
+    @AppStorage(MicrophoneChoice.key) private var selected = MicrophoneChoice.automatic
+
+    var body: some View {
+        Picker("Microphone", selection: Binding(get: { selected }, set: { choice in
+            selected = choice
+            NotificationCenter.default.post(name: MicrophoneChoice.changed, object: nil)
+        })) {
+            ForEach(MicrophoneChoice.allCases, id: \.self) { choice in
+                Text(choice.display).tag(choice)
+            }
+        }
+        .pickerStyle(.inline)
+    }
+}
+
 /// "+ Message … · mic · ×" (composer.md §2.5, §3.4): three Liquid Glass
 /// shapes, `sizeComposer` tall, `space8` apart. On appearing the × disc
 /// buds off the field's right end and the mic 100 ms later (`motion.morph`
@@ -375,7 +407,21 @@ struct VoiceModeBar: View {
                 .buttonStyle(.plain)
                 .accessibilityLabel(muted ? "Unmute" : "Mute")
                 .contextMenu {
+                    Menu {
+                        MicrophoneOptions()
+                    } label: {
+                        Label("Microphone", systemImage: "mic")
+                        Text(AVAudioSession.sharedInstance().currentRoute.inputs.first?.portName ?? "Choose input")
+                    }
                     BargeInToggle(isOn: $bargeIn)
+                    if Diag.shared.enabled {
+                        Button {
+                            Diag.shared.log("bug.mark")
+                            Diag.shared.flush()
+                        } label: {
+                            Label("Report a problem", systemImage: "ladybug")
+                        }
+                    }
                     DiagToggle()
                 }
             }

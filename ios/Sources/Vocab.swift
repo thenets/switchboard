@@ -14,6 +14,13 @@ import Foundation
 struct VocabTarget: Hashable, Sendable {
     let session: String?
     let channel: String?
+    var plan: String? = nil
+
+    /// Plans share vocabulary with the channel, but have their own recent turns.
+    var recognitionQuery: String {
+        guard let plan else { return query }
+        return query + "&plan=" + plan
+    }
 
     static func session(_ id: String) -> VocabTarget { VocabTarget(session: id, channel: nil) }
     static func channel(_ id: String) -> VocabTarget { VocabTarget(session: nil, channel: id) }
