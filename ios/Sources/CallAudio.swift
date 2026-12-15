@@ -6,7 +6,7 @@ import UIKit
 // call (restarting input between turns fails once the app is in the
 // background), a software gate deciding which recognition request, if any,
 // gets the microphone's buffers, tones played through the same engine, and
-// speech through AVSpeechSynthesizer.
+// speech from AVSpeechSynthesizer or the paired host.
 
 /// How loud something is, for the orb and the dictation waveform (0...1):
 /// written from the audio thread once per buffer, read on the main thread
@@ -207,6 +207,8 @@ final class CallAudio {
     /// synthesizer itself, so its level can be read.
     private let speechPlayer = AVAudioPlayerNode()
     private var speechFormat: AVAudioFormat?
+    private var hostSpeech: HostSpeechPlayback?
+    private var hostPrewarm: Task<Void, Never>?
     private var speechDone: ((Bool) -> Void)?
     /// Which speech is current: a cut one's late buffers are dropped.
     private var speechGen = 0
@@ -250,7 +252,7 @@ final class CallAudio {
     }
 
     /// A reply is playing through the engine (so it is echo-cancelled).
-    var playingThroughEngine: Bool { speechDone != nil && speechHeard }
+    var playingThroughEngine: Bool { hostSpeech?.isPlaying == true || (speechDone != nil && speechHeard) }
 
     func start() throws {
         // Where the sound goes, from the ports there are (AudioRoute.swift).
@@ -280,6 +282,8 @@ final class CallAudio {
 
     func stop() {
         Diag.log("audio.stop", ["running": running])
+        hostPrewarm?.cancel()
+        hostPrewarm = nil
         observers.forEach(NotificationCenter.default.removeObserver)
         observers = []
         router.onDeviceChange = nil
@@ -363,6 +367,7 @@ final class CallAudio {
             // players can lose queued speech, so let the synthesizer replay
             // the current reply on the new route.
             finishSpeech(false, gen: speechGen)
+            hostSpeech?.playbackFailed()
             speechPlayer.stop()
             engine.stop()
             configureVoiceProcessing(desired)
@@ -388,7 +393,7 @@ final class CallAudio {
         // (barge-in) changes the configuration right after the start.
         if engine.isRunning {
             player.play()
-            if speechDone != nil { speechPlayer.play() }
+            if speechDone != nil || hostSpeech?.isPlaying == true { speechPlayer.play() }
         }
         if let wait = Self.retryAfter(tapped: tapped, running: engine.isRunning, tries: restartTries) {
             restartTries += 1
@@ -499,6 +504,54 @@ final class CallAudio {
 
     // MARK: speech
 
+    func prewarmHostSpeech(_ api: API, locale: String) {
+        hostPrewarm?.cancel()
+        hostPrewarm = Task {
+            do {
+                try await api.prewarmHostSpeech(locale: locale)
+            } catch {
+                if !Task.isCancelled { Diag.log("tts.host_prewarm_failed", Diag.error(error)) }
+            }
+        }
+    }
+
+    func speakOnHost(_ text: String, locale: String, api: API) async -> HostSpeechPlayback.Outcome {
+        guard running, !text.isEmpty else { return .fallback }
+        stopSpeech()
+        let playback = HostSpeechPlayback()
+        hostSpeech = playback
+        let outcome = await playback.play { consume in
+            try await api.readHostSpeech(text, locale: locale, consume: consume)
+        } schedule: { [weak self] pcm, played in
+            guard let self, engine.isRunning, let buffer = Self.hostBuffer(pcm) else { return false }
+            connectSpeechPlayer(to: buffer.format)
+            Self.schedule(buffer, on: speechPlayer, then: played)
+            if !speechPlayer.isPlaying { speechPlayer.play() }
+            return true
+        }
+        if hostSpeech === playback {
+            hostSpeech = nil
+            speechPlayer.stop()
+        }
+        return outcome
+    }
+
+    private static let hostFormat = AVAudioFormat(standardFormatWithSampleRate: 24_000, channels: 1)!
+
+    private static func hostBuffer(_ pcm: Data) -> AVAudioPCMBuffer? {
+        let samples = AVAudioFrameCount(pcm.count / 2)
+        guard let buffer = AVAudioPCMBuffer(pcmFormat: hostFormat, frameCapacity: samples),
+              let channel = buffer.floatChannelData?[0] else { return nil }
+        buffer.frameLength = samples
+        pcm.withUnsafeBytes { (bytes: UnsafeRawBufferPointer) in
+            for i in 0..<Int(samples) {
+                let bits = UInt16(bytes[2 * i]) | (UInt16(bytes[2 * i + 1]) << 8)
+                channel[i] = Float(Int16(bitPattern: bits)) / 32_768
+            }
+        }
+        return buffer
+    }
+
     /// Renders the utterance with the synthesizer and plays it through the
     /// engine; returns when it has been heard (true), or false if nothing
     /// could be rendered (the caller then lets the synthesizer speak).
@@ -526,6 +579,8 @@ final class CallAudio {
 
     /// Cuts the speech now (the call's `stop()`).
     func stopSpeech() {
+        hostSpeech?.stop()
+        hostSpeech = nil
         speechPlayer.stop()
         finishSpeech(true, gen: speechGen)
     }
@@ -567,17 +622,20 @@ final class CallAudio {
     private func schedule(_ buffer: AVAudioPCMBuffer, last: Bool, gen: Int) {
         if speechStarted == nil { speechStarted = Date() }
         speechSeconds += Double(buffer.frameLength) / buffer.format.sampleRate
-        if speechFormat != buffer.format {
-            engine.disconnectNodeOutput(speechPlayer)
-            engine.connect(speechPlayer, to: engine.mainMixerNode, format: buffer.format)
-            speechFormat = buffer.format
-        }
+        connectSpeechPlayer(to: buffer.format)
         if last {
             Self.schedule(buffer, on: speechPlayer) { [weak self] in self?.finishSpeech(true, gen: gen) }
         } else {
             speechPlayer.scheduleBuffer(buffer)
         }
         if !speechPlayer.isPlaying { speechPlayer.play() }
+    }
+
+    private func connectSpeechPlayer(to format: AVAudioFormat) {
+        guard speechFormat != format else { return }
+        engine.disconnectNodeOutput(speechPlayer)
+        engine.connect(speechPlayer, to: engine.mainMixerNode, format: format)
+        speechFormat = format
     }
 
     nonisolated private static func schedule(_ buffer: AVAudioPCMBuffer, on player: AVAudioPlayerNode,
@@ -867,17 +925,157 @@ struct SpeechChunk: @unchecked Sendable {
 
 // MARK: - mouth
 
+/// A single host reply. The reader waits for a player slot after scheduling
+/// two frames, and the call waits for the last queued frame to play.
+@MainActor
+final class HostSpeechPlayback {
+    enum Outcome: Equatable {
+        case fallback
+        /// Playback was committed, including when the host failed partway through.
+        case played
+        case cancelled
+    }
+
+    private static let capacity = 2
+    private let firstAudioTimeout: Duration
+    private var transfer: Task<Void, Never>?
+    private var firstAudioTimer: Task<Void, Never>?
+    private var playbackTimer: Task<Void, Never>?
+    private var done: CheckedContinuation<Outcome, Never>?
+    private var slot: CheckedContinuation<Void, Never>?
+    private var pending = 0
+    private var started = false
+    private var inputEnded = false
+
+    var isPlaying: Bool { pending > 0 }
+
+    init(firstAudioTimeout: Duration = .seconds(1)) {
+        self.firstAudioTimeout = firstAudioTimeout
+    }
+
+    func play(
+        _ stream: @escaping @Sendable (@escaping HostSpeechFrames.Consumer) async throws -> Void,
+        schedule: @escaping @MainActor (Data, @escaping @MainActor () -> Void) -> Bool
+    ) async -> Outcome {
+        guard !Task.isCancelled else { return .cancelled }
+        let clock = ContinuousClock()
+        let deadline = clock.now.advanced(by: firstAudioTimeout)
+        return await withTaskCancellationHandler {
+            await withCheckedContinuation { result in
+                done = result
+                firstAudioTimer = Task { [weak self] in
+                    do { try await clock.sleep(until: deadline) } catch { return }
+                    self?.firstAudioExpired()
+                }
+                transfer = Task { [weak self] in
+                    do {
+                        try await stream { [weak self] pcm in
+                            guard let self else { throw CancellationError() }
+                            try await self.enqueue(pcm, deadline: deadline, schedule: schedule)
+                        }
+                    } catch {
+                        if !Task.isCancelled { Diag.log("tts.host_stream_failed", Diag.error(error)) }
+                    }
+                    self?.endInput()
+                }
+            }
+        } onCancel: {
+            Task { @MainActor in self.stop() }
+        }
+    }
+
+    func stop() { finish(.cancelled) }
+
+    func playbackFailed() { finish(started ? .played : .fallback) }
+
+    private func enqueue(_ pcm: Data, deadline: ContinuousClock.Instant,
+                         schedule: @MainActor (Data, @escaping @MainActor () -> Void) -> Bool) async throws {
+        try Task.checkCancellation()
+        guard done != nil else { throw CancellationError() }
+        if !started, ContinuousClock.now >= deadline {
+            firstAudioExpired()
+            throw CancellationError()
+        }
+        guard schedule(pcm, { [weak self] in self?.framePlayed() }) else {
+            playbackFailed()
+            throw CancellationError()
+        }
+        started = true
+        firstAudioTimer?.cancel()
+        pending += 1
+        if pending == 1 { watchPlayback() }
+        if pending == Self.capacity {
+            await withCheckedContinuation { slot = $0 }
+            try Task.checkCancellation()
+        }
+    }
+
+    private func firstAudioExpired() {
+        guard done != nil, !started else { return }
+        Diag.log("tts.host_first_audio_timeout")
+        finish(.fallback)
+    }
+
+    private func endInput() {
+        guard done != nil else { return }
+        inputEnded = true
+        if pending == 0 { finish(started ? .played : .fallback) }
+    }
+
+    private func framePlayed() {
+        guard done != nil, pending > 0 else { return }
+        pending -= 1
+        let waiter = slot
+        slot = nil
+        waiter?.resume()
+        if inputEnded, pending == 0 {
+            finish(.played)
+        } else {
+            watchPlayback()
+        }
+    }
+
+    private func watchPlayback() {
+        playbackTimer?.cancel()
+        guard pending > 0 else { return }
+        playbackTimer = Task { [weak self] in
+            // Even a maximum-size frame plays in under 700 ms at 24 kHz.
+            do { try await Task.sleep(for: .seconds(CallAudio.playbackSlack + 0.7)) } catch { return }
+            guard !Task.isCancelled, let self else { return }
+            Diag.log("tts.host_playback_timeout")
+            self.playbackFailed()
+        }
+    }
+
+    private func finish(_ outcome: Outcome) {
+        guard let result = done else { return }
+        done = nil
+        pending = 0
+        firstAudioTimer?.cancel()
+        playbackTimer?.cancel()
+        transfer?.cancel()
+        let waiter = slot
+        slot = nil
+        waiter?.resume()
+        result.resume(returning: outcome)
+    }
+}
+
 @MainActor
 final class SpeechMouth: Mouth {
     private let audio: CallAudio
+    private let hostSpeechAPI: API?
+    private let hostLocale: String
     private let synth = AVSpeechSynthesizer()
     private let delegate = SynthDelegate()
     private var waiting: [ObjectIdentifier: CheckedContinuation<Void, Never>] = [:]
     /// Cut by stop(): he is talking, so no echo wait.
     private var cut = false
 
-    init(audio: CallAudio) {
+    init(audio: CallAudio, hostSpeechAPI: API? = nil, language: String = "") {
         self.audio = audio
+        self.hostSpeechAPI = hostSpeechAPI
+        hostLocale = Self.hostSpeechLocale(language.isEmpty ? Locale.current.identifier : language)
         synth.usesApplicationAudioSession = true
         synth.delegate = delegate
         delegate.onEnd = { [weak self] id in
@@ -890,12 +1088,33 @@ final class SpeechMouth: Mouth {
         let u = AVSpeechUtterance(string: " ")
         u.volume = 0
         synth.speak(u)
+        if let hostSpeechAPI { audio.prewarmHostSpeech(hostSpeechAPI, locale: hostLocale) }
     }
 
     func say(_ text: String) async {
         cut = false
         Diag.shared.mark("tts")
         Diag.log("tts.start", text: text)
+        if let hostSpeechAPI {
+            let locale = switch Voice.languageCode(of: text) {
+            case "pt-BR": "pt-BR"
+            case "en-US": "en-US"
+            default: hostLocale
+            }
+            switch await audio.speakOnHost(text, locale: locale, api: hostSpeechAPI) {
+            case .played:
+                await finishSpeaking()
+                return
+            case .cancelled:
+                return
+            case .fallback:
+                guard !cut, !Task.isCancelled else { return }
+                Diag.log("tts.host_fallback", ["ms": Diag.shared.elapsed("tts")])
+                // Cancelling an in-flight reply can retire the worker. Warm its
+                // replacement while Apple speaks, outside the next turn's deadline.
+                audio.prewarmHostSpeech(hostSpeechAPI, locale: locale)
+            }
+        }
         // Through the call's engine, so the orb can follow the voice; if the
         // synthesizer renders nothing, it speaks it itself as before.
         if await !audio.speak(utterance(text), with: synth), !cut {
@@ -909,15 +1128,26 @@ final class SpeechMouth: Mouth {
                 synth.speak(u)
             }
         }
+        await finishSpeaking()
+    }
+
+    private func finishSpeaking() async {
         // The room's echo of the last word, before the microphone opens
         // (not when cut: he is already talking).
         Diag.log("tts.end", ["cut": cut, "ms": Diag.shared.elapsed("tts")])
         if !cut { try? await Task.sleep(for: .milliseconds(250)) }
     }
 
+    static func hostSpeechLocale(_ language: String) -> String {
+        switch language.lowercased().split(whereSeparator: { $0 == "-" || $0 == "_" }).first {
+        case "pt", "portuguese": return "pt-BR"
+        default: return "en-US"
+        }
+    }
+
     private func utterance(_ text: String) -> AVSpeechUtterance {
         let u = AVSpeechUtterance(string: text)
-        u.voice = Voice.bestVoice(for: Voice.languageCode(of: text) ?? Locale.current.identifier)
+        u.voice = Voice.bestVoice(for: Voice.languageCode(of: text) ?? hostLocale, preferFemale: true)
         u.prefersAssistiveTechnologySettings = false
         return u
     }

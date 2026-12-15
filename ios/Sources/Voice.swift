@@ -269,7 +269,7 @@ final class Voice {
     /// (both downloaded in Settings → Accessibility → Spoken Content →
     /// Voices), then the default. Prefers the exact region (pt-BR) over
     /// another of the same language (pt-PT).
-    static func bestVoice(for language: String) -> AVSpeechSynthesisVoice? {
+    static func bestVoice(for language: String, preferFemale: Bool = false) -> AVSpeechSynthesisVoice? {
         let base = language.split(separator: "-").first.map(String.init) ?? language
         func rank(_ v: AVSpeechSynthesisVoice) -> Int {
             let quality: Int = switch v.quality {
@@ -284,6 +284,13 @@ final class Voice {
         }
         let candidates = AVSpeechSynthesisVoice.speechVoices().filter {
             $0.language == language || $0.language.hasPrefix(base + "-")
+        }
+        if preferFemale {
+            let female = candidates.filter { $0.gender == .female && !$0.voiceTraits.contains(.isNoveltyVoice) }
+            let regional = female.filter { $0.language == language }
+            if let voice = (regional.isEmpty ? female : regional).max(by: { rank($0) < rank($1) }) {
+                return voice
+            }
         }
         return candidates.max { rank($0) < rank($1) } ?? AVSpeechSynthesisVoice(language: language)
     }

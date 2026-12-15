@@ -988,3 +988,92 @@ struct MessageBody: Encodable, Sendable {
         self.conversation = conversation
     }
 }
+
+extension API {
+    func prewarmHostSpeech(locale: String) async throws {
+        try await conn.readHostSpeech("", locale: locale, token: token) { _ in }
+    }
+
+    func readHostSpeech(_ text: String, locale: String, consume: HostSpeechFrames.Consumer) async throws {
+        try await conn.readHostSpeech(text, locale: locale, token: token, consume: consume)
+    }
+}
+
+extension Connection {
+    private struct SpeechRequest: Encodable {
+        let text: String
+        let locale: String
+    }
+
+    fileprivate func readHostSpeech(_ text: String, locale: String, token: String,
+                                   consume: HostSpeechFrames.Consumer) async throws {
+        let base = self.base
+        guard base.hasPrefix("https://"), let url = URL(string: base + "/tts") else {
+            throw APIError(message: "Bad server address: \(base)")
+        }
+        var request = URLRequest(url: url, timeoutInterval: 8)
+        request.httpMethod = "POST"
+        request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.setValue("application/octet-stream", forHTTPHeaderField: "Accept")
+        request.httpBody = try JSONEncoder().encode(SpeechRequest(text: text, locale: locale))
+        do {
+            let (bytes, response) = try await session.bytes(for: request)
+            let task = bytes.task
+            defer { task.cancel() }
+            // Also cancel the transfer while the consumer is waiting for space in the player.
+            try await withTaskCancellationHandler {
+                guard let http = response as? HTTPURLResponse else {
+                    throw APIError(message: "Invalid host speech response.")
+                }
+                let expected = text.isEmpty ? 204 : 200
+                guard http.statusCode == expected else {
+                    throw APIError(message: "Server answered \(http.statusCode)", unauthorized: http.statusCode == 401,
+                                   status: http.statusCode)
+                }
+                if text.isEmpty { return }
+                guard http.mimeType?.lowercased() == "application/octet-stream" else {
+                    throw APIError(message: "Invalid host speech content type.")
+                }
+                try await HostSpeechFrames.read(bytes, consume: consume)
+            } onCancel: {
+                task.cancel()
+            }
+        } catch {
+            try Task.checkCancellation()
+            throw Connection.explain(error, keyMismatch: check.mismatched)
+        }
+    }
+}
+
+enum HostSpeechFrames {
+    static let maxFrameBytes = 32_768
+    typealias Consumer = @Sendable (Data) async throws -> Void
+
+    enum FramingError: Error, Equatable {
+        case invalidLength
+        case prematureEOF
+    }
+
+    /// Pulls one frame at a time. The consumer can suspend reads while playback catches up.
+    static func read<Bytes: AsyncSequence>(_ bytes: Bytes, consume: Consumer) async throws where Bytes.Element == UInt8 {
+        var iterator = bytes.makeAsyncIterator()
+        while true {
+            var length: UInt32 = 0
+            for _ in 0..<4 {
+                guard let byte = try await iterator.next() else { throw FramingError.prematureEOF }
+                length = (length << 8) | UInt32(byte)
+            }
+            try Task.checkCancellation()
+            if length == 0 { return }
+            guard length <= UInt32(maxFrameBytes), length.isMultiple(of: 2) else { throw FramingError.invalidLength }
+            var pcm = Data(capacity: Int(length))
+            for _ in 0..<length {
+                guard let byte = try await iterator.next() else { throw FramingError.prematureEOF }
+                pcm.append(byte)
+            }
+            try Task.checkCancellation()
+            try await consume(pcm)
+        }
+    }
+}

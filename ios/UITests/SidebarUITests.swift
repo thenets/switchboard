@@ -123,12 +123,13 @@ final class SidebarUITests: XCTestCase {
 
     func testAccessSheet() throws {
         let app = XCUIApplication()
-        app.launchEnvironment = ["SB_SAMPLE_CHANNELS": "1"]
+        app.launchEnvironment = ["SB_SAMPLE_CHANNELS": "1", "SB_OFFLINE": "1"]
         app.launch()
         XCTAssertTrue(app.buttons["Channels"].firstMatch.waitForExistence(timeout: 15))
         // The logo, in the middle of the top bar.
         app.buttons["Switchboard"].firstMatch.tap()
         XCTAssertTrue(app.staticTexts["What Switchboard has access to"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.switches["callHostSpeech"].firstMatch.waitForExistence(timeout: 5))
         sleep(1)
         shot("6-access")
         app.buttons["Back"].tap()

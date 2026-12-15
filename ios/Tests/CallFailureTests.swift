@@ -442,3 +442,161 @@ final class DictationDuringConversationTests: XCTestCase {
         XCTAssertFalse(VoiceMode.onAir, "after it, dictation is allowed again")
     }
 }
+
+final class HostSpeechFrameTests: XCTestCase {
+    private actor Frames {
+        var values: [Data] = []
+        func append(_ frame: Data) { values.append(frame) }
+    }
+
+    private func bytes(_ data: [UInt8]) -> AsyncStream<UInt8> {
+        AsyncStream { continuation in
+            for byte in data { continuation.yield(byte) }
+            continuation.finish()
+        }
+    }
+
+    func testBigEndianLengthsKeepPCMBytesAndAcceptMaximumFrame() async throws {
+        let pcm: [UInt8] = [0xff, 0x7f, 0, 0x80]
+        let largest = [UInt8](repeating: 0x42, count: 32_768)
+        let wire: [UInt8] = [0, 0, 0, 4] + pcm + [0, 0, 0x80, 0] + largest + [0, 0, 0, 0]
+        let frames = Frames()
+        try await HostSpeechFrames.read(bytes(wire)) { await frames.append($0) }
+        let values = await frames.values
+        XCTAssertEqual(values, [Data(pcm), Data(largest)])
+    }
+
+    func testOddAndOversizedLengthsFailBeforeReadingPayload() async {
+        await assertFramingError([0, 0, 0, 3], .invalidLength)
+        await assertFramingError([0, 0, 0x80, 2], .invalidLength)
+        await assertFramingError([0xff, 0xff, 0xff, 0xff], .invalidLength)
+    }
+
+    func testEOFRequiresAnExplicitTerminator() async {
+        await assertFramingError([], .prematureEOF)
+        await assertFramingError([0, 0, 0], .prematureEOF)
+        await assertFramingError([0, 0, 0, 2, 0xff], .prematureEOF)
+        await assertFramingError([0, 0, 0, 2, 0xff, 0x7f], .prematureEOF)
+    }
+
+    private func assertFramingError(_ wire: [UInt8], _ expected: HostSpeechFrames.FramingError,
+                                    file: StaticString = #filePath, line: UInt = #line) async {
+        do {
+            try await HostSpeechFrames.read(bytes(wire)) { _ in }
+            XCTFail("Expected \(expected)", file: file, line: line)
+        } catch {
+            XCTAssertEqual(error as? HostSpeechFrames.FramingError, expected, file: file, line: line)
+        }
+    }
+}
+
+@MainActor
+final class HostSpeechPlaybackTests: XCTestCase {
+    private typealias Outcome = HostSpeechPlayback.Outcome
+    private var callbacks: [@MainActor () -> Void] = []
+    private var outcome: Outcome?
+
+    func testFailureBeforePlaybackAllowsFallback() async {
+        let playback = HostSpeechPlayback()
+        let result = await playback.play { _ in
+            throw HostSpeechFrames.FramingError.prematureEOF
+        } schedule: { _, _ in
+            XCTFail("No frame should be scheduled")
+            return false
+        }
+        XCTAssertEqual(result, .fallback)
+    }
+
+    func testTimeoutReturnsFallbackAndIgnoresAnUncooperativeLateFrame() async {
+        let playback = HostSpeechPlayback(firstAudioTimeout: .milliseconds(50))
+        let gate = Gate()
+        let result = await playback.play { consume in
+            await gate.wait()
+            do {
+                try await consume(Data([0, 0]))
+                XCTFail("A late frame should be rejected")
+            } catch is CancellationError {
+                await gate.markRejected()
+            }
+        } schedule: { _, _ in
+            XCTFail("A late frame should not be scheduled")
+            return false
+        }
+        XCTAssertEqual(result, .fallback)
+        gate.release()
+        await until { gate.rejected }
+    }
+
+    func testQueueBackpressuresAndDrainsBeforeFinishingAfterAStreamFailure() async {
+        let playback = HostSpeechPlayback()
+        let reply = start(playback, frames: 4)
+        defer { playback.stop() }
+        await until { callbacks.count >= 2 }
+        guard callbacks.count == 2 else { return XCTFail("Only two frames may be queued") }
+        XCTAssertTrue(playback.isPlaying)
+        callbacks[0]()
+        await until { callbacks.count >= 3 }
+        guard callbacks.count == 3 else { return XCTFail("One free slot should admit one frame") }
+        callbacks[1]()
+        await until { callbacks.count == 4 }
+        guard callbacks.count == 4 else { return }
+        callbacks[2]()
+        await Task.yield()
+        XCTAssertNil(outcome)
+        callbacks[3]()
+        await reply.value
+        XCTAssertEqual(outcome, .played)
+        XCTAssertFalse(playback.isPlaying)
+    }
+
+    func testStopReleasesBackpressureAndDropsLatePlayerCompletions() async {
+        let playback = HostSpeechPlayback()
+        let reply = start(playback, frames: 4)
+        await until { callbacks.count == 2 }
+        playback.stop()
+        callbacks.forEach { $0() }
+        await reply.value
+        XCTAssertEqual(callbacks.count, 2)
+        XCTAssertEqual(outcome, .cancelled)
+        XCTAssertFalse(playback.isPlaying)
+    }
+
+    private func start(_ playback: HostSpeechPlayback, frames: Int) -> Task<Void, Never> {
+        Task {
+            outcome = await playback.play { consume in
+                for _ in 0..<frames { try await consume(Data([0, 0])) }
+                throw HostSpeechFrames.FramingError.prematureEOF
+            } schedule: { _, played in
+                self.callbacks.append(played)
+                return true
+            }
+        }
+    }
+
+    private func until(_ condition: () -> Bool, file: StaticString = #filePath, line: UInt = #line) async {
+        for _ in 0..<400 {
+            if condition() { return }
+            try? await Task.sleep(for: .milliseconds(5))
+        }
+        XCTFail("Timed out waiting for host playback", file: file, line: line)
+    }
+
+    @MainActor
+    private final class Gate {
+        private var waiter: CheckedContinuation<Void, Never>?
+        private var isOpen = false
+        private(set) var rejected = false
+
+        func wait() async {
+            if !isOpen { await withCheckedContinuation { waiter = $0 } }
+        }
+
+        func release() {
+            isOpen = true
+            waiter?.resume()
+            waiter = nil
+        }
+
+        func markRejected() { rejected = true }
+    }
+}

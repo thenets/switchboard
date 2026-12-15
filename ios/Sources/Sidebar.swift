@@ -765,6 +765,7 @@ struct AccessSheet: View {
     @Environment(\.openURL) private var openURL
     @Environment(\.scenePhase) private var scenePhase
 
+    @AppStorage(VoiceMode.hostSpeechSettingKey) private var hostSpeech = false
     @State private var reach = AccessReach.load()
     @State private var channels: [Channel] = []
     @State private var agents: [String] = []
@@ -805,6 +806,13 @@ struct AccessSheet: View {
                     .padding(.top, 28)
                 card {
                     row("Your server", detail: serverDetail, systemImage: "server.rack")
+                    separator
+                    Toggle(isOn: $hostSpeech) {
+                        row("Use host voice for calls", detail: "Your host reads replies aloud on the next call.",
+                            systemImage: "waveform")
+                    }
+                    .padding(.trailing, Theme.groupPadH)
+                    .accessibilityIdentifier("callHostSpeech")
                     separator
                     Button { withAnimation(Motion.list.animation) { showFolders.toggle() } } label: {
                         row("Folders", detail: foldersDetail, systemImage: "folder",

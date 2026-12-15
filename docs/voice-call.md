@@ -10,6 +10,10 @@ From a channel chat, the call stays in that channel and shows “Talking to
 turns from that call are read aloud. If the channel fails, the turn stays in
 the channel. A call started from a task page uses that task’s conversation.
 
+The optional [host speech service](host-speech.md) can synthesize replies
+on the paired computer. The iPhone plays the stream through the call engine.
+The local speech path described below is the default and fallback.
+
 ## What exists today
 
 - `Voice.swift`: on-device speech recognition (`SFSpeechRecognizer`) with

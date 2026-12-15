@@ -51,6 +51,7 @@ final class VoiceMode {
     /// A conversation is on somewhere in the app (dictation stays off then:
     /// it would take the audio session from under it).
     static private(set) var onAir = false
+    static let hostSpeechSettingKey = "callHostSpeech"
 
     /// Who the conversation going now is with.
     private(set) var target: CallTarget?
@@ -145,7 +146,8 @@ final class VoiceMode {
         } catch {
             return .failure(StartProblem(message: "Couldn't start the audio: \(error.localizedDescription)"))
         }
-        let mouth = SpeechMouth(audio: audio)
+        let hostSpeech = UserDefaults.standard.bool(forKey: hostSpeechSettingKey)
+        let mouth = SpeechMouth(audio: audio, hostSpeechAPI: hostSpeech ? api : nil, language: language)
         mouth.warmUp()
         let ear = MicEar(audio: audio, language: language)
         ear.hints = { VocabCache.shared.beginListen(target.vocab, source: api) }
