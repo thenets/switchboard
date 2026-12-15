@@ -426,7 +426,8 @@ struct SessionPage: View {
     @FocusState private var typing: Bool
 
     /// The native transcript; nil keeps the task transcript (terminal sessions).
-    @State private var native: NativeTranscript?
+    @State private var nativeDisplay: NativeSessionDisplay?
+    private var native: NativeTranscript? { nativeDisplay?.transcript }
     /// `native` holds every item, not only the floating card's tail it
     /// opened on (`NativeCache`).
     @State private var nativeFull = false
@@ -437,13 +438,16 @@ struct SessionPage: View {
     @State private var settled = false
     /// The first load is taking long: only then the spinner.
     @State private var slow = false
-    /// The `/stream` subscription is up: it alone moves the transcript.
-    @State private var streaming = false
     @State private var panel: PanelMode = .closed
     @State private var toolItem: NativeItem?
     @State private var commandList: CommandList?
     @State private var showHost = false
     @State private var atBottom = true
+    @State private var window = SessionWindow()
+    @State private var scrollAnchor: String?
+    @State private var pageAnchor: String?
+    @State private var bottomVisible = false
+    @State private var scrollPhase: ScrollPhase = .idle
 
     /// Dictation (the mic).
     @State private var voice = Voice()
@@ -461,7 +465,8 @@ struct SessionPage: View {
         // Open on what the card (or an earlier visit) already has: the page
         // is full at once, already at the bottom (session-native.md §11).
         if !NativeSample.enabled, let seen = NativeCache.entries[sessionID] {
-            _native = State(initialValue: seen.transcript)
+            _nativeDisplay = State(initialValue: NativeSessionDisplay(transcript: seen.transcript,
+                                                                     rows: seen.rows ?? seen.transcript.rows))
             _nativeFull = State(initialValue: seen.full)
             _structured = State(initialValue: true)
             _loaded = State(initialValue: true)
@@ -506,9 +511,14 @@ struct SessionPage: View {
             try? await Task.sleep(for: .seconds(0.8))
             slow = true
         }
-        .onChange(of: native) { _, t in
-            if let t, !NativeSample.enabled { NativeCache.put(sessionID, t, full: nativeFull) }
+        #if DEBUG
+        .onChange(of: native?.seq) { _, seq in
+            if let seq { SessionPerfStats.publish(sessionID, seq, kind: "renders") }
         }
+        .onAppear {
+            if nativeFull { SessionPerfStats.increment(sessionID, "cacheOpens") }
+        }
+        #endif
         .onAppear { voice.onPause = { if voice.transcript.isEmpty { cancelDictation() } } }
         .onDisappear { Task { _ = await voice.stopListening() } }
         .onChange(of: voice.transcript) { _, said in
@@ -662,19 +672,82 @@ struct SessionPage: View {
 
     // MARK: Transcript
 
+    private var transcriptReady: Bool {
+        loaded && (structured != true || nativeDisplay != nil)
+    }
+
+    private func isUserScroll(_ phase: ScrollPhase) -> Bool {
+        phase == .interacting || phase == .decelerating
+    }
+
+    private func setPinned(_ pinned: Bool) {
+        guard atBottom != pinned else { return }
+        if pinned {
+            pageAnchor = nil
+            window = SessionWindow()
+        } else if let nativeDisplay {
+            window.hold(nativeDisplay.rows)
+        } else {
+            window.hold(shownTasks)
+        }
+        withAnimation(Motion.fade) { atBottom = pinned }
+    }
+
+    private func bottomVisibility(_ visible: Bool) {
+        guard !visible || showingLatest else { return }
+        bottomVisible = visible
+        if visible || isUserScroll(scrollPhase) { setPinned(visible) }
+    }
+
+    private var showingLatest: Bool {
+        if let rows = nativeDisplay?.rows { return window.range(in: rows).upperBound == rows.count }
+        return window.range(in: shownTasks).upperBound == shownTasks.count
+    }
+
+    private func page(_ ids: [String]) {
+        guard settled, !ids.isEmpty, !atBottom || isUserScroll(scrollPhase) else { return }
+        var next = window
+        if let rows = nativeDisplay?.rows {
+            next.move(in: rows, visible: Set(ids))
+        } else {
+            next.move(in: shownTasks, visible: Set(ids))
+        }
+        guard next != window else { return }
+        setPinned(false)
+        bottomVisible = false
+        // A fast fling can carry the old offset into an entirely different
+        // row after the swap. Keep the same visible ID across the layout.
+        pageAnchor = scrollAnchor.flatMap { ids.contains($0) ? $0 : nil } ?? ids.first
+        window = next
+    }
+
+    private func jumpToLatest(_ proxy: ScrollViewProxy) {
+        let nearby = showingLatest
+        setPinned(true)
+        if nearby {
+            withAnimation(Motion.list.animation) { proxy.scrollTo("bottom", anchor: .bottom) }
+        } else {
+            Task { @MainActor in
+                await Task.yield()
+                proxy.scrollTo("bottom", anchor: .bottom)
+            }
+        }
+    }
+
     private var transcript: some View {
-        ScrollViewReader { proxy in
+        let bounds = nativeDisplay.map { window.range(in: $0.rows) } ?? window.range(in: shownTasks)
+        return ScrollViewReader { proxy in
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 0) {
-                    if !loaded {
+                    if !transcriptReady {
                         if slow {
                             ProgressView()
                                 .tint(Theme.textSecondary)
                                 .frame(maxWidth: .infinity)
                                 .padding(.top, 20)
                         }
-                    } else if let native {
-                        NativeTranscriptView(rows: native.rows,
+                    } else if let nativeDisplay {
+                        NativeTranscriptView(rows: Array(nativeDisplay.rows[bounds]),
                                              onTool: { toolItem = $0 },
                                              onGroup: { commandList = CommandList(members: $0) })
                     } else {
@@ -685,21 +758,45 @@ struct SessionPage: View {
                                 .frame(maxWidth: .infinity)
                                 .padding(.top, 40)
                         }
-                        ForEach(shownTasks) { t in
+                        ForEach(shownTasks[bounds]) { t in
                             TranscriptTurn(task: t)
                         }
                     }
                     Color.clear.frame(height: 1).id("bottom")
+                        .overlay(alignment: .bottom) {
+                            Color.clear.frame(height: 40)
+                                .onScrollVisibilityChange(threshold: 0.5, bottomVisibility)
+                                .onDisappear { bottomVisibility(false) }
+                                .allowsHitTesting(false)
+                        }
                 }
+                .scrollTargetLayout()
                 .padding(.horizontal, Theme.marginScreen)
                 .padding(.top, Theme.space8)
                 .padding(.bottom, Theme.space12)
             }
+            .scrollPosition(id: $scrollAnchor, anchor: .top)
+            .onScrollTargetVisibilityChange(idType: String.self, threshold: 0.01, page)
+            .onChange(of: bounds.lowerBound) { _, _ in
+                guard let anchor = pageAnchor else { return }
+                pageAnchor = nil
+                proxy.scrollTo(anchor, anchor: .top)
+            }
+            #if DEBUG
+            .onChange(of: bounds, initial: true) { _, range in
+                SessionPerfStats.maximum(sessionID, "maxRows", value: Int64(range.count))
+                SessionPerfStats.publish(sessionID, Int64(range.lowerBound), kind: "windowStart")
+            }
+            #endif
             .scrollDismissesKeyboard(.interactively)
-            .defaultScrollAnchor(.bottom)
-            .defaultScrollAnchor(.bottom, for: .sizeChanges)
+            .defaultScrollAnchor(.bottom, for: .initialOffset)
+            .defaultScrollAnchor(.bottom, for: .alignment)
             // Not drawn until it sits at its bottom (§11).
-            .opacity(settled || !loaded ? 1 : 0)
+            .opacity(settled || !transcriptReady ? 1 : 0)
+            .onScrollPhaseChange { old, phase in
+                scrollPhase = phase
+                if phase == .idle, isUserScroll(old) { setPinned(bottomVisible) }
+            }
             .onScrollGeometryChange(for: PagePin.self) { g in
                 // The end of the content above the composer, not under it:
                 // the composer is a bottom inset, and `visibleRect` reaches
@@ -708,20 +805,20 @@ struct SessionPage: View {
                 return PagePin(height: g.containerSize.height, content: g.contentSize.height,
                                bottom: g.contentOffset.y >= end - 40)
             } action: { old, now in
-                // Pinned, and the view or its content changed size (rows
-                // arriving, text streaming in, lazy rows measuring): stay at
-                // the bottom in the same frame, no animated scroll (§11);
-                // only his own scroll unpins it.
-                if atBottom, now.height != old.height || now.content != old.content {
-                    proxy.scrollTo("bottom", anchor: .bottom)
+                // Lazy rows can resize during a drag into history. Let the
+                // drag establish the pin before correcting other size changes.
+                if isUserScroll(scrollPhase) {
+                    if !now.bottom { setPinned(false) }
                     return
                 }
-                if now.bottom != atBottom { withAnimation(Motion.fade) { atBottom = now.bottom } }
+                if atBottom, now.height != old.height || now.content != old.content {
+                    proxy.scrollTo("bottom", anchor: .bottom)
+                }
             }
-            .task(id: loaded) {
+            .task(id: transcriptReady) {
                 // The first content: put it at its bottom, let the lazy rows
                 // measure, put it there again, then show it.
-                guard loaded, !settled else { return }
+                guard transcriptReady, !settled else { return }
                 proxy.scrollTo("bottom", anchor: .bottom)
                 await Task.yield()
                 try? await Task.sleep(for: .milliseconds(16))
@@ -730,7 +827,7 @@ struct SessionPage: View {
                 settled = true
             }
             .onChange(of: typing) { _, now in
-                if now { withAnimation(Motion.keyboard.animation) { proxy.scrollTo("bottom", anchor: .bottom) } }
+                if now { jumpToLatest(proxy) }
             }
             .safeAreaInset(edge: .bottom, spacing: 0) {
                 VStack(spacing: 0) {
@@ -738,7 +835,7 @@ struct SessionPage: View {
                         HStack {
                             Spacer()
                             Button {
-                                withAnimation(Motion.list.animation) { proxy.scrollTo("bottom", anchor: .bottom) }
+                                jumpToLatest(proxy)
                             } label: {
                                 Image(systemName: "arrow.down")
                                     .font(.system(size: 17, weight: .medium))
@@ -903,7 +1000,8 @@ struct SessionPage: View {
 
     private func load() async {
         if NativeSample.enabled, native == nil {
-            native = NativeSample.transcript()
+            let transcript = NativeSample.transcript()
+            nativeDisplay = NativeSessionDisplay(transcript: transcript, rows: transcript.rows)
             structured = true
             #if DEBUG
             showDemo()
@@ -915,11 +1013,13 @@ struct SessionPage: View {
             return
         }
         do {
-            async let s = api.sessions()
-            async let t = api.tasks(session: sessionID)
-            session = try await s.first { $0.id == sessionID }
-            let new = try await t
-            if new != tasks { tasks = new }
+            session = try await api.sessions().first { $0.id == sessionID }
+            // Only terminal sessions render the task history. Structured
+            // sessions already receive every turn through the journal.
+            if session?.isStructured != true && structured != true {
+                let new = try await api.tasks(session: sessionID)
+                if new != tasks { tasks = new }
+            }
             error = nil
         } catch {
             if !sampleSessions { self.error = error.localizedDescription }
@@ -927,14 +1027,6 @@ struct SessionPage: View {
         if !NativeSample.enabled, let session {
             // The session list says whether it streams (docs/native-sessions.md).
             if session.isStructured {
-                // While no stream is up, the poll refreshes it; a snapshot
-                // older than what the stream already folded in is dropped.
-                if !streaming, let t = await api.nativeTranscript(session: sessionID, known: true), !streaming {
-                    if t.seq >= native?.seq ?? .min {
-                        nativeFull = true
-                        if t != native { native = t }
-                    }
-                }
                 if structured != true { structured = true }
             } else if structured == nil {
                 structured = false
@@ -945,39 +1037,24 @@ struct SessionPage: View {
         loaded = true
     }
 
-    /// Follows `GET /sessions/{id}/stream` from the transcript's seq: each op
-    /// folds in as it comes. A `reset` (the server can't replay from there)
-    /// refetches the items; a dropped stream reconnects after 2 s, the
-    /// 2 s poll covering the gap (session-native.md §10).
     private func follow() async {
         guard structured == true, !NativeSample.enabled, !sessionID.hasPrefix("sample-") else { return }
         // The card's tail it may have opened on is not enough to follow from.
-        var refetch = native == nil || !nativeFull
-        var reset = false
-        while !Task.isCancelled {
-            if refetch, let t = await api.nativeTranscript(session: sessionID, known: true) {
-                let next = NativeTranscript.newer(native, t, force: reset)
-                if next != native { native = next }
-                nativeFull = true
-                refetch = false
-                reset = false
-            }
-            if let from = native?.seq, !refetch {
-                do {
-                    for try await op in api.nativeStream(session: sessionID, after: from) {
-                        streaming = true
-                        if op.op == "reset" { refetch = true; reset = true; break }
-                        // In place, no animation: a row appears in one frame
-                        // at the bottom while pinned (§11).
-                        native?.apply(op)
-                    }
-                } catch {}
-                streaming = false
-                if refetch { continue }
-            }
-            try? await Task.sleep(for: .seconds(2))
-        }
-        streaming = false
+        let sync = NativeTranscriptSync(full: nativeFull ? native : nil)
+        let projection = NativeSessionProjection()
+        await sync.follow(api.nativeTranscriptSource(session: sessionID), project: { transcript in
+            await projection.display(transcript)
+        }, publish: { display, reset in
+            guard !Task.isCancelled else { return false }
+            if reset { setPinned(true) }
+            nativeFull = true
+            nativeDisplay = display
+            NativeCache.put(sessionID, display.transcript, full: true, rows: display.rows, reset: reset)
+            #if DEBUG
+            SessionPerfStats.publish(sessionID, display.transcript.seq)
+            #endif
+            return true
+        })
     }
 
     private func send() async {

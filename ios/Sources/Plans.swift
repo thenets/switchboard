@@ -243,6 +243,9 @@ struct PlanTurn: Identifiable {
     }
 
     static func map(_ messages: [PlanMessage], transcripts: [String: NativeTranscript]) -> [PlanTurn] {
+        #if DEBUG
+        SessionPerfStats.increment("model", "turnMaps")
+        #endif
         var replies: [String: [NativeItem]] = [:]
         var tails: Set<String> = []
         for (session, group) in Dictionary(grouping: messages, by: { $0.session ?? "" }) {

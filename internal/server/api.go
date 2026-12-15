@@ -17,6 +17,7 @@ import (
 	"switchboard/internal/auth"
 	"switchboard/internal/diag"
 	"switchboard/internal/machines"
+	"switchboard/internal/native"
 )
 
 // Who may call a route.
@@ -1181,12 +1182,22 @@ func (s *Server) serveEvents(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// serveStream sends a structured session's ops after ?after=<seq>, then
-// live ones, as server-sent events. A seq the server doesn't know (ahead
-// of its journal) gets one {"op":"reset"}: the client re-reads /items.
+const (
+	sessionReplayIndividual = 32
+	sessionReplayBatch      = 512
+	sessionReplayProbe      = 4096
+	sessionReplayCheapBytes = 256 << 10
+	sessionBatchOps         = 128
+	sessionBatchBytes       = 128 << 10
+	sessionBatchPrefix      = `data: {"op":"batch","ops":[`
+	// Reserve room for the envelope, 64-bit sequences and the SSE framing.
+	sessionBatchOverhead = len(sessionBatchPrefix + `],"from":9223372036854775807,"seq":9223372036854775807}` + "\n\n")
+)
+
+// serveStream sends historical ops, then live ones. Clients opt into batch
+// frames and snapshot hints with batch=1.
 func (s *Server) serveStream(w http.ResponseWriter, r *http.Request) {
-	fl, okf := w.(http.Flusher)
-	if !okf {
+	if _, ok := w.(http.Flusher); !ok {
 		http.Error(w, "streaming unsupported", http.StatusInternalServerError)
 		return
 	}
@@ -1195,25 +1206,31 @@ func (s *Server) serveStream(w http.ResponseWriter, r *http.Request) {
 		reply(w, nil, err)
 		return
 	}
-	after, _ := strconv.ParseInt(r.URL.Query().Get("after"), 10, 64)
-	past, live, cancel, known := j.Since(after)
+	q := r.URL.Query()
+	after, _ := strconv.ParseInt(q.Get("after"), 10, 64)
+	past, live, cancel, known := j.Subscribe(after)
 	defer cancel()
 	w.Header().Set("Content-Type", "text/event-stream")
 	w.Header().Set("Cache-Control", "no-cache")
-	fmt.Fprint(w, ": connected\n\n")
-	send := func(v any) {
-		data, _ := json.Marshal(v)
-		fmt.Fprintf(w, "data: %s\n\n", data)
-	}
-	if !known {
-		send(map[string]any{"seq": 0, "op": "reset"})
-		fl.Flush()
+	stream := sessionStream{w: w, rc: http.NewResponseController(w), ctx: r.Context()}
+	defer stream.clearDeadline()
+	if !stream.write([]byte(": connected\n\n")) {
 		return
 	}
-	for _, op := range past {
-		send(op)
+	if !known {
+		stream.notice("reset", 0)
+		return
 	}
-	fl.Flush()
+	batched := q.Get("batch") == "1" && past.Len() > sessionReplayIndividual
+	force := q.Get("replay") == "1"
+	if batched && !force && stream.snapshotNeeded(past) {
+		stream.notice("snapshot", past.Seq)
+		return
+	}
+	if !stream.replay(past, batched, force) {
+		return
+	}
+
 	ping := time.NewTicker(15 * time.Second)
 	defer ping.Stop()
 	for {
@@ -1223,29 +1240,174 @@ func (s *Server) serveStream(w http.ResponseWriter, r *http.Request) {
 		case <-s.draining():
 			// The server is stopping: the client reconnects with its
 			// last seq (a comment, so no op decoder trips on it).
-			fmt.Fprint(w, ": "+EventRestarting+"\n\n")
-			fl.Flush()
+			if stream.write([]byte(": " + EventRestarting + "\n\n")) {
+				stream.flush()
+			}
 			return
 		case <-ping.C:
-			fmt.Fprint(w, ": ping\n\n")
-			fl.Flush()
-		case op, open := <-live:
-			if !open {
+			if !stream.write([]byte(": ping\n\n")) || !stream.flush() {
 				return
 			}
-			send(op)
-			// Whatever else is ready goes in the same flush.
-			for more := true; more; {
-				select {
-				case op := <-live:
-					send(op)
-				default:
-					more = false
+		case op, open := <-live:
+			if !open || !stream.send(op) {
+				return
+			}
+			// Read only what's already queued so a burst cannot delay the flush.
+			for range len(live) {
+				op, open = <-live
+				if !open {
+					break
+				}
+				if !stream.send(op) {
+					return
 				}
 			}
-			fl.Flush()
+			if !stream.flush() || !open {
+				return
+			}
 		}
 	}
+}
+
+type sessionStream struct {
+	w       http.ResponseWriter
+	rc      *http.ResponseController
+	ctx     context.Context
+	writing bool
+}
+
+// Each group of writes gets a deadline so an idle stream stays open while a
+// client that stops reading cannot hold the connection indefinitely.
+func (s *sessionStream) write(data []byte) bool {
+	if s.ctx.Err() != nil {
+		return false
+	}
+	if !s.writing {
+		_ = s.rc.SetWriteDeadline(time.Now().Add(10 * time.Second))
+		s.writing = true
+	}
+	_, err := s.w.Write(data)
+	return err == nil
+}
+
+func (s *sessionStream) clearDeadline() {
+	if s.writing {
+		_ = s.rc.SetWriteDeadline(time.Time{})
+		s.writing = false
+	}
+}
+
+func (s *sessionStream) flush() bool {
+	err := s.rc.Flush()
+	s.clearDeadline()
+	return err == nil
+}
+
+func (s *sessionStream) send(v any) bool {
+	data, err := json.Marshal(v)
+	return err == nil && s.data(data)
+}
+
+func (s *sessionStream) data(data []byte) bool {
+	return s.write([]byte("data: ")) && s.write(data) && s.write([]byte("\n\n"))
+}
+
+func (s *sessionStream) notice(op string, seq int64) {
+	if s.send(native.Op{Op: op, Seq: seq}) {
+		s.flush()
+	}
+}
+
+func (s *sessionStream) snapshotNeeded(past native.Replay) bool {
+	if past.Len() <= sessionReplayBatch || past.Len() <= past.Total/4 {
+		return false
+	}
+	if past.Len() > sessionReplayProbe {
+		return true
+	}
+	bytes := 0
+	for i := range past.Len() {
+		if s.ctx.Err() != nil {
+			return false
+		}
+		data, err := json.Marshal(past.At(i))
+		if err != nil || len(data)+sessionBatchOverhead > sessionBatchBytes {
+			return true
+		}
+		bytes += len(data)
+		if bytes > sessionReplayCheapBytes {
+			return true
+		}
+	}
+	return false
+}
+
+func (s *sessionStream) replay(past native.Replay, batched, force bool) bool {
+	if !batched {
+		for i := range past.Len() {
+			if !s.send(past.At(i)) || ((i+1)%sessionBatchOps == 0 && !s.flush()) {
+				return false
+			}
+		}
+		return s.flush()
+	}
+	var batch []byte
+	var first, last int64
+	count := 0
+	budget := sessionBatchBytes - sessionBatchOverhead + len(sessionBatchPrefix)
+	flush := func() bool {
+		if count > 0 {
+			batch = append(batch, `],"from":`...)
+			batch = strconv.AppendInt(batch, first, 10)
+			batch = append(batch, `,"seq":`...)
+			batch = strconv.AppendInt(batch, last, 10)
+			batch = append(batch, "}\n\n"...)
+			if !s.write(batch) {
+				return false
+			}
+			batch = batch[:len(sessionBatchPrefix)]
+			count = 0
+		}
+		return s.flush()
+	}
+	for i := range past.Len() {
+		if s.ctx.Err() != nil {
+			return false
+		}
+		op := past.At(i)
+		data, err := json.Marshal(op)
+		if err != nil {
+			return false
+		}
+		if len(data)+sessionBatchOverhead > sessionBatchBytes {
+			if !force {
+				s.notice("snapshot", past.Seq)
+				return false
+			}
+			if !flush() || !s.data(data) || !s.flush() {
+				return false
+			}
+			continue
+		}
+		if count == sessionBatchOps || (count > 0 && len(batch)+len(data)+1 > budget) {
+			if !flush() {
+				return false
+			}
+		}
+		if batch == nil {
+			capacity := min(sessionBatchBytes, max(4096, len(data)*min(past.Len(), sessionBatchOps)+sessionBatchOverhead))
+			batch = append(make([]byte, 0, capacity), sessionBatchPrefix...)
+		}
+		if count == 0 {
+			first = op.Seq
+		} else {
+			batch = append(batch, ',')
+		}
+		last = op.Seq
+		batch = append(batch, data...)
+		count++
+	}
+	return flush()
 }
 
 func ok() map[string]bool { return map[string]bool{"ok": true} }

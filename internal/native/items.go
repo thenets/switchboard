@@ -163,11 +163,12 @@ type Snapshot struct {
 // Journal is one session's items.jsonl: every op, appended, folded into a
 // Transcript in memory, and pushed to whoever streams the session.
 type Journal struct {
-	path string
-	mu   sync.Mutex
-	t    *Transcript
-	ops  []Op // every op since the file was opened, for replays
-	subs map[chan Op]struct{}
+	path   string
+	mu     sync.Mutex
+	t      *Transcript
+	ops    []Op // append-only; published entries are immutable
+	suffix int  // index of the first op after the most recent gap
+	subs   map[chan Op]int64
 	// pending: ops made but not yet written (Flush writes them).
 	pending []Op
 }
@@ -175,7 +176,7 @@ type Journal struct {
 // OpenJournal loads a journal (an empty one when the file is missing). A
 // torn last line (the server died mid-write) is cut off.
 func OpenJournal(path string) (*Journal, error) {
-	j := &Journal{path: path, t: NewTranscript(), subs: map[chan Op]struct{}{}}
+	j := &Journal{path: path, t: NewTranscript(), subs: map[chan Op]int64{}}
 	f, err := os.Open(path)
 	if errors.Is(err, os.ErrNotExist) {
 		return j, nil
@@ -190,9 +191,9 @@ func OpenJournal(path string) (*Journal, error) {
 		line, err := r.ReadBytes('\n')
 		if len(line) > 0 && line[len(line)-1] == '\n' {
 			var op Op
-			if json.Unmarshal(bytes.TrimSpace(line), &op) == nil {
+			if json.Unmarshal(bytes.TrimSpace(line), &op) == nil && op.Seq > j.t.Seq {
 				j.t.Apply(op)
-				j.ops = append(j.ops, op)
+				j.remember(op)
 			}
 			good += int64(len(line))
 		}
@@ -207,6 +208,13 @@ func OpenJournal(path string) (*Journal, error) {
 		_ = os.Truncate(path, good)
 	}
 	return j, nil
+}
+
+func (j *Journal) remember(op Op) {
+	if n := len(j.ops); n > 0 && j.ops[n-1].Seq != op.Seq-1 {
+		j.suffix = n
+	}
+	j.ops = append(j.ops, op)
 }
 
 // Lock gives the folder the transcript; Unlock lets go of it. Ops made
@@ -267,9 +275,15 @@ func (j *Journal) Flush(raw int64) error {
 	cerr := f.Close()
 	for _, op := range j.pending {
 		op.Raw = 0
-		j.ops = append(j.ops, op)
+		j.remember(op)
+		if len(j.subs) == 0 {
+			continue
+		}
 		pub := publicOp(op)
-		for ch := range j.subs {
+		for ch, after := range j.subs {
+			if op.Seq <= after {
+				continue
+			}
 			select {
 			case ch <- pub:
 			default:
@@ -321,27 +335,58 @@ func (j *Journal) State() State {
 	return j.t.State
 }
 
-// Since returns the ops after seq and a channel of the ones to come (call
-// cancel when done). ok is false when seq is unknown (ahead of the journal):
-// the client must re-read the snapshot.
-func (j *Journal) Since(seq int64) (past []Op, live <-chan Op, cancel func(), ok bool) {
+// Replay is an immutable range of journal ops captured at subscription time.
+type Replay struct {
+	Seq   int64 // current snapshot sequence at subscription time
+	Total int   // number of ops stored in the journal
+	ops   []Op
+}
+
+// Len returns the number of ops to replay.
+func (r Replay) Len() int { return len(r.ops) }
+
+// At returns the public op at replay index i.
+func (r Replay) At(i int) Op { return publicOp(r.ops[i]) }
+
+// Subscribe captures the ops after seq and registers for subsequent ops in
+// one lock acquisition. A replay can be read without holding the lock. If a
+// required op is missing or seq is ahead, the client must re-read /items.
+func (j *Journal) Subscribe(seq int64) (past Replay, live <-chan Op, cancel func(), ok bool) {
 	j.mu.Lock()
 	defer j.mu.Unlock()
+	seq = max(0, seq)
 	if seq > j.t.Seq {
-		return nil, nil, func() {}, false
+		return Replay{}, nil, func() {}, false
 	}
-	for _, op := range j.ops {
-		if op.Seq > seq {
-			past = append(past, publicOp(op))
+	n := len(j.ops)
+	past = Replay{Seq: j.t.Seq, Total: n}
+	if n > 0 && seq < j.ops[n-1].Seq {
+		first := j.ops[j.suffix].Seq
+		if seq < first-1 {
+			return Replay{}, nil, func() {}, false
 		}
+		start := j.suffix + int(seq+1-first)
+		past.ops = j.ops[start:n:n]
 	}
 	ch := make(chan Op, 256)
-	j.subs[ch] = struct{}{}
+	j.subs[ch] = seq
 	return past, ch, func() {
 		j.mu.Lock()
 		delete(j.subs, ch)
 		j.mu.Unlock()
 	}, true
+}
+
+// Since returns a copy of the replay ops and the subsequent live subscription.
+func (j *Journal) Since(seq int64) (past []Op, live <-chan Op, cancel func(), ok bool) {
+	r, live, cancel, ok := j.Subscribe(seq)
+	if r.Len() > 0 {
+		past = make([]Op, r.Len())
+		for i := range past {
+			past[i] = r.At(i)
+		}
+	}
+	return past, live, cancel, ok
 }
 
 // Private fields (a leading "_") are the adapter's notes on an item; the
@@ -358,6 +403,9 @@ func stripPrivate(it Item) {
 // the journal's raw offset.
 func publicOp(op Op) Op {
 	op.Raw = 0
+	if op.Op == "delta" && len(op.Field) > 0 && op.Field[0] == '_' {
+		return Op{Seq: op.Seq, Op: "noop"}
+	}
 	if op.Item != nil {
 		op.Item = op.Item.clone()
 		stripPrivate(op.Item)

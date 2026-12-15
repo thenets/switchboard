@@ -11,6 +11,25 @@ targets:
     type: application
     platform: iOS
     sources: [Sources]
+    postBuildScripts:
+      - name: Install opt-in session performance fixtures
+        basedOnDependencyAnalysis: false
+        script: |
+          set -eu
+          perf_bundle="$TARGET_BUILD_DIR/$UNLOCALIZED_RESOURCES_FOLDER_PATH/SessionPerf"
+          if [ "$CONFIGURATION" = Debug ] && [ "${SB_PERF:-0}" = 1 ]; then
+            for profile in small representative large stress; do
+              fixture="$SRCROOT/build/sessionperf/$profile.json"
+              test -s "$fixture" || { echo "error: missing $fixture (run the sessionperf generator)"; exit 1; }
+              mkdir -p "$perf_bundle"
+              cp "$fixture" "$perf_bundle/"
+            done
+          elif [ -d "$perf_bundle" ]; then
+            for profile in small representative large stress; do
+              rm -f "$perf_bundle/$profile.json"
+            done
+            rmdir "$perf_bundle"
+          fi
     info:
       path: Sources/Info.plist
       properties:
@@ -60,12 +79,28 @@ targets:
   SwitchboardTests:
     type: bundle.unit-test
     platform: iOS
-    sources: [Tests]
+    sources:
+      - path: Tests
+        excludes: [SessionPerfTests.swift]
     dependencies:
       - target: Switchboard
     settings:
       base:
         GENERATE_INFOPLIST_FILE: YES
+        "CODE_SIGN_STYLE[sdk=iphonesimulator*]": Manual
+        "CODE_SIGN_IDENTITY[sdk=iphonesimulator*]": "-"
+        "DEVELOPMENT_TEAM[sdk=iphonesimulator*]": ""
+  SwitchboardPerfTests:
+    type: bundle.unit-test
+    platform: iOS
+    sources: [Tests/SessionPerfTests.swift]
+    dependencies:
+      - target: Switchboard
+    settings:
+      base:
+        GENERATE_INFOPLIST_FILE: YES
+        CODE_SIGN_STYLE: Automatic
+        DEVELOPMENT_TEAM: "$(IOS_TEAM_ID)"
         "CODE_SIGN_STYLE[sdk=iphonesimulator*]": Manual
         "CODE_SIGN_IDENTITY[sdk=iphonesimulator*]": "-"
         "DEVELOPMENT_TEAM[sdk=iphonesimulator*]": ""
@@ -80,10 +115,22 @@ targets:
       base:
         GENERATE_INFOPLIST_FILE: YES
         TEST_TARGET_NAME: Switchboard
+        CODE_SIGN_STYLE: Automatic
+        DEVELOPMENT_TEAM: "$(IOS_TEAM_ID)"
         "CODE_SIGN_STYLE[sdk=iphonesimulator*]": Manual
         "CODE_SIGN_IDENTITY[sdk=iphonesimulator*]": "-"
         "DEVELOPMENT_TEAM[sdk=iphonesimulator*]": ""
 schemes:
+  SwitchboardPerfTests:
+    build:
+      targets:
+        Switchboard: all
+        SwitchboardPerfTests: [test]
+    test:
+      config: Debug
+      targets: [SwitchboardPerfTests]
+      environmentVariables:
+        SB_OFFLINE: "1"
   SwitchboardUI:
     build:
       targets:

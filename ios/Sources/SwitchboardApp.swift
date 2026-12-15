@@ -6,7 +6,15 @@ struct SwitchboardApp: App {
 
     var body: some Scene {
         WindowGroup {
+            #if DEBUG
+            if let profile = ProcessInfo.processInfo.environment["SB_PERF_PROFILE"] {
+                SessionPerfHome(profile: profile)
+            } else {
+                RootView()
+            }
+            #else
             RootView()
+            #endif
         }
     }
 }

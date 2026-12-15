@@ -526,6 +526,12 @@ final class Connection: Sendable {
     /// Receives JSON events and the same colon-prefixed controls as SSE.
     @MainActor
     func readEvents(after: Int64?, token: String, send: @MainActor (ServerEvent?) -> Void) async throws {
+        #if DEBUG
+        if let transport = SessionPerfTransport.forBase(base) {
+            try await transport.readEvents()
+            return
+        }
+        #endif
         let request = try Self.eventRequest(base: base, after: after, token: token)
         let socket = session.webSocketTask(with: request)
         socket.maximumMessageSize = 16 << 20
@@ -557,36 +563,44 @@ final class Connection: Sendable {
         }
     }
 
-    /// Server-sent events of any shape: each `data: {json}` line decoded as
-    /// `T` (lines that don't decode are skipped).
-    func stream<T: Decodable & Sendable>(_ path: String, token: String?, as: T.Type) -> AsyncThrowingStream<T, Error> {
-        AsyncThrowingStream { cont in
-            let task = Task {
-                let base = self.base
-                do {
-                    guard base.hasPrefix("https://"), let url = URL(string: base + path) else {
-                        throw APIError(message: "Bad server address: \(base)")
+    /// Read one complete SSE event at a time and wait for the caller to
+    /// consume it before reading the next one.
+    func readStream(_ path: String, token: String?, consume: @Sendable (Data) async throws -> Void) async throws {
+        let base = self.base
+        do {
+            #if DEBUG
+            if let transport = SessionPerfTransport.forBase(base) {
+                try await transport.readStream(path) { line in
+                    if let data = try SessionEventReader.payload(line.utf8) {
+                        try await consume(data)
                     }
-                    // The server pings every 15 s: 40 s of nothing means the connection is gone.
-                    var req = URLRequest(url: url, timeoutInterval: 40)
-                    if let token { req.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization") }
-                    let (bytes, resp) = try await session.bytes(for: req)
-                    if let http = resp as? HTTPURLResponse, http.statusCode >= 300 {
-                        throw APIError(message: "Server answered \(http.statusCode)", unauthorized: http.statusCode == 401)
-                    }
-                    for try await line in bytes.lines where line.hasPrefix("data: ") {
-                        if let e = try? JSONDecoder().decode(T.self, from: Data(line.dropFirst(6).utf8)) {
-                            cont.yield(e)
-                        }
-                    }
-                    cont.finish()
-                } catch {
-                    // The caller reconnects: at the address that answers now.
-                    if bases.count > 1, Connection.unreachable(error) { await repick() }
-                    cont.finish(throwing: Connection.explain(error, keyMismatch: check.mismatched))
+                }
+                return
+            }
+            #endif
+            guard base.hasPrefix("https://"), let url = URL(string: base + path) else {
+                throw APIError(message: "Bad server address: \(base)")
+            }
+            // A quiet stream pings every 15 seconds.
+            var req = URLRequest(url: url, timeoutInterval: 40)
+            if let token { req.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization") }
+            let (bytes, resp) = try await session.bytes(for: req)
+            defer { bytes.task.cancel() }
+            if let http = resp as? HTTPURLResponse, http.statusCode >= 300 {
+                throw APIError(message: "Server answered \(http.statusCode)", unauthorized: http.statusCode == 401)
+            }
+            var reader = SessionEventReader()
+            for try await byte in bytes {
+                if let data = try reader.read(byte) {
+                    try Task.checkCancellation()
+                    try await consume(data)
                 }
             }
-            cont.onTermination = { _ in task.cancel() }
+            try reader.finish()
+        } catch {
+            try Task.checkCancellation()
+            if bases.count > 1, Connection.unreachable(error) { await repick() }
+            throw Connection.explain(error, keyMismatch: check.mismatched)
         }
     }
 
@@ -625,6 +639,12 @@ final class Connection: Sendable {
 
     private func call<T: Decodable>(_ method: String, _ path: String, token: String?, body: (any Encodable & Sendable)?,
                                     timeout: TimeInterval?, at base: String) async throws -> T {
+        #if DEBUG
+        if let transport = SessionPerfTransport.forBase(base) {
+            let data = try await transport.response(method, path)
+            return try JSONDecoder().decode(T.self, from: data)
+        }
+        #endif
         guard base.hasPrefix("https://"), let url = URL(string: base + path) else {
             throw APIError(message: "Bad server address: \(base)")
         }

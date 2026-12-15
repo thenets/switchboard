@@ -576,9 +576,10 @@ harness's events fill the same shape and the app does no counting:
 from every worker on `/events` would flood the floating card and the main
 session.
 
-- `GET /sessions/{id}/items?after=<seq>` returns the folded snapshot:
-  `{"seq": 512, "items": [ … ]}` (finished items whole, running ones as they
-  stand).
+- `GET /sessions/{id}/items` returns the folded snapshot with `seq`, `items`,
+  and `state`. Finished items are whole, and running items contain their
+  current fields. `?tail=N` limits the response to the last N top-level items
+  for the floating card.
 - `GET /sessions/{id}/stream?after=<seq>` (SSE) sends everything after that
   seq, then live:
 
@@ -595,10 +596,27 @@ session.
   item), and when an item finishes, a `done` op carries the whole item. The
   snapshot folds the file. A long session can be compacted by rewriting it as
   folded items.
-- **Replay on reconnect.** The app keeps the last seq per session. After a
-  reconnect, or when it comes back from the background, it calls `stream`
-  with `after=last`. If the server says the seq is too old (compacted), it
-  re-reads `items` and then streams.
+- **Replay on reconnect.** The app keeps the last applied seq per session and
+  calls `stream?after=<seq>&batch=1`. Replay of up to 32 ops uses individual
+  frames. Replay of 33 through 512 ops uses batch frames. Longer replay uses
+  batches if it covers at most a quarter of the stored history, or if it has
+  at most 4,096 ops totaling at most 256 KiB of encoded ops. Each batch has
+  at most 128 ops and fits in a 128 KiB SSE frame. `from` and `seq` are the
+  first and last op sequences in the batch. Live ops use individual frames.
+
+  ```
+  data: {"op":"batch","from":513,"seq":514,"ops":[{"seq":513,"op":"noop"},{"seq":514,"op":"delta","id":"i13","field":"text","append":"Changed line 2"}]}
+  ```
+
+  If catch-up exceeds the replay limits or a batched op cannot fit, the
+  server sends `{"op":"snapshot","seq":N}` and closes the stream. The client
+  fetches `/items` and reconnects with the seq in that response. A retry with
+  `batch=1&replay=1` requests replay regardless of backlog size and gets any
+  oversized op as an individual frame. A cursor ahead of the journal or a
+  gap in required history gets `{"op":"reset","seq":0}` and closes the stream
+  so the client can reload `/items`. Historical and live ops share sequence
+  order. Clients omitting `batch=1` receive individual op frames and reset
+  notices.
 - **`/events` gains**:
   - `session.mode`, sent when a session's mode is chosen or changes.
   - `session.activity`: at most one per second per session, `{text}`, for the
@@ -744,8 +762,9 @@ always there.
 - Approvals stay owner-only. Main still can't approve.
 
 **Channels.**
-- Queues, Fresh/Continue, the 30-minute idle stop and the
-  isolation-by-caller-role are unchanged.
+- Structured workers use the same 24-hour idle timeout as terminal
+  workers. A helper running after the main turn finishes keeps the session
+  open. The idle clock restarts when the last helper finishes.
 - The channel dispatcher's `launchChannel` uses the same mode choice.
 - "Continue" reuses `HarnessSession`. After an idle stop, resuming needs the
   harness data persisted (§3.2 Resume). Until then, a stopped channel session
@@ -1143,9 +1162,13 @@ phases 2 and 3 for opencode; Claude Code and Pi stay in the terminal.
   terminal.
 
 **App**
-- `AgentSession.mode`; `SessionPage` reads `/items`, then follows `/stream`
-  (`Connection.stream(_:token:as:)`, a generic SSE decoder), with the 2 s poll
-  as the fallback and a refetch on `reset`.
+- `SessionPage` and `TaskPage` use `NativeTranscriptSync` for structured
+  workers. A complete cached transcript can resume directly. A tail needs a
+  full snapshot first. The metadata poll leaves transcript updates to the
+  stream reader. It validates each complete event, folds it off the main
+  actor and waits for publication before consuming another. A disconnect
+  retries from the accepted cursor with backoff up to two seconds. See the
+  [performance suite](performance/README.md) for fixtures and budgets.
 - The floating card of a structured session shows the rendered work and the
   live activity line, never the terminal (session-native.md §10).
 - Edits show `+N −N` and their diffs; approvals have a row and an Approval

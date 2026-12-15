@@ -17,7 +17,7 @@ struct TaskPage: View {
     @State private var plan: Plan?
     @State private var messages: [PlanMessage] = []
     @State private var workers: [String: AgentSession] = [:]
-    @State private var replies: [String: [String: [NativeItem]]] = [:]
+    @State private var replies: [String: [String: WorkerReply]] = [:]
     @State private var toolItem: NativeItem?
     @State private var commandList: CommandList?
     @State private var answering = false
@@ -103,6 +103,9 @@ struct TaskPage: View {
             allChannels = channels
             await followEvents(api, live: source.live, when: refreshes) { await load() }
         }
+        #if DEBUG
+        .onChange(of: replies) { _, _ in SessionPerfStats.increment(planID, "renders") }
+        #endif
         // A container: its own id must not replace its children's.
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("taskPage")
@@ -394,7 +397,8 @@ struct TaskPage: View {
         let deliveries = Dictionary(grouping: messages, by: { $0.session ?? "" })
         return VStack(alignment: .leading, spacing: Theme.gapMessages) {
             ForEach(messages) { m in
-                let turn = PlanTurn(message: m, items: replies[m.session ?? ""]?[m.id] ?? [])
+                let reply = replies[m.session ?? ""]?[m.id]
+                let turn = PlanTurn(message: m, items: reply?.items ?? [])
                 VStack(alignment: .leading, spacing: Theme.gapSameReply) {
                     if m.isPlanning {
                         UserBubble(text: m.text, fill: fill, voice: m.voice == true)
@@ -403,7 +407,7 @@ struct TaskPage: View {
                             .typeStyle(Typography.footnote).foregroundStyle(Theme.textSecondary)
                         ReplyCard(text: m.text)
                     }
-                    NativeTranscriptView(rows: NativeRow.build(turn.items),
+                    NativeTranscriptView(rows: reply?.rows ?? [],
                                          onTool: { toolItem = $0 },
                                          onGroup: { commandList = CommandList(members: $0) })
                     if let reply = turn.fallback {
@@ -440,10 +444,28 @@ struct TaskPage: View {
             // One snapshot per worker, one stream for each active worker.
             ForEach(deliveries.keys.sorted(), id: \.self) { id in
                 if let worker = workers[id], worker.isStructured, let group = deliveries[id] {
-                    Color.clear.task(id: group) { await follow(worker, messages: group) }
+                    Color.clear.task(id: WorkerFollowID(messages: group, live: worker.isLive)) {
+                        await follow(worker, messages: group)
+                    }
                 }
             }
         }
+    }
+
+    private struct WorkerFollowID: Equatable {
+        let messages: [PlanMessage]
+        let live: Bool
+    }
+
+    private struct WorkerReply: Equatable, Sendable {
+        let items: [NativeItem]
+        let rows: [NativeRow]
+    }
+
+    private struct WorkerDisplay: Sendable {
+        let seq: Int64
+        let replies: [String: WorkerReply]
+        let keepFollowing: Bool
     }
 
     /// Keep the full journal local to its reader. Only this plan's items
@@ -451,32 +473,22 @@ struct TaskPage: View {
     private func follow(_ worker: AgentSession, messages: [PlanMessage]) async {
         let id = worker.id
         let live = messages.contains(where: \.isOpen)
-        func display(_ transcript: NativeTranscript) -> Bool {
+        let sync = NativeTranscriptSync()
+        await sync.follow(api.nativeTranscriptSource(session: id), project: { transcript in
             let turns = PlanTurn.map(messages, transcripts: [id: transcript])
-            replies[id] = Dictionary(uniqueKeysWithValues: turns.map { ($0.id, $0.items) })
-            return worker.isLive && (live || turns.contains(where: \.ownsTail))
-        }
-
-        var current: NativeTranscript?
-        while !Task.isCancelled {
-            if current == nil {
-                current = await api.nativeTranscript(session: id, known: true)
-                guard !Task.isCancelled else { return }
-                if let current, !display(current) { return }
-            }
-            if let seq = current?.seq {
-                do {
-                    for try await op in api.nativeStream(session: id, after: seq) {
-                        guard !Task.isCancelled else { return }
-                        if op.op == "reset" { current = nil; break }
-                        current?.apply(op)
-                        if let current, !display(current) { return }
-                    }
-                } catch {}
-                if current == nil { continue }
-            }
-            try? await Task.sleep(for: .seconds(2))
-        }
+            let replies = Dictionary(uniqueKeysWithValues: turns.map { turn in
+                (turn.id, WorkerReply(items: turn.items, rows: NativeRow.build(turn.items)))
+            })
+            return WorkerDisplay(seq: transcript.seq, replies: replies,
+                                 keepFollowing: worker.isLive && (live || turns.contains(where: \.ownsTail)))
+        }, publish: { display, _ in
+            guard !Task.isCancelled else { return false }
+            replies[id] = display.replies
+            #if DEBUG
+            SessionPerfStats.publish(id, display.seq)
+            #endif
+            return display.keepFollowing
+        })
     }
 
     private func answerWorker(_ worker: AgentSession, allow: Bool, request: String?) async {

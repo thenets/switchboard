@@ -129,16 +129,16 @@ machines-test:
 # Images for sandboxed agents (their key files name the tag).
 OPENCODE_VERSION ?= 2.5.1
 # The image's own revision (the relay inside it); the key file names the tag.
-OPENCODE_IMAGE ?= switchboard-opencode:$(OPENCODE_VERSION)-relay1
+OPENCODE_IMAGE ?= switchboard-opencode:$(OPENCODE_VERSION)-relay2
 # Claude Code, pinned (docs/harnesses.md); internal/agent/agents/claude.toml
 # names the tag.
 CLAUDE_VERSION ?= 2.1.346
-CLAUDE_IMAGE ?= switchboard-claude:$(CLAUDE_VERSION)-relay2
+CLAUDE_IMAGE ?= switchboard-claude:$(CLAUDE_VERSION)-relay4
 # Codex CLI and its app-server protocol (internal/native/codex.go).
 CODEX_VERSION ?= 0.177.4
-CODEX_IMAGE ?= switchboard-codex:$(CODEX_VERSION)
+CODEX_IMAGE ?= switchboard-codex:$(CODEX_VERSION)-relay2
 # The main session; internal/agent/agents/main.toml names the tag.
-MAIN_IMAGE ?= switchboard-main:4
+MAIN_IMAGE ?= switchboard-main:5
 .PHONY: agent-images claude-image agent-images-push print-images print-release-repo
 agent-images: sb-relay
 	docker build -t $(CODEX_IMAGE) --build-arg CODEX_VERSION=$(CODEX_VERSION) containers/codex
@@ -195,8 +195,47 @@ ios: ios-project ## build for the simulator
 	xcodebuild -quiet -project ios/Switchboard.xcodeproj -scheme Switchboard -configuration Debug \
 		-destination 'generic/platform=iOS Simulator' -derivedDataPath ios/build/DerivedData build
 
-# ios-test: the app's unit tests (the voice call's state machine) in a simulator.
 IOS_SIM ?= iPhone 17 Pro
+
+# Synthetic, local session workloads. Keep generated inputs and Xcode results
+# out of ordinary builds. The deterministic Go tests also run under make ci.
+.PHONY: perf-fixtures perf-go perf-check perf-report perf-ios perf-ios-ui perf-device
+perf-fixtures:
+	go run ./tools/sessionperf -out ios/build/sessionperf
+
+PERF_COUNT ?= 3
+perf-go:
+	go test ./internal/native ./internal/server -run '^$$' -bench 'SessionJournal|SessionHTTP|EventsReconnect' -benchmem -benchtime=3x -count=$(PERF_COUNT)
+
+# Side-by-side wire metrics for the same history and legacy/opt-in clients.
+perf-report:
+	go test ./internal/server -run '^TestSessionHTTPWorkload$$' \
+		-bench '^BenchmarkSessionHTTP$$/^(representative|large|stress)$$/^(legacy|batch)$$/^(100|2000|full)$$' \
+		-benchtime=5x -benchmem -count=$(PERF_COUNT)
+
+perf-check:
+	go test ./internal/sessionperf ./internal/native ./internal/server -run 'Fixture|SessionJournal|SessionHTTP|Catch[Uu]p' -count=1
+
+PERF_DESTINATION ?= platform=iOS Simulator,name=$(IOS_SIM)
+PERF_XCODE = xcodebuild -project ios/Switchboard.xcodeproj -configuration Debug \
+	-destination '$(PERF_DESTINATION)' -parallel-testing-enabled NO \
+	-derivedDataPath ios/build/PerfDerivedData SB_PERF=1 $(PERF_SIGNING)
+
+perf-ios: perf-fixtures ios-project
+	$(PERF_XCODE) -scheme SwitchboardPerfTests -only-testing:SwitchboardPerfTests/SessionPerfTests test
+
+perf-ios-ui: perf-fixtures ios-project
+	TEST_RUNNER_SB_PERF=1 TEST_RUNNER_SB_PERF_UI_PROFILE='$(or $(PERF_PROFILE),representative)' \
+		TEST_RUNNER_SB_PERF_LEGACY='$(or $(PERF_LEGACY),0)' \
+		TEST_RUNNER_SB_PERF_CYCLES='$(or $(PERF_CYCLES),0)' \
+		$(PERF_XCODE) -scheme SwitchboardUI -only-testing:SwitchboardUITests/SessionPerfUITests test
+
+perf-device:
+	@test -n "$(IOS_TEAM_ID)" && test -n "$(IOS_DEVICE)" || { echo 'Set IOS_TEAM_ID and IOS_DEVICE (device ID)'; exit 1; }
+	$(MAKE) -j1 perf-ios perf-ios-ui PERF_DESTINATION='platform=iOS,id=$(IOS_DEVICE)' \
+		PERF_SIGNING='DEVELOPMENT_TEAM=$(IOS_TEAM_ID)'
+
+# ios-test: the app unit tests in a simulator.
 ios-test: ios-project
 	xcodebuild -quiet -project ios/Switchboard.xcodeproj -scheme Switchboard -configuration Debug \
 		-destination 'platform=iOS Simulator,name=$(IOS_SIM)' -derivedDataPath ios/build/DerivedData test

@@ -47,7 +47,9 @@ enum JSONValue: Codable, Equatable, Sendable {
     /// A patch's fields over this object's (one level deep, as the stream sends them).
     func merging(_ patch: [String: JSONValue]) -> JSONValue {
         var o = object ?? [:]
-        for (k, v) in patch { o[k] = v }
+        for (k, v) in patch {
+            if case .null = v { o[k] = nil } else { o[k] = v }
+        }
         return .object(o)
     }
 }
@@ -393,6 +395,9 @@ struct NativeTranscript: Equatable, Sendable {
     var items: [NativeItem] { decoded(order) }
 
     func decoded(_ ids: [String]) -> [NativeItem] {
+        #if DEBUG
+        SessionPerfStats.increment("model", "itemDecodes", by: Int64(ids.count))
+        #endif
         let enc = JSONEncoder()
         let dec = JSONDecoder()
         return ids.compactMap { id in
@@ -443,6 +448,9 @@ enum NativeRow: Identifiable, Equatable, Sendable {
     /// Top-level items only (a helper's own calls carry its id in `parent`);
     /// the members of a server `group` are drawn by the group.
     static func build(_ all: [NativeItem]) -> [NativeRow] {
+        #if DEBUG
+        SessionPerfStats.increment("model", "rowBuilds")
+        #endif
         let byID = Dictionary(all.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
         let grouped = Set(all.filter { $0.type == "group" }.flatMap { $0.members ?? [] })
         var out: [NativeRow] = []
@@ -609,21 +617,17 @@ enum NativeFormat {
 
 // MARK: - Server
 
-/// `GET /sessions/{id}`'s mode field (docs/native-sessions.md §4.2): the
-/// app shows the native page for `structured` only.
-private struct SessionModeField: Decodable { let mode: String? }
-
 extension API {
-    /// The session's native transcript, or nil when it runs in a terminal
-    /// (no `mode: structured`, or a server without the items endpoint).
-    /// `known`: the caller already knows the mode (the session list has it).
-    func nativeTranscript(session: String, known: Bool = false) async -> NativeTranscript? {
-        if !known {
-            guard let m: SessionModeField = try? await call("GET", "/sessions/\(session)"), m.mode == "structured"
-            else { return nil }
-        }
-        guard let snap: NativeSnapshot = try? await call("GET", "/sessions/\(session)/items") else { return nil }
-        return NativeTranscript(snapshot: snap)
+    /// A structured session's full snapshot and replay followed by live ops.
+    func nativeTranscriptSource(session: String) -> NativeTranscriptSync.Source {
+        let path = "/sessions/\(session)"
+        return NativeTranscriptSync.Source(
+            snapshot: { try await call("GET", path + "/items") },
+            stream: { seq, replay, consume in
+                let query = "?after=\(seq)&batch=1" + (replay ? "&replay=1" : "")
+                try await conn.readStream(path + "/stream" + query, token: token, consume: consume)
+            }
+        )
     }
 
     /// The last `tail` top-level items, for the floating card.
@@ -632,12 +636,30 @@ extension API {
         return NativeTranscript(snapshot: snap)
     }
 
-    /// The session's stream ops after `seq`, until the connection drops.
-    /// A `reset` op means the server can't replay from there: refetch.
-    func nativeStream(session: String, after seq: Int64) -> AsyncThrowingStream<NativeOp, Error> {
-        conn.stream("/sessions/\(session)/stream?after=\(seq)", token: token, as: NativeOp.self)
+}
+
+/// Renderable rows accompany each transcript publication. The projection
+/// reuses decoded items whose wire data has not changed since the last frame.
+struct NativeSessionDisplay: Sendable {
+    var transcript: NativeTranscript
+    var rows: [NativeRow]
+}
+
+actor NativeSessionProjection {
+    private var previous: NativeTranscript?
+    private var items: [String: NativeItem] = [:]
+
+    func display(_ transcript: NativeTranscript) -> NativeSessionDisplay {
+        let changed = transcript.order.filter { previous?.raw[$0] != transcript.raw[$0] }
+        for id in changed { items[id] = nil }
+        for item in transcript.decoded(changed) { items[item.id] = item }
+        if let previous, transcript.order.count < previous.order.count || transcript.seq <= previous.seq {
+            items = items.filter { transcript.raw[$0.key] != nil }
+        }
+        previous = transcript
+        return NativeSessionDisplay(transcript: transcript,
+                                    rows: NativeRow.build(transcript.order.compactMap { items[$0] }))
     }
-    // interrupt(session:) lives in ChatScreen.swift.
 }
 
 // MARK: - What the app last saw
@@ -652,12 +674,14 @@ enum NativeCache {
         var transcript: NativeTranscript
         /// Every item (the page's), not only the card's tail.
         var full: Bool
+        var rows: [NativeRow]? = nil
     }
 
     private(set) static var entries: [String: Entry] = [:]
 
-    static func put(_ session: String, _ t: NativeTranscript, full: Bool) {
-        entries[session] = merged(entries[session], Entry(transcript: t, full: full))
+    static func put(_ session: String, _ t: NativeTranscript, full: Bool, rows: [NativeRow]? = nil, reset: Bool = false) {
+        let entry = Entry(transcript: t, full: full, rows: rows)
+        entries[session] = reset ? entry : merged(entries[session], entry)
     }
 
     /// A full transcript is kept over a tail (the tail would drop the
@@ -665,6 +689,6 @@ enum NativeCache {
     nonisolated static func merged(_ old: Entry?, _ new: Entry) -> Entry {
         guard let old else { return new }
         if old.full && !new.full { return old }
-        return new.transcript.seq >= old.transcript.seq || new.full ? new : old
+        return new.transcript.seq >= old.transcript.seq || (!old.full && new.full) ? new : old
     }
 }

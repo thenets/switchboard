@@ -131,7 +131,7 @@ allow = ["y"]
 deny = ["n"]
 `
 
-func newTestServer(t *testing.T, dir string, h *fakeHost) *Server {
+func newTestServer(t testing.TB, dir string, h *fakeHost) *Server {
 	t.Helper()
 	def, err := agent.Parse([]byte(testAgent))
 	if err != nil {
