@@ -74,7 +74,25 @@ func (s *Service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if req.Text == "" {
-		s.prewarm(req)
+		done := s.prewarm(req)
+		// Legacy callers expect an immediate acknowledgment. A phone starting
+		// a call can wait off the audio path for actual model readiness.
+		if r.Header.Get("X-Switchboard-Warmup") == "wait" {
+			if done == nil {
+				http.Error(w, "speech synthesis busy", http.StatusTooManyRequests)
+				return
+			}
+			select {
+			case err := <-done:
+				if err != nil {
+					http.Error(w, "speech synthesis warm-up failed", http.StatusBadGateway)
+					return
+				}
+				w.Header().Set("X-Switchboard-Warmup", "ready")
+			case <-r.Context().Done():
+				return
+			}
+		}
 		w.WriteHeader(http.StatusNoContent)
 		return
 	}
@@ -178,23 +196,29 @@ func readRequest(w http.ResponseWriter, r *http.Request) (request, bool) {
 	return request{}, false
 }
 
-func (s *Service) prewarm(req request) {
+// Warm-up never queues ahead of a reply. The worker finishes even if the
+// caller disconnects, so cancelling a call doesn't discard a loading model.
+func (s *Service) prewarm(req request) <-chan error {
 	select {
 	case s.slots <- struct{}{}:
 	default:
-		return
+		return nil
 	}
 	select {
 	case s.flight <- struct{}{}:
+		done := make(chan error, 1)
 		go func() {
-			defer func() { <-s.slots }()
-			defer func() { <-s.flight }()
 			ctx, cancel := context.WithTimeout(s.ctx, requestTime)
 			defer cancel()
-			_ = s.exchange(ctx, req, nil)
+			err := s.exchange(ctx, req, nil)
+			<-s.flight
+			<-s.slots
+			done <- err
 		}()
+		return done
 	default:
 		<-s.slots
+		return nil
 	}
 }
 

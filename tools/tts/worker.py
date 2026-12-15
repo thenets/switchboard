@@ -21,7 +21,7 @@ class Pocket:
         from pocket_tts import TTSModel
         language = "portuguese" if pt else "english"
         # Cache the voice with its language model. Reloading on every language
-        # change can exceed the phone's one-second deadline for first audio.
+        # change can exceed the phone's deadline for first audio.
         cold = language not in self.loaded
         if cold:
             model = TTSModel.load_model(language=language)

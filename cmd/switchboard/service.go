@@ -142,7 +142,7 @@ func serviceEnv() map[string]string {
 	if runtime.GOOS != "darwin" {
 		env["PATH"] = service.LinuxPATH
 	}
-	for _, k := range []string{"XDG_CONFIG_HOME", "XDG_STATE_HOME", "XDG_DATA_HOME"} {
+	for _, k := range []string{"XDG_CONFIG_HOME", "XDG_STATE_HOME", "XDG_DATA_HOME", "SWITCHBOARD_ASR_WORKER", "SWITCHBOARD_TTS_WORKER"} {
 		if v := os.Getenv(k); v != "" {
 			env[k] = v
 		}

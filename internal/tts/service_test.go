@@ -362,3 +362,49 @@ func TestTTSWorkerProcess(t *testing.T) {
 	}
 	os.Exit(0)
 }
+
+func TestTTSConfirmedWarmup(t *testing.T) {
+	s, gate := fakeWorker(t, "cold")
+	warm := func() *http.Request {
+		r := ttsRequest(t, "", "en-US")
+		r.Header.Set("X-Switchboard-Warmup", "wait")
+		return r
+	}
+	first := httptest.NewRecorder()
+	done := make(chan struct{})
+	req := warm()
+	go func() { defer close(done); s.ServeHTTP(first, req) }()
+	t.Cleanup(func() { s.Close(); <-done })
+	waitFor(t, func() bool {
+		info, err := os.Stat(os.Getenv("SWITCHBOARD_TEST_TTS_LOG"))
+		return err == nil && info.Size() > 0
+	})
+	select {
+	case <-done:
+		t.Fatal("reported ready before worker finished")
+	default:
+	}
+	busy := httptest.NewRecorder()
+	s.ServeHTTP(busy, warm())
+	if busy.Code != http.StatusTooManyRequests {
+		t.Fatalf("busy warm-up: %d", busy.Code)
+	}
+	worker := currentWorker(s)
+	if err := os.WriteFile(gate, nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("worker did not acknowledge")
+	}
+	if first.Code != 204 || first.Header().Get("X-Switchboard-Warmup") != "ready" {
+		t.Fatal(first.Code, first.Header())
+	}
+	reply := httptest.NewRecorder()
+	s.ServeHTTP(reply, ttsRequest(t, "hello", "en-US"))
+	checkAudio(t, reply, streamPCM)
+	if worker == nil || worker != currentWorker(s) {
+		t.Fatal("first reply lost the warm worker")
+	}
+}
