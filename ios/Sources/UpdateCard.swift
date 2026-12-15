@@ -469,7 +469,8 @@ struct UpdateCard: View {
     }
 
     var body: some View {
-        Group {
+        // Keep the task on a layout view that exists before the status loads.
+        VStack(alignment: .leading, spacing: 0) {
             if let c = model.content {
                 VStack(alignment: .leading, spacing: 0) {
                     Text("Server")

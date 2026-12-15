@@ -57,6 +57,12 @@ struct SessionView: View {
                 }
             }
 
+            if let incidents = session?.incidents {
+                ForEach(incidents.filter { $0.kind != "permission" }) { incident in
+                    WorkerIncidentRow(incident: incident, showLink: incident.route != Route(id: sessionID))
+                        .padding(.horizontal)
+                }
+            }
             if let session, session.status == "waiting" {
                 PromptCards(session: session, busy: answering) { allow, request in
                     await answer(allow, request: request)
@@ -370,15 +376,22 @@ struct Exchange: View {
 struct PromptCards: View {
     let session: AgentSession
     let busy: Bool
+    var request: String? = nil
     let answer: (Bool, String?) async -> Void
 
+    private var permissions: [WorkerPermission] {
+        guard let request else { return session.pendingPermissions }
+        return session.pendingPermissions.filter { $0.id == request }
+            + session.pendingPermissions.filter { $0.id != request }
+    }
+
     var body: some View {
-        if session.pendingPermissions.isEmpty {
+        if permissions.isEmpty {
             PromptCard(session: session, busy: busy) { await answer($0, nil) }
         } else {
             ScrollView {
                 VStack(spacing: 8) {
-                    ForEach(session.pendingPermissions) { permission in
+                    ForEach(permissions) { permission in
                         PromptCard(session: session, busy: busy, permission: permission) {
                             await answer($0, permission.request)
                         }
@@ -399,6 +412,7 @@ struct PromptCard: View {
     var stop = false
     var permission: WorkerPermission? = nil
     var allowLabel = "Approve"
+    var showReminder = true
     let answer: (Bool) async -> Void
 
     var body: some View {
@@ -412,6 +426,11 @@ struct PromptCard: View {
             if stop {
                 Text(.init(StopRequests.card(session))).font(.callout)
             } else if let permission {
+                if showReminder, let reminder = session.reminder(for: permission.id) {
+                    Text(reminder.summary)
+                        .font(.footnote)
+                        .accessibilityIdentifier("worker-reminder-\(permission.id)")
+                }
                 Text(permission.text)
                     .font(.system(.footnote, design: .monospaced))
                     .fixedSize(horizontal: false, vertical: true)
@@ -445,5 +464,36 @@ struct PromptCard: View {
         }
         .padding()
         .background(.orange.opacity(0.08))
+    }
+}
+
+/// A worker observation links into its existing session or terminal.
+struct WorkerIncidentRow: View {
+    let incident: WorkerIncident
+    var showLink = true
+    @Environment(\.openRoute) private var open
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: Theme.space4) {
+            if incident.manual_input == true {
+                Button { open(incident.route) } label: {
+                    Label("Open terminal", systemImage: "terminal")
+                }
+                .buttonStyle(.plain)
+            }
+            if showLink && incident.manual_input != true {
+                Button { open(incident.route) } label: {
+                    Label(incident.summary, systemImage: "exclamationmark.circle")
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                .buttonStyle(.plain)
+            } else {
+                Text(incident.summary).fixedSize(horizontal: false, vertical: true)
+            }
+        }
+        .typeStyle(Typography.footnote)
+        .foregroundStyle(incident.requiresInput ? Theme.accentBright : Theme.textSecondary)
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("worker-incident-\(incident.id)")
     }
 }

@@ -867,11 +867,18 @@ func (s *Server) PausePlan(id, why string) (Plan, error) {
 // ResumePlan runs a paused plan again, with its failure count reset. An
 // overdue one runs once, at the next tick.
 func (s *Server) ResumePlan(id string) (Plan, error) {
+	return s.resumePlan(id, auth.Caller{Role: auth.Owner})
+}
+
+func (s *Server) resumePlan(id string, caller auth.Caller) (Plan, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	p, err := s.findPlanLocked(id)
 	if err != nil {
 		return Plan{}, err
+	}
+	if caller.Role == auth.Main && (p.CreatedBy != OriginMain || !p.Paused || p.PausedWhy != whyMainPaused) {
+		return Plan{}, fmt.Errorf("only Luiz can resume schedule %s", p.ID)
 	}
 	if ch, err := s.findChannelLocked(p.Channel); err == nil && ch.Archived {
 		return Plan{}, fmt.Errorf("channel %s is archived", ch.Name)

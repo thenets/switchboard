@@ -13,10 +13,9 @@ GIT_TAG      := $(shell git describe --tags --exact-match --match 'v[0-9]*' 2>/d
 VERSION ?= $(if $(and $(GIT_TAG),$(if $(findstring -dirty,$(GIT_DESCRIBE)),,clean)),$(patsubst v%,%,$(GIT_TAG)),dev-$(or $(GIT_DESCRIBE),unknown))
 BUILD   ?= $(shell git rev-list --count HEAD 2>/dev/null || echo 0)
 COMMIT  ?= $(shell git rev-parse HEAD 2>/dev/null)
-# RELEASE_REPO: the GitHub repository ("owner/name") whose releases are
-# installed and updated from, and whose owner's ghcr.io holds the agent
-# images (docs/install.md, "For the maintainer"). Its releases must be
-# public: installs and updates download them without a token. It is
+# RELEASE_REPO: the public GitHub publisher ("owner/name"). dist
+# synchronizes its releases and proxies its owner's ghcr.io agent images
+# (docs/install.md, "For the maintainer"). The repository is
 # stamped into every build (internal/version.ReleaseRepo). The release
 # workflow publishes there: the repository it runs in, or another one (a
 # public releases-only repository) with the RELEASE_REPO_TOKEN secret.
@@ -46,12 +45,16 @@ ci: fmt-check
 	go vet ./...
 	go test -race ./...
 	$(MAKE) main-test
+	$(MAKE) installer-test
 	$(MAKE) build
 
 # main-test: the main session's tool arguments (containers/main/args.mjs),
 # with node's own test runner (no npm install needed).
 main-test:
-	node --test containers/main/args.test.mjs
+	node --test containers/main/*.test.mjs
+
+installer-test:
+	sh tools/install-test.sh
 
 # fmt-check: fails, listing them, when tracked Go files are not gofmt'ed.
 fmt-check:
@@ -129,7 +132,7 @@ machines-test:
 # Images for sandboxed agents (their key files name the tag).
 OPENCODE_VERSION ?= 2.5.1
 # The image's own revision (the relay inside it); the key file names the tag.
-OPENCODE_IMAGE ?= switchboard-opencode:$(OPENCODE_VERSION)-relay2
+OPENCODE_IMAGE ?= switchboard-opencode:$(OPENCODE_VERSION)-relay3
 # Claude Code, pinned (docs/harnesses.md); internal/agent/agents/claude.toml
 # names the tag.
 CLAUDE_VERSION ?= 2.1.346
@@ -138,7 +141,7 @@ CLAUDE_IMAGE ?= switchboard-claude:$(CLAUDE_VERSION)-relay4
 CODEX_VERSION ?= 0.177.4
 CODEX_IMAGE ?= switchboard-codex:$(CODEX_VERSION)-relay2
 # The main session; internal/agent/agents/main.toml names the tag.
-MAIN_IMAGE ?= switchboard-main:5
+MAIN_IMAGE ?= switchboard-main:9
 .PHONY: agent-images claude-image agent-images-push print-images print-release-repo
 agent-images: sb-relay
 	docker build -t $(CODEX_IMAGE) --build-arg CODEX_VERSION=$(CODEX_VERSION) containers/codex

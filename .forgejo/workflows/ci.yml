@@ -41,7 +41,7 @@ jobs:
           set -euo pipefail
           apt-get update -qq
           apt-get install -y -qq --no-install-recommends \
-            ca-certificates curl gcc libc6-dev git make perl openssh-client
+            ca-certificates curl gcc libc6-dev git make perl openssh-client jq openssl
           curl -fsSL "https://go.dev/dl/go${GO_VERSION}.linux-$(dpkg --print-architecture).tar.gz" | tar -C /usr/local -xz
           echo "/usr/local/go/bin" >> "$GITHUB_PATH"
       - uses: actions/checkout@v4

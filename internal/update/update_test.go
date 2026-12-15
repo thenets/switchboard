@@ -810,12 +810,15 @@ func TestAutoPolicyApplies(t *testing.T) {
 func TestConfig(t *testing.T) {
 	dir := t.TempDir()
 	c, err := LoadConfig(filepath.Join(dir, "none.json"))
-	if err != nil || c.Policy != PolicyNotify || c.Channel != "stable" || c.Source != SourceGitHub || c.Feed != "" ||
+	if err != nil || c.Policy != PolicyNotify || c.Channel != "stable" || c.Source != SourceDist || c.Feed != DefaultFeed ||
 		c.GitHub != DefaultGitHub || c.interval() != 6*time.Hour || !c.selftestServe() {
 		t.Fatalf("%v %+v", err, c)
 	}
-	// GitHub Releases is the default feed; the repository is the build's.
-	c.Repo = "thenets/switchboard"
+	if u, err := c.ManifestURL(); err != nil || u != stableManifest {
+		t.Fatalf("default manifest: %q %v", u, err)
+	}
+	// Explicit legacy GitHub settings survive the default change.
+	c.Source, c.Repo = SourceGitHub, "thenets/switchboard"
 	if u, err := c.ManifestURL(); err != nil || u != "https://github.com/thenets/switchboard/releases/latest/download/manifest.json" {
 		t.Fatalf("github manifest: %q %v", u, err)
 	}
@@ -835,7 +838,19 @@ func TestConfig(t *testing.T) {
 	if c, err := LoadConfig(p); err != nil || c.Feed != DefaultFeed {
 		t.Fatalf("source dist: %v %+v", err, c)
 	}
-	for _, bad := range []string{`{"channel":"beta"}`, `{"source":"ftp"}`, `{"repo":"no-slash"}`} {
+	for _, explicit := range []string{`{"source":"github","repo":"thenets/switchboard"}`, `{"repo":"thenets/switchboard"}`, `{"github":"https://github.example","repo":"thenets/switchboard"}`} {
+		os.WriteFile(p, []byte(explicit), 0o600)
+		if c, err := LoadConfig(p); err != nil || c.Source != SourceGitHub {
+			t.Fatalf("legacy explicit feed %s: %v %+v", explicit, err, c)
+		}
+	}
+	if err := os.WriteFile(p, []byte(`{"channel":"beta","policy":"auto"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if c, err := LoadConfig(p); err != nil || c.Source != SourceDist || c.Channel != "beta" || c.Policy != PolicyAuto {
+		t.Fatalf("preserving channel and policy: %v %+v", err, c)
+	}
+	for _, bad := range []string{`{"source":"github","channel":"beta"}`, `{"source":"ftp"}`, `{"repo":"no-slash"}`} {
 		os.WriteFile(p, []byte(bad), 0o600)
 		if _, err := LoadConfig(p); err == nil {
 			t.Fatalf("%s accepted", bad)

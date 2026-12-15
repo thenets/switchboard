@@ -451,7 +451,10 @@ func resultText(raw json.RawMessage) string {
 	return ""
 }
 
-var exitRe = regexp.MustCompile(`(?i)exit code (-?\d+)`)
+var (
+	exitRe        = regexp.MustCompile(`(?i)exit code (-?\d+)`)
+	processExitRe = regexp.MustCompile(`(?i)^\s*(?:error:\s*)?exit code -?\d+\b`)
+)
 
 func (f *cfold) toolDone(id, text string, isError bool, rich map[string]any) {
 	it := f.t.Get(id)
@@ -472,12 +475,16 @@ func (f *cfold) toolDone(id, text string, isError bool, rich map[string]any) {
 	patch["output"] = map[string]any{"text": capStr(out, maxOutput), "truncated": truncated}
 	if isError {
 		patch["status"], patch["failed"] = "failed", true
+		interrupted, _ := rich["interrupted"].(bool)
 		if m := exitRe.FindStringSubmatch(text); m != nil {
-			n, _ := strconv.Atoi(m[1])
-			patch["exit"] = n
+			n, err := strconv.Atoi(m[1])
+			if err == nil {
+				patch["exit"] = n
+				patch["_process_completed"] = n != 0 && !interrupted && processExitRe.MatchString(text)
+			}
 		}
 	} else if tool, _ := it["tool"].(map[string]any); tool != nil && toolKind(str(tool, "name")) == "shell" {
-		patch["exit"] = 0
+		patch["exit"], patch["_process_completed"] = 0, true
 	}
 	if files, added, removed, created := richFiles(rich); len(files) > 0 {
 		patch["files"], patch["lines_added"], patch["lines_removed"] = files, added, removed

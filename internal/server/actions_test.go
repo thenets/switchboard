@@ -65,7 +65,7 @@ func runningChannel(t *testing.T, s *Server, h *fakeHost, name string) (Channel,
 	if err != nil {
 		t.Fatal(err)
 	}
-	tk, _ := s.SendChannel(name, "work on it", "", "", mainCaller)
+	tk, _ := s.SendChannel(name, "work on it", "", "", luiz)
 	tick(s)
 	sess := channelSession(t, s, name)
 	h.set(sess.Terminal, "> ")
@@ -200,7 +200,7 @@ func TestActionRequestRefusals(t *testing.T) {
 		t.Fatal("no such channel, yet filed")
 	}
 	// Its own pending channel: withdraw it instead.
-	s.CreateChannel("playstation", t.TempDir(), "", "fake", mainCaller)
+	s.CreateChannel("playstation", configureTestProject(t, s), "", "project", mainCaller)
 	for _, k := range []string{ActArchiveChannel, ActDeleteChannel} {
 		if _, _, err := s.RequestAction(k, "playstation", "", mainCaller); err == nil || !strings.Contains(err.Error(), "withdraw") {
 			t.Fatalf("%s on a pending channel: %v", k, err)
@@ -308,7 +308,7 @@ func TestCancelTask(t *testing.T) {
 	h := newFakeHost()
 	s := newChannelServer(t, h)
 	_, sess, running := runningChannel(t, s, h, "docs")
-	next, _ := s.SendChannel("docs", "next", "", "", mainCaller)
+	next, _ := s.SendChannel("docs", "next", "", "", luiz)
 
 	// A running channel task: its session stops, the queue goes on.
 	if _, err := s.CancelTask(running.ID); err != nil {
@@ -402,17 +402,17 @@ func TestMainDirectActions(t *testing.T) {
 	h := newFakeHost()
 	s := newChannelServer(t, h)
 	a := newAPICaller(t, s)
-	repo := newRepo(t)
+	project := configureTestProject(t, s)
 
-	// Rename a pending channel: its clone and branch follow the name.
-	ps, _ := s.CreateChannel("playstation", repo, "", "fake", mainCaller)
+	// Rename a pending project channel.
+	ps, _ := s.CreateChannel("playstation", project, "", "project", mainCaller)
 	if code, _ := a.do(a.agent, "POST", "/channels/playstation/rename", map[string]string{"name": "vita"}); code != 403 {
 		t.Fatal("a worker renamed a channel")
 	}
 	code, b := a.do(a.main, "POST", "/channels/playstation/rename", map[string]string{"name": "vita"})
 	var ch Channel
 	json.Unmarshal([]byte(b), &ch)
-	if code != 200 || ch.Name != "vita" || ch.Branch != "sb/vita" || ch.Dir != filepath.Join(s.cfg.ChannelsDir, "demo-vita") || ch.ID != ps.ID {
+	if code != 200 || ch.Name != "vita" || ch.Branch != "" || ch.Dir != ps.Dir || ch.ID != ps.ID {
 		t.Fatalf("rename pending: %d %s", code, b)
 	}
 	ev := eventsOf(t, s, "channel.renamed")
@@ -429,16 +429,12 @@ func TestMainDirectActions(t *testing.T) {
 	if code, _ := a.do(a.main, "POST", "/channels/vita/rename", map[string]string{"name": "taken"}); code != 400 {
 		t.Fatal("a taken name accepted")
 	}
-	// Approved: the clone is where the new name says.
+	// Approval keeps the original project workspace.
 	if _, err := s.AnswerChannel("vita", true); err != nil {
 		t.Fatal(err)
 	}
-	if b := run(t, ch.Dir, "branch", "--show-current"); b != "sb/vita" {
-		t.Fatalf("clone on %q", b)
-	}
-	// Renaming an approved channel keeps its clone and branch.
 	if code, b := a.do(a.owner, "POST", "/channels/vita/rename", map[string]string{"name": "handheld"}); code != 200 ||
-		!strings.Contains(b, `"branch":"sb/vita"`) || !strings.Contains(b, `"dir":"`+ch.Dir+`"`) {
+		!strings.Contains(b, `"dir":"`+ch.Dir+`"`) {
 		t.Fatalf("rename approved: %d %s", code, b)
 	}
 
@@ -451,7 +447,7 @@ func TestMainDirectActions(t *testing.T) {
 	}
 
 	// Withdraw its own pending channel: gone, nothing on disk.
-	p2, _ := s.CreateChannel("psx", repo, "", "fake", mainCaller)
+	p2, _ := s.CreateChannel("psx", project, "", "project", mainCaller)
 	if code, _ := a.do(a.owner, "POST", "/channels/psx/withdraw", nil); code != 400 {
 		t.Fatal("the owner withdrew (he denies)")
 	}
@@ -464,15 +460,15 @@ func TestMainDirectActions(t *testing.T) {
 	if _, err := s.ChannelInfo("psx", luiz); err == nil {
 		t.Fatal("withdrawn channel still there")
 	}
-	if _, err := os.Stat(p2.Dir); !os.IsNotExist(err) {
-		t.Fatal("a withdrawn channel left a clone")
+	if p2.Branch != "" || p2.Dir != ps.Dir {
+		t.Fatalf("a pending project channel prepared a clone: %+v", p2)
 	}
 	if ev := eventsOf(t, s, "channel.withdrawn"); len(ev) != 1 || !forMain(ev[0]) {
 		t.Fatalf("withdraw event: %+v", ev)
 	}
 
 	// Withdraw its own pending start.
-	start, _ := s.StartSession("boxed", t.TempDir(), "docs", mainCaller)
+	start, _ := s.StartSession("project", configureTestProject(t, s), "docs", mainCaller)
 	mine, _ := s.StartSession("fake", t.TempDir(), "mine", luiz)
 	if code, _ := a.do(a.main, "POST", "/sessions/"+mine.ID+"/withdraw", nil); code != 400 {
 		t.Fatal("main withdrew a running session")

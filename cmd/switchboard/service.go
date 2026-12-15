@@ -364,7 +364,7 @@ func localHealth() (doctor.HealthReport, error) {
 	if cred.Pin == "" {
 		return doctor.HealthReport{}, fmt.Errorf("no TLS pin in %s yet (serve writes it)", clientConfigPath())
 	}
-	c, err := client.New(client.Credentials{URL: "https://" + defaultAddr, Pin: cred.Pin})
+	c, err := client.New(client.Credentials{URL: cred.URL, Pin: cred.Pin})
 	if err != nil {
 		return doctor.HealthReport{}, err
 	}
@@ -382,7 +382,12 @@ func localHealth() (doctor.HealthReport, error) {
 		if !ch.OK {
 			r.Failing = append(r.Failing, ch.Name+": "+ch.Detail)
 		}
-		if ch.Name == "listeners" {
+		switch ch.Name {
+		case "main_backend":
+			r.MainBackend = ch.Detail
+		case "container_workers":
+			r.ContainerWorkers = ch.Detail
+		case "listeners":
 			// A list of {addr, class} since step 5 (a count before).
 			var ls []server.Listener
 			if b, err := json.Marshal(ch.Value); err == nil && json.Unmarshal(b, &ls) == nil {

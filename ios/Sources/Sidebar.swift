@@ -771,6 +771,8 @@ struct AccessSheet: View {
     /// nil: still asking the server.
     @State private var online: Bool?
     @State private var showFolders = false
+    @State private var showProjectPermissions = false
+    @State private var showMainMemory = false
     @State private var creating = false
     // Machines (sessions.md §6d): nil until the server answers.
     @State private var machines: [Machine]?
@@ -844,6 +846,20 @@ struct AccessSheet: View {
                     .buttonStyle(.plain)
                     .matchedTransitionSource(id: "mcp", in: mcpZoom)
                     .accessibilityIdentifier("access-mcp-servers")
+                    separator
+                    Button { showProjectPermissions = true } label: {
+                        row("Project permissions", detail: "Standing rules for worker actions",
+                            systemImage: "lock.shield", chevron: "chevron.right")
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityIdentifier("access-project-permissions")
+                    separator
+                    Button { showMainMemory = true } label: {
+                        row("Main memory", detail: "Review saved preferences",
+                            systemImage: "text.bubble", chevron: "chevron.right")
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityIdentifier("access-main-memory")
                     ForEach(granted, id: \.self) { k in
                         separator
                         row(k.title, detail: k.grantedDetail, systemImage: k.systemImage)
@@ -889,6 +905,12 @@ struct AccessSheet: View {
         .fullScreenCover(isPresented: $mcpOpen) {
             MCPServersPage(api: api, channels: channels)
                 .navigationTransition(.zoom(sourceID: "mcp", in: mcpZoom))
+        }
+        .sheet(isPresented: $showProjectPermissions) {
+            ProjectPermissionsSheet(api: api)
+        }
+        .sheet(isPresented: $showMainMemory) {
+            MainMemorySheet(api: api)
         }
         .sheet(isPresented: $creating) {
             NewChannelSheet(api: api, taken: channels.map(\.name), sample: samples) { _ in

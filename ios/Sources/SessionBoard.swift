@@ -98,6 +98,7 @@ extension AgentSession {
     var ask: String? {
         guard isLive else { return nil }
         if pending_start == true { return "Approve starting this session" }
+        if let manualIncident { return manualIncident.summary }
         if pendingPermissions.count > 1 { return "Waiting for you (\(pendingPermissions.count))" }
         if status == "waiting" { return Self.askLabel(prompt: prompt, text: prompt_text) }
         if stop_asked != nil { return "Approve closing this session" }

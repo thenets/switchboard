@@ -7,6 +7,7 @@ CLI, and a main session (Claude) drives the workers for him.
 
 Design and plans live in OpenLinear, project "Switchboard" (TN-468 to TN-479).
 How the server talks to sessions: [docs/contract.md](docs/contract.md).
+Main working state, history search and memory: [docs/main-state.md](docs/main-state.md).
 
 ## Install
 
@@ -14,7 +15,7 @@ From a release, on macOS or Linux (details, update, uninstall and
 troubleshooting: [docs/install.md](docs/install.md)):
 
 ```sh
-curl -fsSL https://github.com/thenets/switchboard/releases/latest/download/install.sh | sh
+curl -fsSL https://dist.thenets.org/switchboard/install.sh | sh
 switchboard pair    # scan the QR code with the iPhone app
 ```
 

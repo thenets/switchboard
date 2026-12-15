@@ -35,7 +35,7 @@ func (s *Server) maybeTitleLocked(sess *Session) {
 	}
 	done := 0
 	for _, t := range s.reg.Tasks {
-		if t.Session == sess.ID && !t.open() {
+		if t.ProjectJob == nil && t.Session == sess.ID && !t.open() {
 			done++
 		}
 	}
@@ -105,7 +105,7 @@ func (s *Server) Rename(ref, title string) (Session, error) {
 func (s *Server) workLocked(sess *Session) string {
 	var tasks []*Task
 	for _, t := range s.reg.Tasks {
-		if t.Session == sess.ID {
+		if t.ProjectJob == nil && t.Session == sess.ID {
 			tasks = append(tasks, t)
 		}
 	}

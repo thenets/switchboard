@@ -7,8 +7,8 @@ and what to check by hand.
 ## Local worker access (TN-506, TN-514)
 
 Workers use containers by default. Only the owner can select
-`switchboard machines isolation this host`. This applies to new workers
-on this server, including workers started through channels or by main.
+`switchboard machines isolation this host`. This applies to new coding harness workers on this server, including ones
+started to do Luiz’s direct work in channels.
 
 **Host workers run as the server user.** The project directory is just
 their starting folder. They can access all files available to that user,
@@ -34,6 +34,118 @@ Run `switchboard machines isolation this container` to switch back. Stop
 existing host workers separately. The main session stays in its container
 because it controls the server with a dedicated token and needs no access
 to the user's account. Remote machines are unchanged.
+
+## Main-dispatched project actions (TN-477)
+
+Main can start a local worker with `switchboard start --harness project` or
+create a local project channel with `--harness project`. Luiz creates coding
+channels and their Git clones directly. Main can also route a verified
+action through an existing local channel or worker. The server runs the
+action on the configured project, and the existing worker's terminal and
+harness receive no message. Project workers have no terminal. Free-form
+Main work on Claude Code, Codex or OpenCode is blocked in host, container
+and remote modes. Their native approvals provide partial coverage. The
+standard containers can also have writable project mounts, sign-in files
+and public egress. Direct owner work continues under its existing harness
+policy.
+
+In the iPhone app, open **Access → Project permissions**. In the CLI, use
+`switchboard project-rules`, `project-rules add PROJECT TOOL TARGET`, and
+`project-rules revoke ID`. A rule applies to one configured project, tool
+and exact relative target. Supported tools are `read`, `write` (create
+one new file), `edit` (replace one exact fragment), `go.test`, `go.build`
+and `remove`. A dot selects all Go packages in the project. File access
+uses a project directory handle and excludes protected paths, links,
+non-regular files and recognized credential contents. Give read rules
+only to files whose contents you intend to share with Main.
+
+`remove` always waits for a separate approval. The card identifies the
+worker or channel, the project and its file. Use **Pending approvals**,
+`switchboard requests`, or `switchboard approve REQUEST --request` and
+`deny REQUEST --request`. When the app describes one pending project action
+in a voice call, the reply answers that specific request. A generic or batch
+voice response cannot release an undescribed action. The server checks the
+file version, worker, project, rule and expiration again on approval. A
+restart requires a fresh request ID. Protected state access, broad deletes,
+credential retrieval, pushes, arbitrary network access and production data
+operations have no supported execution boundary and are blocked.
+
+On a standalone verified project worker, choose a project task to review
+several file reads together. Each read needs its own standing rule. Pending
+approvals shows every file and offers one decision for that list. You can
+remember one exact read when approving the list. The same worker and
+submitting device can repeat that read during the task as long as the
+standing rule and approved file version still match. The permission expires
+when the task ends, after thirty minutes, or when the worker or server stops.
+Revoke it in **Project permissions → Remembered reads**, or use
+`switchboard project-grants list` and `switchboard project-grants revoke ID`.
+A read review needs an explicit on-screen or CLI decision. Removals still
+have their own individual requests within a project task.
+
+Open a task with `switchboard project-task open WORKER` and use the returned
+task ID to queue reads. Give each new action a distinct operation ID and
+reuse it if you need to retry a submission with an uncertain outcome.
+
+```sh
+switchboard project-action task TASK setup read docs/setup.md
+switchboard project-action task TASK usage read docs/usage.md
+switchboard requests
+switchboard requests approve-group REVIEW FIRST_MEMBER SECOND_MEMBER --remember FIRST_MEMBER
+switchboard project-task finish TASK
+```
+
+Use the review and member IDs shown by `switchboard requests`, in displayed
+order. Use `deny-group` to deny the list, or omit `--remember` to approve the
+current requests only.
+
+A blocked file action can offer a typed rewrite. Supported offers are an
+exact project-relative spelling of an in-project path with a standing rule,
+or an authorized read to inspect the file before editing. Policy and audit
+resources, protected contents, links, and ambiguous paths are ineligible.
+The action result includes the reason and, when available, the exact tool
+and target. Main can submit the offer in a later owner turn on request.
+
+Use `switchboard project-action show BLOCKED_TASK` to see the offer and
+`switchboard project-action retry BLOCKED_TASK TOOL TARGET [CONTENT [BEFORE]]`
+to submit it from the paired device that requested the original action.
+For a path correction, supply the original write or edit text if required.
+The broker evaluates each retry as a new action, including current rules and
+any removal approval. Two failed rewrites leave a request for owner review
+on the task. A pending offer survives reconnect and waits for explicit
+submission. After Main is replaced, the originating paired owner device can
+recover the offer by task ID and use the CLI. Main's replacement does not
+inherit the old Main device's action or result access.
+
+Go tests and builds use a bounded private snapshot streamed into a container
+on a local Docker socket. Add a `read` rule for every input that the isolated
+build needs, including `go.mod`, source files, test files and any vendored
+dependencies. Missing or protected inputs fail the snapshot. A Go test
+with zero executed tests reports that result instead of passing. Its root filesystem is read-only and the snapshot
+lives in temporary memory. Before start the server checks the container's
+image, command, network, mounts, identity and privilege settings. The test
+worker has loopback networking, no host or runtime socket bind mounts, no
+harness login and no provider credentials. Main's own Claude connection
+serves Main only. Project tests and builds run without network dependencies
+and return their outcome. The owner can install the trusted test image
+with this command.
+
+```sh
+docker pull golang@sha256:820153096fda4de6ac1b7194d12e416b7dd8f4e9a33d17e0345b111b945162d8
+```
+
+The server stores rules and time-stamped decision records in
+`<state>/project-permissions`. Audit records contain IDs and policy reasons.
+Requests do not release if the audit cannot be persisted. Rules, credentials
+and audit files stay outside the private test worker.
+
+Main can reopen a channel. Schedules owned by Luiz stay paused until he
+resumes them. Main can resume a schedule it created and paused. Work
+started by a Main schedule or event retains its origin when it is queued.
+
+A queued message from an older server may have no saved sender. Review
+the held message in Tasks, then resend it directly or use
+`switchboard resend TASK [WORKER]` as the owner. This creates a new task with
+the same message and records who resent it.
 
 ## What protects a connection
 

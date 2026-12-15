@@ -118,10 +118,16 @@ struct TaskPage: View {
     /// This task's events, its channel's (the conversation's replies) and
     /// every approval's.
     private func refreshes(_ e: ServerEvent) -> Bool {
+        if e.type.hasPrefix("machine."), let machine = e.status,
+           workers.values.contains(where: { $0.machine == machine }) {
+            return true
+        }
         if let id = e.session, e.type.hasPrefix("session."), messages.contains(where: { $0.session == id }) {
-            return ["session.status", "session.prompt", "session.permissions"].contains(e.type)
+            return ["session.status", "session.prompt", "session.permissions", "session.watchdog", "session.replaced"]
+                .contains(e.type)
         }
         return e.plan == planID || e.type.hasPrefix("request.")
+            || (e.channel != nil && e.channel == plan?.channel && e.type == "session.status")
             || (e.channel != nil && e.channel == plan?.channel && e.type.hasPrefix("task."))
             || (e.type == "speak" && e.channel != nil && e.channel == plan?.channel)
     }
@@ -414,7 +420,10 @@ struct TaskPage: View {
                         ReplyCard(text: reply)
                     }
                     if let worker = workers[m.session ?? ""], worker.status == "waiting" {
-                        ForEach(worker.pendingPermissions.filter { turn.requests.contains($0.request) }) { permission in
+                        let reminders = Set((m.incidents ?? []).compactMap(\.request))
+                        ForEach(worker.pendingPermissions.filter {
+                            turn.requests.contains($0.request) || reminders.contains($0.request)
+                        }) { permission in
                             PromptCard(session: worker, busy: answering, permission: permission, allowLabel: "Allow") {
                                 await answerWorker(worker, allow: $0, request: permission.request)
                             }
@@ -424,6 +433,9 @@ struct TaskPage: View {
                                 await answerWorker(worker, allow: $0, request: nil)
                             }
                         }
+                    }
+                    ForEach((m.incidents ?? []).filter { $0.kind != "permission" }) { incident in
+                        WorkerIncidentRow(incident: incident)
                     }
                     if turn.items.isEmpty && turn.fallback == nil && m.isOpen {
                         Text(m.status == "queued" ? "Queued" : "Working…")

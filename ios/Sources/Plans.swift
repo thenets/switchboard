@@ -214,6 +214,7 @@ struct PlanMessage: Decodable, Identifiable, Hashable, Sendable {
 
     var session: String? = nil
     var final: String? = nil
+    var incidents: [WorkerIncident]? = nil
 
     var isPlanning: Bool { (run ?? "").isEmpty }
     var isOpen: Bool { ["queued", "running", "waiting"].contains(status) }

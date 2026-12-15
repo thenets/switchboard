@@ -135,7 +135,7 @@ func TestGoodbyeStateFromLiveState(t *testing.T) {
 	api, _ := s.StartSession("fake", t.TempDir(), "api", luiz)
 	quiet, _ := s.StartSession("fake", t.TempDir(), "quiet", luiz)
 	asks, _ := s.StartSession("fake", t.TempDir(), "asks", luiz)
-	s.StartSession("boxed", t.TempDir(), "docs", mainCaller) // a pending start
+	s.StartSession("project", configureTestProject(t, s), "docs", mainCaller) // a pending start
 	h.set(vita.Terminal, "> ")
 	h.set(api.Terminal, "> ")
 	h.set(quiet.Terminal, "> ")

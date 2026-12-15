@@ -49,6 +49,7 @@ enum LineEvent: Equatable, Sendable {
     /// The main session itself is working (its screen shows busy).
     case mainBusy(Bool)
     case permissions([AgentSession])
+    case projectApprovals([ActionRequest])
     case startPending(CallRequest)
     case startResolved(session: String)
     case connected(Bool)
@@ -84,7 +85,8 @@ struct CallRequest: Equatable, Sendable {
     let agent: String
     let folder: String
     var permission: WorkerPermission? = nil
-    var key: String { permission.map { "\(session)/\($0.request)" } ?? session }
+    var projectApproval: ActionRequest? = nil
+    var key: String { projectApproval?.id ?? permission.map { "\(session)/\($0.request)" } ?? session }
 }
 
 @MainActor protocol Line: AnyObject {
@@ -371,6 +373,15 @@ final class CallController {
             for req in pending where !requests.contains(where: { $0.key == req.key }) {
                 requests.append(req)
             }
+        case let .projectApprovals(pending):
+            let project = pending.count == 1 ? pending.first.flatMap { $0.isProjectPermission ? $0 : nil } : nil
+            for req in requests where req.projectApproval != nil && req.key != project?.id {
+                resolve(req.key)
+            }
+            if let project, !requests.contains(where: { $0.key == project.id }) {
+                requests.append(CallRequest(session: "", name: project.label, agent: "", folder: "",
+                                            projectApproval: project))
+            }
         case let .startPending(req):
             if !requests.contains(where: { $0.key == req.key }) { requests.append(req) }
         case let .startResolved(session):
@@ -441,7 +452,7 @@ final class CallController {
     }
 
     private var pendingRequest: CallRequest? {
-        approveByVoice ? requests.first { !askedRequests.contains($0.key) } : nil
+        approveByVoice ? requests.first { !askedRequests.contains($0.key) && ($0.projectApproval == nil || requests.count == 1) } : nil
     }
 
     // MARK: the loop
@@ -612,7 +623,9 @@ final class CallController {
         defer { askingNow = nil }
         phase = .asking
         let what = req.name == req.folder ? req.name : "\(req.name), in \(req.folder),"
-        if let permission = req.permission {
+        if let project = req.projectApproval {
+            await mouth.say("\(project.title) \(project.detail ?? "") \(project.why ?? ""). Say allow or deny for this request.")
+        } else if let permission = req.permission {
             let summary = permission.text.components(separatedBy: "\n\n").first ?? permission.name
             await mouth.say("\(req.agent) for \(what) asks for permission. \(summary). Say allow or deny.")
         } else {
@@ -642,6 +655,10 @@ final class CallController {
         if let allow = Self.decision(text) {
             guard open else {
                 Diag.log("call.decision_moot", ["session": req.session])
+                return
+            }
+            if req.projectApproval != nil && requests.count != 1 {
+                await mouth.say("Several requests are waiting. Select the request on screen.")
                 return
             }
             do {

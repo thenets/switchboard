@@ -150,24 +150,13 @@ func (s *Server) PauseSchedule(id, why string) (Schedule, error) {
 // whyMainPaused is the PausedWhy of a schedule the main session paused.
 const whyMainPaused = "paused by the main session"
 
-// pausedByMain: the main session may resume only what it paused itself.
-func (s *Server) pausedByMain(id string) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	p, err := s.findPlanLocked(id)
-	if err != nil {
-		return fmt.Errorf("no schedule %q", id)
-	}
-	if !p.Paused || p.PausedWhy != whyMainPaused {
-		return fmt.Errorf("schedule %s was not paused by the main session: only Luiz resumes it", p.ID)
-	}
-	return nil
+// ResumeSchedule runs a paused schedule again with its failure count reset.
+func (s *Server) ResumeSchedule(id string) (Schedule, error) {
+	return s.resumeSchedule(id, auth.Caller{Role: auth.Owner})
 }
 
-// ResumeSchedule runs a paused schedule again (owner only), with its
-// failure count reset. An overdue one runs once, at the next tick.
-func (s *Server) ResumeSchedule(id string) (Schedule, error) {
-	p, err := s.ResumePlan(id)
+func (s *Server) resumeSchedule(id string, caller auth.Caller) (Schedule, error) {
+	p, err := s.resumePlan(id, caller)
 	return p.schedule(), err
 }
 
@@ -200,13 +189,13 @@ func (s *Server) plansLocked(now time.Time) {
 			tr.NextRun = nil // once
 		}
 		s.dirty = true
-		s.fireLocked(p, OriginSchedule, now)
+		s.fireLocked(p, OriginSchedule, false, now)
 	}
 }
 
 // fireLocked starts one run of a plan, unless the last is still going:
 // then the skip is noted on the task (decision 5: a note, no alert).
-func (s *Server) fireLocked(p *Plan, origin string, now time.Time) *Run {
+func (s *Server) fireLocked(p *Plan, origin string, mainDispatch bool, now time.Time) *Run {
 	if p.heldSSH() != "" {
 		return nil
 	}
@@ -222,7 +211,7 @@ func (s *Server) fireLocked(p *Plan, origin string, now time.Time) *Run {
 		s.emit(Event{Type: "schedule.skipped", Channel: p.Channel, Schedule: p.ID, Plan: p.ID, Text: why})
 		return nil
 	}
-	return s.startRunLocked(p, origin, now)
+	return s.startRunLocked(p, origin, mainDispatch, now)
 }
 
 // triggersLocked fires the event triggers that watch t's channel. Tasks an
@@ -238,12 +227,12 @@ func (s *Server) triggersLocked(t *Task) {
 	if t.Note == noteArchived || t.Note == noteDenied {
 		return
 	}
-	s.fireEventsLocked(t.Channel, kind)
+	s.fireEventsLocked(t.Channel, kind, t.Origin == OriginMain)
 }
 
 // fireEventsLocked starts the plans whose event trigger is kind ("done"
 // or "failed") in channel.
-func (s *Server) fireEventsLocked(channel, kind string) {
+func (s *Server) fireEventsLocked(channel, kind string, mainDispatch bool) {
 	for _, p := range s.reg.Plans {
 		if p.Paused || p.Trigger.Kind != TrigEvent || p.Trigger.Event != kind+":"+channel {
 			continue
@@ -251,7 +240,7 @@ func (s *Server) fireEventsLocked(channel, kind string) {
 		if ch, err := s.findChannelLocked(p.Channel); err != nil || ch.Archived || ch.Pending {
 			continue
 		}
-		s.fireLocked(p, OriginEvent, time.Now())
+		s.fireLocked(p, OriginEvent, mainDispatch, time.Now())
 	}
 }
 

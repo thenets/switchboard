@@ -132,29 +132,48 @@ func (s *Server) CreateChannelOn(name, folder, topic, agentName, machine string,
 	if isThisServer(machine) {
 		machine = ""
 	}
-	// The harness named in any spelling, else the machine's default
-	// (docs/harnesses.md).
-	picked, err := s.pickHarness(agentName, machine)
-	if err != nil {
-		return Channel{}, err
-	}
-	agentName = picked
-	def, ok := s.cfg.Agents[agentName]
-	if !ok || def.IsMain() {
-		return Channel{}, fmt.Errorf("unknown worker agent %q (have: %s)", agentName, strings.Join(agent.Names(s.cfg.Agents), ", "))
-	}
-	if err := s.checkHarnessReady(agentName, machine, false); err != nil {
-		return Channel{}, err
+	if caller.Role == auth.Main {
+		if agentName == "" {
+			agentName = "project"
+		}
+		if machine != "" || agentName != "project" {
+			return Channel{}, guardedTextError()
+		}
 	}
 	folder = filepath.Clean(folder)
-	if machine != "" {
-		d, err := s.checkMachine(agentName, machine, folder)
+	var def *agent.Def
+	if agentName == "project" {
+		if machine != "" {
+			return Channel{}, errors.New("verified project actions require a local project")
+		}
+		project, err := s.configuredProject(folder)
 		if err != nil {
 			return Channel{}, err
 		}
-		folder = d
-	} else if err := s.checkPlace(def, "", folder); err != nil {
-		return Channel{}, err
+		folder = project
+	} else {
+		// Use the named harness or the machine's default.
+		picked, err := s.pickHarness(agentName, machine)
+		if err != nil {
+			return Channel{}, err
+		}
+		agentName = picked
+		def = s.cfg.Agents[agentName]
+		if def == nil || def.IsMain() {
+			return Channel{}, fmt.Errorf("unknown worker agent %q (have: %s)", agentName, strings.Join(agent.Names(s.cfg.Agents), ", "))
+		}
+		if err := s.checkHarnessReady(agentName, machine, false); err != nil {
+			return Channel{}, err
+		}
+		if machine != "" {
+			d, err := s.checkMachine(agentName, machine, folder)
+			if err != nil {
+				return Channel{}, err
+			}
+			folder = d
+		} else if err := s.checkPlace(def, "", folder); err != nil {
+			return Channel{}, err
+		}
 	}
 	ch := &Channel{ID: newID("c"), Name: name, Topic: strings.TrimSpace(topic), Repo: folder, Dir: folder,
 		Agent: agentName, Machine: machine, Created: time.Now(), CreatedBy: OriginLuiz}
@@ -164,7 +183,7 @@ func (s *Server) CreateChannelOn(name, folder, topic, agentName, machine string,
 			return Channel{}, errors.New("a channel's folder is another channel's clone")
 		}
 	}
-	if machine == "" && isGitRepo(folder) {
+	if def != nil && machine == "" && isGitRepo(folder) {
 		ch.Dir = filepath.Join(s.cfg.channelsDir(), filepath.Base(folder)+"-"+name)
 		ch.Branch = "sb/" + name
 		if def.Container != nil && !s.hostWorker(def) && s.cfg.Sandbox != nil {
@@ -283,6 +302,10 @@ func (s *Server) AnswerChannel(ref string, allow bool) (Channel, error) {
 		s.mu.Unlock()
 		return *ch, nil
 	}
+	if ch.CreatedBy == OriginMain && (ch.Agent != "project" || ch.Machine != "" || ch.Branch != "") {
+		s.mu.Unlock()
+		return Channel{}, guardedTextError()
+	}
 	work := *ch
 	s.mu.Unlock()
 	if err := s.makeClone(&work); err != nil {
@@ -292,7 +315,7 @@ func (s *Server) AnswerChannel(ref string, allow bool) (Channel, error) {
 	defer s.mu.Unlock()
 	ch.Dir, ch.Branch = work.Dir, work.Branch
 	ch.Pending = false
-	s.emit(Event{Type: "channel.created", Channel: ch.ID, Text: ch.Name})
+	s.emit(Event{Type: "channel.created", Channel: ch.ID, Text: ch.Name, Status: "allow"})
 	s.saveLocked()
 	return *ch, nil
 }
@@ -369,6 +392,18 @@ func (s *Server) sendChannelSpoken(ref, text, mode, why string, caller auth.Call
 		return Task{}, err
 	}
 	s.mu.Lock()
+	if conversation && caller.Role == auth.Owner {
+		profile := s.profileLocked()
+		if ch, err := s.findChannelLocked(ref); err == nil && !ch.Archived && !ch.Pending &&
+			IsStatusQuestion(text, profile.Name, profile.CallMe, ch.Name) {
+			if line := s.watchdogChannelStatusLocked(ch.ID, plan); line != "" {
+				task := s.voiceStatusReplyLocked("", ch.ID, plan, text, line)
+				s.saveLocked()
+				s.mu.Unlock()
+				return task, nil
+			}
+		}
+	}
 	key := s.vocabKeyLocked("", ref)
 	swapped := s.vocabSwapLocked(key, text) // known mishearings (vocab.go)
 	var in *CleanupInput
@@ -415,7 +450,7 @@ func (s *Server) sendChannel(ref, text, mode, why string, caller auth.Caller, sp
 	t := &Task{ID: newID("t"), Channel: ch.ID, Text: text, Status: TaskQueued, Created: time.Now(),
 		Origin: OriginLuiz, Fresh: mode == "fresh", Route: strings.TrimSpace(why)}
 	if caller.Role == auth.Main {
-		t.Origin = OriginMain
+		t.Origin, t.MainTurn, t.MainOp = OriginMain, caller.MainTurn, caller.MainOp
 		s.jobHandoffLocked(ch.ID, ch.Name) // a voice job follows it (pacing.go)
 	}
 	if mode == PolicyContinue {
@@ -463,6 +498,11 @@ func (s *Server) stopChannel(ref string, expected *string, idle bool) error {
 			return err
 		}
 	}
+	if t := s.channelRunningLocked(ch.ID); t != nil && t.ProjectJob != nil {
+		if err := s.cancelProjectJobLocked(t, noteStopped); err != nil {
+			return err
+		}
+	}
 	for _, sess := range s.reg.Sessions {
 		if sess.Channel == ch.ID && sess.live() {
 			s.killLocked(sess, TaskFailed, noteStopped)
@@ -486,6 +526,11 @@ func (s *Server) ArchiveChannel(ref string) error {
 	if ch.Pending {
 		return fmt.Errorf("channel %s waits for an answer: approve or deny it", ch.Name)
 	}
+	if t := s.channelRunningLocked(ch.ID); t != nil && t.ProjectJob != nil {
+		if err := s.cancelProjectJobLocked(t, noteArchived); err != nil {
+			return err
+		}
+	}
 	for _, sess := range s.reg.Sessions {
 		if sess.Channel == ch.ID && sess.live() {
 			s.killLocked(sess, TaskFailed, noteArchived)
@@ -508,6 +553,10 @@ func (s *Server) ArchiveChannel(ref string) error {
 // UnarchiveChannel brings an archived channel back, with the schedules
 // archiving paused.
 func (s *Server) UnarchiveChannel(ref string) error {
+	return s.unarchiveChannel(ref, auth.Caller{Role: auth.Owner})
+}
+
+func (s *Server) unarchiveChannel(ref string, caller auth.Caller) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	ch, err := s.findChannelLocked(ref)
@@ -519,7 +568,12 @@ func (s *Server) UnarchiveChannel(ref string) error {
 	}
 	ch.Archived = false
 	for _, p := range s.reg.Plans {
-		if p.Channel == ch.ID && p.Paused && p.PausedWhy == noteArchived {
+		if p.Channel != ch.ID || !p.Paused || p.PausedWhy != noteArchived {
+			continue
+		}
+		if caller.Role == auth.Main && p.CreatedBy != OriginMain {
+			p.PausedWhy = "reopened by Main; Luiz can resume this schedule"
+		} else {
 			p.Paused, p.PausedWhy = false, ""
 		}
 	}
@@ -675,7 +729,7 @@ func (s *Server) ChannelTasks(ref string) ([]Task, error) {
 	for i := len(s.reg.Tasks) - 1; i >= 0; i-- {
 		t := s.reg.Tasks[i]
 		if t.Channel != "" && (id == "" || t.Channel == id) {
-			out = append(out, *t)
+			out = append(out, s.watchdogTaskLocked(t))
 		}
 	}
 	return out, nil
@@ -691,6 +745,17 @@ func (s *Server) dispatchLocked(now time.Time) []*Session {
 	for _, ch := range s.reg.Channels {
 		if ch.Archived || ch.Pending {
 			continue
+		}
+		// Protected work never reaches an existing agent or a fresh launch.
+		if t := s.nextChannelTaskLocked(ch.ID, now); !s.channelBusyLocked(ch.ID) && t != nil {
+			if t.ProjectJob != nil {
+				s.projectTaskLocked(t)
+				continue
+			}
+			if s.mainDispatchedLocked(t) || ch.Agent == "project" {
+				s.blockWorkerTaskLocked(t, guardedTextError().Error())
+				continue
+			}
 		}
 		if err := s.credentialError(ch.Machine); err != nil {
 			for _, t := range s.reg.Tasks {
@@ -831,7 +896,7 @@ func (s *Server) nextChannelTaskLocked(id string, now time.Time) *Task {
 // running or waiting). Direct sends count: they are channel tasks too.
 func (s *Server) channelBusyLocked(id string) bool {
 	for _, t := range s.reg.Tasks {
-		if t.Channel == id && t.open() && t.Session != "" {
+		if t.Channel == id && t.open() && (t.Session != "" || t.ProjectJob != nil && t.Status != TaskQueued) {
 			return true
 		}
 	}
@@ -861,7 +926,7 @@ func (s *Server) channelSessionLocked(id string) *Session {
 // running task ends with why, and its tasks still queued on it go back to
 // their channel's queue.
 func (s *Server) killLocked(sess *Session, taskStatus, why string) {
-	if !sess.Launching && !sess.PendingStart {
+	if !sess.Launching && !sess.PendingStart && sess.Terminal != "" {
 		_ = s.hostFor(sess).Kill(sess.Terminal)
 	}
 	sess.PendingStart = false
@@ -1021,6 +1086,9 @@ func (s *Server) channelStatusLocked(ch *Channel) (string, string) {
 			last = t
 		}
 	}
+	if running != nil && running.ProjectJob != nil && running.Status == TaskWaiting {
+		return ChanWaiting, "project action needs Luiz"
+	}
 	if sess := s.channelSessionLocked(ch.ID); sess != nil && sess.Status == SessWaiting {
 		text := "needs Luiz"
 		if running != nil {
@@ -1035,17 +1103,22 @@ func (s *Server) channelStatusLocked(ch *Channel) (string, string) {
 		return ChanBusy, clip(queued.Text, summaryMax)
 	}
 	if last != nil {
-		text := last.Reply
-		if text == "" {
-			text = last.Note
-		}
 		st := ChanDone
 		if last.Status != TaskDone {
 			st = ChanFailed
 		}
-		return st, clip(text, summaryMax)
+		return st, channelTaskSummary(last)
 	}
 	return ChanIdle, ""
+}
+
+// Channel users and Main's retained summaries use the same projection.
+func channelTaskSummary(t *Task) string {
+	text := t.Reply
+	if t.ProjectJob != nil {
+		text = t.projectSummary()
+	}
+	return mainLine(firstNonEmpty(text, t.Note), summaryMax)
 }
 
 // syncChannelStatusLocked emits channel.status for each channel whose

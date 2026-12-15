@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"switchboard/internal/agent"
 	"switchboard/internal/auth"
@@ -48,7 +49,7 @@ func (s *Server) messageTargetLocked(ref string) (*Session, error) {
 // start (even one since stopped) supersedes a loss with the same identity.
 func (s *Server) recoverableLocked(old *Session) bool {
 	if old.Status != SessLost || old.RecoveryAttempted || old.ReplacedBy != "" ||
-		old.PendingStart || old.MachineRemoved {
+		old.PendingStart || old.MachineRemoved || old.StartedBy == OriginMain {
 		return false
 	}
 	if s.cfg.RecoveryWindow < 0 || s.now().Sub(lastSessionActivity(old)) > s.cfg.RecoveryWindow {
@@ -131,7 +132,15 @@ func (s *Server) queueRetryLocked(old *Session, manual bool) bool {
 // disappeared long before Docker is available on this boot.
 func (s *Server) recoveryNeedsDockerLocked(old *Session) bool {
 	d := s.cfg.Agents[old.Agent]
+	if s.linuxMainRecovery(old) {
+		return false
+	}
 	return old.Machine == "" && d != nil && d.Container != nil && !runsOnHost(d, s.reg.Settings.Isolation)
+}
+
+func (s *Server) linuxMainRecovery(sess *Session) bool {
+	def := s.cfg.Agents[sess.Agent]
+	return def != nil && def.IsMain() && s.cfg.MainJail != nil
 }
 
 // Channel launches reserve their slot through dispatchLocked, including
@@ -176,6 +185,9 @@ func (s *Server) scheduleRecovery() {
 	var candidates, containers []Session
 	for _, old := range s.reg.Sessions {
 		if old.Channel != "" || !s.recoverableLocked(old) || !s.machineOnline(old.Machine) {
+			continue
+		}
+		if s.linuxMainRecovery(old) && s.now().Before(s.mainRecoveryRetryAt) {
 			continue
 		}
 		if !s.recoveryNeedsDockerLocked(old) {
@@ -225,9 +237,24 @@ func (s *Server) recoverSession(old *Session) {
 	}
 	s.mu.Unlock()
 	_, err = s.startSessionOn(old.Agent, old.Dir, old.Name, old.Machine, auth.Caller{Role: auth.Owner}, old)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.linuxMainRecovery(current) {
+		if errors.Is(err, errSandboxUnavailable) {
+			wait := s.mainRecoveryDelay
+			if wait == 0 {
+				wait = 5 * time.Second
+			}
+			s.mainRecoveryRetryAt = s.now().Add(wait)
+			s.mainRecoveryDelay = min(wait*2, time.Minute)
+			current.RecoveryAttempted = false
+			current.ModeNote = "recovery waiting for a Main backend: " + err.Error()
+			s.saveLocked()
+			return
+		}
+		s.mainRecoveryRetryAt, s.mainRecoveryDelay = time.Time{}, 0
+	}
 	if err != nil {
-		s.mu.Lock()
-		defer s.mu.Unlock()
 		s.failRecoveryLocked(current, err)
 		s.saveLocked()
 	}
@@ -291,6 +318,9 @@ func (s *Server) chooseLaunchMode(sess *Session, def *agent.Def, onHost bool) {
 		return
 	}
 	sess.ModeNote = strings.TrimSpace(oldNote + " " + sess.ModeNote)
+	if def.IsMain() {
+		return
+	}
 	container := def.Container != nil && !onHost
 	moved := container != sess.wasContainer
 	if moved {
@@ -331,7 +361,11 @@ func (sess *Session) mountHistory(spec *host.RunSpec) (undo func() error, err er
 	case "claude":
 		dest = "/home/node/.claude/projects"
 	case "opencode":
-		dest = "/home/node/.local/share/opencode"
+		// Docker creates missing mount parents as root. Keep OpenCode's
+		// history separate from the home directory where it creates state.
+		const dataHome = "/run/opencode-data"
+		spec.Env["XDG_DATA_HOME"] = dataHome
+		dest = dataHome + "/opencode"
 	default:
 		return nil, nil
 	}

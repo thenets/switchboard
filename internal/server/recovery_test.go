@@ -7,6 +7,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"switchboard/internal/host"
 )
 
 func TestRecoverMain(t *testing.T) {
@@ -51,6 +53,58 @@ func TestRecoverMain(t *testing.T) {
 	code, body := a.do(a.owner, "POST", "/sessions/"+m.ID+"/messages", map[string]any{"text": "phone", "voice": true})
 	if code != 200 || !strings.Contains(body, `"session":"`+second.ID+`"`) {
 		t.Fatalf("phone: %d %s", code, body)
+	}
+}
+
+type testLinuxMain struct {
+	selects int
+	ready   bool
+}
+
+func (j *testLinuxMain) Select(string, string) (string, error) {
+	j.selects++
+	if !j.ready {
+		return "", errors.New("Docker and Bubblewrap are still unavailable")
+	}
+	return host.MainBubblewrap, nil
+}
+
+func (j *testLinuxMain) Command(string, string, host.RunSpec) []string {
+	return []string{"isolated-main"}
+}
+
+func TestLinuxMainRecoveryWaitsForBackend(t *testing.T) {
+	s, h, m, _ := withMain(t)
+	h.gone[m.Terminal] = true
+	jail := &testLinuxMain{}
+	s.cfg.MainJail = jail
+	s.cfg.Sandbox = nil
+	next, err := New(s.cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer next.StopVocab()
+	now := time.Now()
+	next.clock = func() time.Time { return now }
+	tick(next)
+	old, _ := next.Session(m.ID)
+	if old.RecoveryAttempted || old.ReplacedBy != "" || jail.selects != 1 {
+		t.Fatalf("backend outage spent a recovery attempt: %+v (%d)", old, jail.selects)
+	}
+	jail.ready = true
+	tick(next)
+	if jail.selects != 1 {
+		t.Fatal("recovery retried before its backoff elapsed")
+	}
+	now = now.Add(5 * time.Second)
+	tick(next)
+	old, _ = next.Session(m.ID)
+	current, err := next.Session(old.ReplacedBy)
+	if err != nil || current.MainBackend != host.MainBubblewrap || current.Container != "" || strings.Contains(current.ModeNote, "Mac") {
+		t.Fatalf("replacement did not use Bubblewrap: %+v, %v", current, err)
+	}
+	if got := len(h.started); got != 2 {
+		t.Fatalf("%d terminals started, want 2", got)
 	}
 }
 

@@ -16,8 +16,12 @@ func (s *Server) terminalOf(ref string, typing bool) (string, Host, error) {
 	if err != nil {
 		return "", nil, err
 	}
-	if !sess.live() || sess.PendingStart {
+	if !sess.live() || sess.PendingStart || sess.Terminal == "" {
 		return "", nil, fmt.Errorf("session %s has no terminal", sess.ID)
+	}
+	if s.quarantineLegacyMainLocked(sess) {
+		s.saveLocked()
+		return "", nil, guardedTextError()
 	}
 	// Reserve the activity before dropping the lock to send the keystroke.
 	if typing {
@@ -59,8 +63,18 @@ func (s *Server) Input(ref, text, key string) error {
 		}
 	}
 	if key != "" {
-		return h.Keys(term, key)
+		if err := h.Keys(term, key); err != nil {
+			return err
+		}
 	}
+	s.mu.Lock()
+	if sess, err := s.findLocked(ref); err == nil && sess.Terminal == term && sess.live() {
+		s.watchdogOwnerInputLocked(sess)
+		if s.dirty {
+			s.saveLocked()
+		}
+	}
+	s.mu.Unlock()
 	return nil
 }
 

@@ -16,6 +16,7 @@ import (
 	"strings"
 
 	"switchboard/internal/agent"
+	"switchboard/internal/host"
 	"switchboard/internal/service"
 )
 
@@ -45,10 +46,12 @@ type Result struct {
 
 // HealthReport is what GET /health said, reduced to what doctor shows.
 type HealthReport struct {
-	OK      bool
-	Version string
-	Build   int
-	Failing []string // "name: detail" of each failing check
+	OK               bool
+	Version          string
+	Build            int
+	Failing          []string // "name: detail" of each failing check
+	MainBackend      string
+	ContainerWorkers string
 	// Listeners is what the server listens on (its "listeners" check);
 	// nil from a server too old to say.
 	Listeners []NetAddr
@@ -103,14 +106,21 @@ func Run(e Env) []Result {
 	add(e.tool("tmux", []string{"-V"}, "Sessions run in tmux: without it no session can start.", true))
 	add(e.tool("git", []string{"--version"}, "Channels clone and merge with git: without it no channel works.", true))
 
-	docker := e.tool("docker", []string{"--version"}, "Container agents (the sandbox) need the docker CLI.", true)
+	docker := e.tool("docker", []string{"--version"}, "Container agents need the Docker CLI.", mac)
+	if !mac && docker.Level == Fail {
+		docker.Level = Warn
+	}
 	add(docker)
 	if mac {
 		add(e.tool("colima", []string{"version"}, "On this Mac, Docker runs in Colima's VM.", true))
 	}
 	daemonUp := false
 	if docker.Level == OK {
-		out, err := e.Run.Run("docker", "version", "--format", "{{.Server.Version}}")
+		args := []string{"version", "--format", "{{.Server.Version}}"}
+		if !mac {
+			args = append([]string{"--host", "unix:///var/run/docker.sock"}, args...)
+		}
+		out, err := e.Run.Run("docker", args...)
 		if err == nil {
 			daemonUp = true
 			add(Result{Name: "docker-daemon", Level: OK, Detail: "docker server " + strings.TrimSpace(string(out))})
@@ -127,6 +137,12 @@ func Run(e Env) []Result {
 	}
 	if mac {
 		add(e.colimaAtLogin())
+	} else if !daemonUp {
+		r := e.tool("bwrap", []string{"--version"}, "Linux Main can use Bubblewrap when Docker is unavailable.", true)
+		if r.Level == Fail {
+			r.Fix = e.installCmd("bubblewrap")
+		}
+		add(r)
 	}
 	add(e.images(daemonUp))
 
@@ -234,7 +250,7 @@ func (e Env) images(daemonUp bool) Result {
 			" once Docker answers (switchboard logs); to pull them now:"
 		var cmds []string
 		for _, img := range missing {
-			remote := e.Registry + "/" + img
+			remote := host.RemoteImage(e.Registry, img)
 			cmds = append(cmds, "docker pull "+shq(remote)+" && docker tag "+shq(remote)+" "+shq(img))
 		}
 		r.Fix = strings.Join(cmds, " && ")
@@ -424,6 +440,12 @@ func (e Env) health(running bool) Result {
 			Why: "See every check with switchboard health; the log says more.", Fix: "switchboard health"}
 	}
 	r := Result{Name: "health", Level: OK, Detail: fmt.Sprintf("ok, server %s (build %d)", h.Version, h.Build)}
+	if h.MainBackend != "" {
+		r.Detail += "; Main " + h.MainBackend
+	}
+	if h.ContainerWorkers != "" {
+		r.Detail += "; container workers: " + h.ContainerWorkers
+	}
 	if h.Version != e.Version {
 		r.Level = Warn
 		r.Why = "The running server is " + h.Version + " and this binary is " + e.Version + ": it was not restarted after the last build or install."

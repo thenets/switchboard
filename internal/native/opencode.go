@@ -649,6 +649,18 @@ func (f *fold) toolDone(sid string, d map[string]any, failed bool) {
 	meta := obj(d, "metadata")
 	if failed {
 		msg := str(obj(d, "error"), "message")
+		// The recorded executed flag can be false even for a local shell
+		// result with a verified exit. A bare unexecuted failure is not
+		// a completed command. The adapter reports interruptions as errors.
+		executed, _ := d["executed"].(bool)
+		if exit := meta["exit"]; exit != nil {
+			patch["exit"] = num(meta, "exit")
+			executed = true
+		}
+		interrupted, _ := meta["interrupted"].(bool)
+		lower := strings.ToLower(msg)
+		patch["_process_completed"] = executed && !interrupted && !strings.Contains(lower, "command interrupted") &&
+			!strings.Contains(lower, "rejected permission") && !strings.Contains(lower, "permission request denied")
 		patch["status"], patch["failed"] = "failed", true
 		patch["output"] = map[string]any{"text": capStr(msg, maxOutput)}
 	} else {
@@ -666,7 +678,8 @@ func (f *fold) toolDone(sid string, d map[string]any, failed bool) {
 			truncated = true
 		}
 		patch["output"] = map[string]any{"text": capStr(out, maxOutput), "truncated": truncated}
-		patch["status"] = "done"
+		interrupted, _ := meta["interrupted"].(bool)
+		patch["status"], patch["_process_completed"] = "done", !interrupted
 		if _, has := meta["exit"]; has {
 			exit := num(meta, "exit")
 			patch["exit"] = exit
@@ -912,7 +925,7 @@ func (f *fold) permissionReplied(d map[string]any) {
 	reply := str(d, "reply")
 	f.update(id, map[string]any{"status": "done", "answer": reply, "ended": f.at})
 	if c := it.Str("call"); c != "" && f.t.Get(c) != nil && f.t.Get(c).Str("status") == "waiting" {
-		f.update(c, map[string]any{"status": "running"})
+		f.update(c, map[string]any{"status": "running", "_permission_rejected": reply == "reject"})
 	}
 	waiting := false
 	for _, x := range f.t.Order {

@@ -92,6 +92,35 @@ final class ActionRequestsTests: XCTestCase {
         XCTAssertEqual(ActionRequests.title(request("r3", asked: nil, title: "")), "#docs?")
     }
 
+    func testProjectRiskUpdatesTheApprovalCard() throws {
+        let unrated = """
+        {"id":"r1","kind":"worker.permission","target":"docs.md","label":"#docs","title":"Remove docs.md?",
+         "why":"Removing a project file always requires owner approval.",
+         "detail":"One file will be removed.",
+         "advisory":{"level":"unrated","reason":"The automated risk check has no result."}}
+        """
+        let rated = unrated.replacingOccurrences(of: "unrated", with: "low")
+            .replacingOccurrences(of: "The automated risk check has no result.", with: "Project instructions could be lost.")
+        let decoder = JSONDecoder()
+        let before = try decoder.decode(ActionRequest.self, from: Data(unrated.utf8))
+        let after = try decoder.decode(ActionRequest.self, from: Data(rated.utf8))
+        XCTAssertEqual(before.id, after.id)
+        XCTAssertEqual(ActionRequests.card(before), """
+        Removing a project file always requires owner approval.
+
+        One file will be removed.
+
+        Advisory risk: Unrated. The automated risk check has no result.
+        """)
+        XCTAssertEqual(ActionRequests.card(after), """
+        Removing a project file always requires owner approval.
+
+        One file will be removed.
+
+        Advisory risk: Low. Project instructions could be lost.
+        """)
+    }
+
     func testDecodesTheServerFields() throws {
         let json = ##"[{"id":"r1a2b3c","kind":"channel.delete","target":"c9","label":"#old","title":"Delete #old?","detail":"Archives it, then removes it.","why":"done","asked":"2026-12-12T07:26:33.123456789-03:00"},{"id":"r2","kind":"schedule.delete","target":"sc1","label":"the schedule on #ops","title":"Remove a schedule on #ops?","asked":"2026-12-12T07:26:34-03:00"}]"##
         let list = try JSONDecoder().decode([ActionRequest].self, from: Data(json.utf8))

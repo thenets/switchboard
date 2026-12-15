@@ -81,6 +81,11 @@ func (s *Server) answerStopLocked(sess *Session, allow, voice bool) error {
 	if sess.StopAsked == nil {
 		return fmt.Errorf("session %s has no request to close it", label(sess))
 	}
+	if allow {
+		if err := s.canStopProjectJobsLocked(sess.ID); err != nil {
+			return err
+		}
+	}
 	sess.StopAsked, sess.StopWhy = nil, ""
 	how := ""
 	if voice {
@@ -209,7 +214,8 @@ func workerDecision(text string) (allow, matched bool) {
 func (s *Server) voiceApproval(ref, text string) (Task, bool) {
 	allow, decision := workerDecision(text)
 	batch := IsVoiceApproval(text)
-	if !batch && !decision {
+	explicit := projectVoiceWords(text)
+	if !batch && !decision && explicit == nil {
 		return Task{}, false
 	}
 	s.mu.Lock()
@@ -240,6 +246,10 @@ func (s *Server) voiceApproval(ref, text string) (Task, bool) {
 			continue
 		}
 		pending = append(pending, pendingConfirmation{r.ID, promptAction, r.Label, r.Asked})
+	}
+	if t, consumed := s.projectVoiceLocked(mainID, text, explicit, batch && !decision); consumed {
+		s.mu.Unlock()
+		return t, true
 	}
 	// Keep selection and dispatch under the same lock. A tap cannot
 	// replace this request with another permission between the two.

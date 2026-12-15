@@ -32,6 +32,7 @@ struct ChatTask: Decodable, Identifiable, Hashable, Sendable {
     /// lists, diffs; docs/voice-call.md, "Pacing"): shown under the reply,
     /// never read aloud.
     var details: String? = nil
+    var incidents: [WorkerIncident]? = nil
 
     /// The reply as the card shows it: the spoken line, then any details
     /// in a code block.
@@ -87,16 +88,18 @@ enum ChatLine: Identifiable, Equatable {
     case answer(id: String, text: String, open: Bool)
     case status(id: String, text: String, busy: Bool)
     case chips(id: String, session: String, start: Bool)
+    case incident(WorkerIncident)
 
     var id: String {
         switch self {
         case .day(let d): "day-\(d)"
+        case .incident(let incident): incident.id
         case .tag(let id, _, _), .label(let id, _), .user(let id, _, _), .sent(let id, _, _, _, _), .needs(let id, _, _),
              .card(let id, _, _), .answer(let id, _, _), .status(let id, _, _), .chips(let id, _, _): id
         }
     }
 
-    enum Kind { case day, tag, label, user, sent, needs, card, answer, status, chips }
+    enum Kind { case day, tag, label, user, sent, needs, card, answer, status, chips, incident }
     var kind: Kind {
         switch self {
         case .day: .day
@@ -109,6 +112,7 @@ enum ChatLine: Identifiable, Equatable {
         case .answer: .answer
         case .status: .status
         case .chips: .chips
+        case .incident: .incident
         }
     }
 
@@ -210,7 +214,7 @@ enum ChatBuilder {
     }
 
     /// A channel's chat: what was sent, where it went, what came back.
-    static func channel(tasks: [ChatTask], sessions: [String: AgentSession]) -> [ChatLine] {
+    static func channel(tasks: [ChatTask], sessions: [String: AgentSession], channel: String? = nil) -> [ChatLine] {
         var out: [ChatLine] = []
         var lastDay: String?
         for t in tasks {
@@ -234,6 +238,14 @@ enum ChatBuilder {
                                  detail: SentDetail(text: t.text, date: t.date, folder: s?.folder ?? "")))
             }
             appendAnswer(t, sessions: sessions, channelNotes: true, into: &out)
+            for incident in t.incidents ?? [] where incident.kind != "permission" {
+                out.append(.incident(incident))
+            }
+        }
+        if let channel {
+            let unassigned = sessions.values.filter { $0.channel == channel }
+                .flatMap { $0.incidents ?? [] }.filter { $0.task == nil }
+            out.append(contentsOf: unassigned.sorted { $0.id < $1.id }.map(ChatLine.incident))
         }
         return out
     }
@@ -241,7 +253,8 @@ enum ChatBuilder {
     private static func appendAnswer(_ t: ChatTask, sessions: [String: AgentSession], channelNotes: Bool = false,
                                      into out: inout [ChatLine]) {
         let s = sessions[t.session]
-        let waiting = t.open && (t.status == "waiting" || s?.status == "waiting")
+        let manualInput = t.incidents?.contains { $0.manual_input == true } == true
+        let waiting = t.open && !manualInput && (t.status == "waiting" || s?.status == "waiting")
         if waiting {
             out.append(.needs(id: "n-\(t.id)", title: s?.label ?? t.session, session: t.session.isEmpty ? nil : t.session))
         }
@@ -734,12 +747,15 @@ struct ChatScreen: View {
                 Text(text).typeStyle(Typography.callout).foregroundStyle(Theme.textSecondary)
             }
             .padding(.leading, Theme.space4)
+        case .incident(let incident):
+            WorkerIncidentRow(incident: incident)
         case .chips(_, let session, let start):
             if let worker = sessions.byID[session], !worker.pendingPermissions.isEmpty {
                 ForEach(worker.pendingPermissions) { permission in
-                    PromptCard(session: worker, busy: answering, permission: permission) {
+                    PromptCard(session: worker, busy: answering, permission: permission, showReminder: channel != nil) {
                         await answer(session, $0, prompt: nil, request: permission.request)
                     }
+                    .accessibilityIdentifier("approval-\(permission.request)")
                 }
             } else {
                 QuickReplies(options: start ? [("Start it", true), ("Not yet", false)] : [("Allow", true), ("Deny", false)],
@@ -787,12 +803,23 @@ struct ChatScreen: View {
 
     /// A request to approve an action, account enrollment, or MCP tool call.
     @ViewBuilder private func actionAskRows(_ r: ActionRequest) -> some View {
+        if r.isProjectReview {
+            ProjectReviewRows(review: r, answering: answering) { allow, remember in
+                await answerProjectReview(r, allow: allow, remember: remember)
+            }
+            .id(r.id)
+        } else {
+            individualActionRows(r)
+        }
+    }
+
+    private func individualActionRows(_ r: ActionRequest) -> some View {
         let isMCPCall = r.kind == "mcp.call"
         let approve = isMCPCall ? "Run tool" : r.isEnrollment ? "Enroll account" : StopRequests.allow
-        let deny = isMCPCall || r.isEnrollment ? "Deny" : StopRequests.notNow
-        VStack(alignment: .leading, spacing: 0) {
+        let deny = isMCPCall || r.isEnrollment || r.isProjectPermission ? "Deny" : StopRequests.notNow
+        return VStack(alignment: .leading, spacing: 0) {
             NeedsRow(title: ActionRequests.title(r)) {}
-            if r.isEnrollment || isMCPCall {
+            if r.isEnrollment || r.isProjectPermission || isMCPCall {
                 Text(verbatim: isMCPCall ? r.detail ?? "" : ActionRequests.card(r))
                     .font(.footnote.monospaced()).textSelection(.enabled)
                     .fixedSize(horizontal: false, vertical: true)
@@ -840,7 +867,7 @@ struct ChatScreen: View {
             guard refresh == channelRefresh, !Task.isCancelled else { return }
             let byID = Dictionary(all.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
             let channelSessions = all.filter { $0.channel == channel.id }
-            lines = ChatBuilder.channel(tasks: tasks, sessions: byID)
+            lines = ChatBuilder.channel(tasks: tasks, sessions: byID, channel: channel.id)
             sessions = ChatSessions(byID: byID)
             workers = channelSessions.filter { $0.isLive && $0.launching != true
                 && !($0.status == "waiting" && $0.prompt == "start") }
@@ -867,9 +894,9 @@ struct ChatScreen: View {
             // SB_MAIN_DEMO (screenshots, UI tests): the 08:15 call's main
             // chat from sample tasks; nothing is asked of the server.
             #if DEBUG
-            if stage == "approvals" {
+            if stage == "approvals" || stage == "project-review" {
                 lines = ChatDemo.answers("long")
-                actions = ChatDemo.pendingApprovals
+                actions = stage == "project-review" ? [ChatDemo.projectReview] : ChatDemo.pendingApprovals
             } else {
                 lines = stage == "arrivals" ? ChatDemo.arrivals(arrivals) : ChatDemo.answers(stage)
             }
@@ -941,6 +968,19 @@ struct ChatScreen: View {
         }
     }
 
+    private func answerProjectReview(_ review: ActionRequest, allow: Bool, remember: String?) async {
+        answering = true
+        defer { answering = false }
+        do {
+            try await api.answerProjectReview(review, allow: allow, remember: remember)
+            actions.removeAll { $0.id == review.id }
+            await load()
+        } catch {
+            await load()
+            self.error = error.localizedDescription
+        }
+    }
+
     private func answerAction(_ id: String, _ allow: Bool) async {
         answering = true
         defer { answering = false }
@@ -980,6 +1020,49 @@ struct ChatScreen: View {
                 self.error = error.localizedDescription
             }
         }
+    }
+}
+
+private struct ProjectReviewRows: View {
+    let review: ActionRequest
+    let answering: Bool
+    let answer: (Bool, String?) async -> Void
+    @State private var remember: String?
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: Theme.space8) {
+            NeedsRow(title: ActionRequests.title(review)) {}
+            Text(verbatim: ActionRequests.card(review))
+                .font(.footnote)
+                .fixedSize(horizontal: false, vertical: true)
+            if let members = review.members, !members.isEmpty {
+                ForEach(members) { action in
+                    Text(verbatim: "\(action.tool) \(action.target)")
+                        .font(.footnote.monospaced())
+                        .textSelection(.enabled)
+                }
+                Picker("Remember a read", selection: $remember) {
+                    Text("None").tag(String?.none)
+                    ForEach(members) { action in
+                        Text(verbatim: action.target).tag(Optional(action.id))
+                    }
+                }
+                .accessibilityIdentifier("project-review-remember")
+                if let expiry = ServerTime.parse(review.expires) {
+                    Text("Remembered reads expire when the task ends or at \(expiry.formatted(date: .abbreviated, time: .shortened)).")
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                }
+                QuickReplies(options: [(members.count == 1 ? "Allow read" : "Allow all reads", true),
+                                       (members.count == 1 ? "Deny read" : "Deny all reads", false)],
+                             busy: answering) { allow in
+                    await answer(allow, allow ? remember : nil)
+                }
+                .padding(.top, Theme.space8)
+            }
+        }
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("actionAsk-\(review.id)")
     }
 }
 
@@ -1773,6 +1856,15 @@ extension ChatDemo {
                       label: "#docs", title: "Archive #docs?", detail: nil,
                       why: nil, asked: nil)
     ]
+
+    static let projectReview = ActionRequest(
+        id: "review-example", kind: "worker.permission.review", target: "t-example",
+        label: "Docs", title: "Allow 2 project file reads?", detail: "Project example · Worker Docs · Task t-example",
+        why: "This project task requests your approval to read the listed files.", asked: nil,
+        members: [ProjectReviewAction(id: "r-one", tool: "read", target: "docs/setup.md"),
+                  ProjectReviewAction(id: "r-two", tool: "read", target: "docs/usage.md")],
+        expires: ISO8601DateFormatter().string(from: Date().addingTimeInterval(1800))
+    )
 
     static func arrivals(_ count: Int) -> [ChatLine] {
         var rows = answers("long")

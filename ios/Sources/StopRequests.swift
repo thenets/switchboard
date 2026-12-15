@@ -48,7 +48,28 @@ struct ActionRequest: Decodable, Identifiable, Hashable, Sendable {
     let detail: String?
     let why: String?
     let asked: String?
+    var advisory: ActionRisk? = nil
+    var members: [ProjectReviewAction]? = nil
+    var expires: String? = nil
     var isEnrollment: Bool { kind == "machine.enroll" }
+    var isProjectPermission: Bool { kind == "worker.permission" }
+    var isProjectReview: Bool { kind == "worker.permission.review" }
+}
+
+struct ProjectReviewAction: Decodable, Identifiable, Hashable, Sendable {
+    let id: String
+    let tool: String
+    let target: String
+}
+
+private struct ProjectReviewDecision: Encodable, Sendable {
+    let members: [String]
+    let remember: String?
+}
+
+struct ActionRisk: Decodable, Hashable, Sendable {
+    let level: String
+    let reason: String
 }
 
 enum ActionRequests {
@@ -79,7 +100,9 @@ enum ActionRequests {
         let reason = why.isEmpty ? "The main session asks for this." : why
         let detail = r.detail?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         if r.isEnrollment { return detail }
-        return detail.isEmpty ? reason : "\(reason)\n\n\(detail)"
+        let description = detail.isEmpty ? reason : "\(reason)\n\n\(detail)"
+        guard r.isProjectPermission, let advisory = r.advisory else { return description }
+        return "\(description)\n\nAdvisory risk: \(advisory.level.capitalized). \(advisory.reason)"
     }
 }
 
@@ -91,7 +114,17 @@ extension API {
     }
 
     /// Allow or Not now on one request.
-    func answerRequest(_ id: String, allow: Bool) async throws {
-        let _: ActionRequest = try await call("POST", "/requests/\(id)/\(allow ? "approve" : "deny")")
+    func answerRequest(_ id: String, allow: Bool, voice: Bool = false) async throws {
+        let query = voice ? "?voice=true" : ""
+        let _: ActionRequest = try await call("POST", "/requests/\(id)/\(allow ? "approve" : "deny")\(query)")
+    }
+}
+
+extension API {
+    func answerProjectReview(_ review: ActionRequest, allow: Bool, remember: String?) async throws {
+        guard let members = review.members else { return }
+        let decision = ProjectReviewDecision(members: members.map(\.id), remember: allow ? remember : nil)
+        let _: ActionRequest = try await call("POST", "/project-permissions/reviews/\(review.id)/\(allow ? "approve" : "deny")",
+                                              body: decision)
     }
 }

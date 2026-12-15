@@ -7,11 +7,13 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	"switchboard/internal/agent"
+	"switchboard/internal/host"
 	"switchboard/internal/native"
 )
 
@@ -115,6 +117,31 @@ func upTo(t *testing.T, lines []string, from int, marker string) ([]string, int)
 	}
 	t.Fatalf("no %q after line %d", marker, from)
 	return nil, 0
+}
+
+func TestOpenCodeContainerHistoryUsesSeparateDataHome(t *testing.T) {
+	h := newFakeHost()
+	s := newStructuredServer(t, t.TempDir(), h, true)
+	sess, err := s.StartSession("oc", t.TempDir(), "", luiz)
+	if err != nil {
+		t.Fatal(err)
+	}
+	spec := s.cfg.Sandbox.(*relaySandbox).last
+	history := filepath.Join(filepath.Dir(sess.Log), "history")
+
+	for _, goos := range []string{"darwin", "linux"} {
+		t.Run(goos, func(t *testing.T) {
+			sandbox, err := host.SandboxFor(goos)
+			if err != nil {
+				t.Fatal(err)
+			}
+			cmd := sandbox.Command(spec)
+			if !slices.Contains(cmd, "XDG_DATA_HOME=/run/opencode-data") ||
+				!slices.Contains(cmd, history+":/run/opencode-data/opencode") {
+				t.Fatalf("OpenCode history must be mounted outside the worker's home: %q", cmd)
+			}
+		})
+	}
 }
 
 func TestStructuredSessionRoundTrip(t *testing.T) {
@@ -227,12 +254,12 @@ func TestStructuredSessionRoundTrip(t *testing.T) {
 	}
 }
 
-func TestDelegatedChannelReportsExpiredOpenCodeSubscription(t *testing.T) {
+func TestChannelReportsExpiredOpenCodeSubscription(t *testing.T) {
 	s := newStructuredServer(t, t.TempDir(), newFakeHost(), true)
 	if _, err := s.CreateChannel("work", t.TempDir(), "", "oc", luiz); err != nil {
 		t.Fatal(err)
 	}
-	task, err := s.SendChannel("work", "check the project", "fresh", "project work", mainCaller)
+	task, err := s.SendChannel("work", "check the project", "fresh", "", luiz)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -241,7 +268,7 @@ func TestDelegatedChannelReportsExpiredOpenCodeSubscription(t *testing.T) {
 	appendRaw(t, sess, `{"kind":"ready","session":"root","version":"2.5.1"}`)
 	tick(s)
 	if got := commands(t, sess); len(got) != 1 || got[0].ID != task.ID || got[0].Op != "prompt" {
-		t.Fatalf("delegated prompt: %+v", got)
+		t.Fatalf("channel prompt: %+v", got)
 	}
 
 	events, cancel := s.Subscribe()

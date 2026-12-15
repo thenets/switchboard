@@ -73,10 +73,11 @@ type Session struct {
 	ExitCode   string `json:"exit_code,omitempty"`
 	StartError string `json:"start_error,omitempty"`
 	// Local workers share an outbox with the server, read up to OutboxRead bytes.
-	legacyHost bool   // reattached without the session's switchboard shim
-	Container  string `json:"container,omitempty"`
-	Outbox     string `json:"outbox,omitempty"`
-	OutboxRead int64  `json:"outbox_read,omitempty"`
+	legacyHost       bool   // reattached without the session's switchboard shim
+	containerRemoved bool   // firewall containment already removed the labeled container
+	Container        string `json:"container,omitempty"`
+	Outbox           string `json:"outbox,omitempty"`
+	OutboxRead       int64  `json:"outbox_read,omitempty"`
 	// PendingStart: the main session asked for this worker and Luiz has not
 	// answered yet; there is no terminal. StartedBy says who asked.
 	PendingStart bool   `json:"pending_start,omitempty"`
@@ -87,7 +88,9 @@ type Session struct {
 	StopAsked *time.Time `json:"stop_asked,omitempty"`
 	StopWhy   string     `json:"stop_why,omitempty"`
 	// MainDevice is the main session's token (auth device), revoked at its end.
-	MainDevice string `json:"main_device,omitempty"`
+	MainDevice   string `json:"main_device,omitempty"`
+	MainBackend  string `json:"main_backend,omitempty"`
+	MainProtocol int    `json:"main_protocol,omitempty"`
 	// Channel is the channel this session works for ("" = main's own).
 	Channel string `json:"channel,omitempty"`
 	// Launching: the dispatcher is starting it (docker can take a while). It
@@ -127,27 +130,42 @@ type Session struct {
 	answering   map[string]string // request -> relay command awaiting confirmation
 	// PromptReq and PromptSess: the harness's permission request the
 	// session waits on, and the harness session that asked.
-	PromptReq  string `json:"prompt_request,omitempty"`
-	PromptSess string `json:"prompt_session,omitempty"`
+	PromptReq      string           `json:"prompt_request,omitempty"`
+	PromptSess     string           `json:"prompt_session,omitempty"`
+	Incidents      []WorkerIncident `json:"incidents,omitempty"` // API snapshots only
+	watchdogRaw    int64            // raw cursor waiting for a watchdog checkpoint
+	watchdogScreen bool             // current terminal screen has been observed
 }
 
 func (s *Session) live() bool { return s.Status != SessExited && s.Status != SessLost }
 
 // Task is one message sent to a session and the answer it got.
 type Task struct {
-	ErrorCode         string     `json:"error_code,omitempty"`
-	SSHAgent          string     `json:"ssh_agent,omitempty"`
-	SSHMachine        string     `json:"ssh_machine,omitempty"`
-	DeliveryUncertain bool       `json:"delivery_uncertain,omitempty"`
-	ID                string     `json:"id"`
-	Session           string     `json:"session"`
-	Text              string     `json:"text"`
-	Status            string     `json:"status"`
-	Reply             string     `json:"reply,omitempty"`
-	Note              string     `json:"note,omitempty"`
-	Created           time.Time  `json:"created"`
-	Started           *time.Time `json:"started,omitempty"`
-	Ended             *time.Time `json:"ended,omitempty"`
+	MainTurn          string      `json:"main_turn,omitempty"` // owner task that authorized a dispatch
+	MainOp            string      `json:"main_op,omitempty"`
+	MainClaimed       bool        `json:"main_claimed,omitempty"`
+	MainCompleted     bool        `json:"main_completed,omitempty"`
+	MainResultSeq     int64       `json:"main_result_seq,omitempty"`
+	MainHandled       bool        `json:"main_handled,omitempty"`
+	MainReplyTo       string      `json:"main_reply_to,omitempty"`
+	OwnerDevice       string      `json:"owner_device,omitempty"`
+	ResentAs          string      `json:"resent_as,omitempty"`
+	ProjectJob        *projectJob `json:"project_job,omitempty"`
+	ErrorCode         string      `json:"error_code,omitempty"`
+	SSHAgent          string      `json:"ssh_agent,omitempty"`
+	SSHMachine        string      `json:"ssh_machine,omitempty"`
+	DeliveryUncertain bool        `json:"delivery_uncertain,omitempty"`
+	ID                string      `json:"id"`
+	Session           string      `json:"session"`
+	Text              string      `json:"text"`
+	Status            string      `json:"status"`
+	Reply             string      `json:"reply,omitempty"`
+	Note              string      `json:"note,omitempty"`
+	Created           time.Time   `json:"created"`
+	Started           *time.Time  `json:"started,omitempty"`
+	Ended             *time.Time  `json:"ended,omitempty"`
+
+	ProjectScope *projectTaskScope `json:"project_scope,omitempty"`
 
 	// Channel tasks (channels.go). A channel task waits in its channel's
 	// queue without a session until the dispatcher gives it one.
@@ -192,7 +210,8 @@ type Task struct {
 	Spoken string `json:"spoken,omitempty"`
 	// Final is a structured session's exact last answer for the task (its
 	// turn's last assistant text), whatever was spoken.
-	Final string `json:"final,omitempty"`
+	Final     string           `json:"final,omitempty"`
+	Incidents []WorkerIncident `json:"incidents,omitempty"` // API snapshots only
 
 	sawBusy    bool      // the session was seen working on it
 	resubmits  int       // times its submit key was pressed again
@@ -252,7 +271,10 @@ type registry struct {
 	Enrollments []*ActionRequest `json:"enrollments,omitempty"`
 	// Requests are the main session's action requests waiting for Luiz.
 
-	Requests []*ActionRequest `json:"requests,omitempty"`
+	MainState *mainContinuity `json:"main_state,omitempty"`
+
+	Requests []*ActionRequest           `json:"requests,omitempty"`
+	Watchdog map[string]*workerWatchdog `json:"watchdog,omitempty"`
 
 	// extras are the fields a newer binary wrote that this one does not
 	// know; every save writes them back (fsutil.Extras).

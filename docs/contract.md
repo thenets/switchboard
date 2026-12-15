@@ -310,6 +310,48 @@ each. Three answers:
 - **owner only**: the main role gets 403. These are Luiz's own powers or
   decisions.
 
+Main can send a single verified action to a local
+`POST /sessions/{id}/messages` or `POST /channels/{id}/tasks` endpoint with
+`{"action":{"tool":"read","target":"README.md"}}`. An action can also carry
+`content` for `write` or `edit`, and an exact `before` fragment for
+`edit`. The server stores Main's origin with the queued task. Main-created channels
+use project mode and have no Git checkout. The submitting device can read its outcome at `GET /project-actions/{id}`.
+A blocked action may include a `project_job.rewrite.pattern` with one
+specific safe tool and target. Submit that action directly as the JSON body
+of `POST /project-actions/{id}/rewrite`, using the blocked task's ID.
+Main needs a later claimed owner turn and the original Main device. The
+originating paired owner device can submit the rewrite directly. Replaying
+an accepted rewrite returns its existing task. The task's
+`project_job.rewrite.next` links to the accepted rewrite for outcome lookup
+when a response was lost. A rewrite has a new task ID and independent
+permission checks, with a maximum of two attempts in the chain.
+
+`GET /project-permissions/rules`, `POST /project-permissions/rules` with
+`{project,tool,target}`, and `DELETE /project-permissions/rules/{id}`
+are owner-only. Single-file removal uses the existing `/requests` surface
+with kind `worker.permission`. See [project actions](security.md#main-dispatched-project-actions-tn-477).
+
+Main or the owner can open a project task on an approved standalone
+verified worker using `POST /sessions/{id}/project-tasks`. The submitting
+device queues individual reads and removals at
+`POST /project-tasks/{id}/actions` with an `operation` ID and an `action`
+object. The operation ID identifies one submission in that task. The
+submitting device can end the task at `POST /project-tasks/{id}/finish`.
+The owner can also cancel the parent task with the usual task action.
+
+The owner receives `worker.permission.review` cards in `GET /requests`.
+Each card lists its members in the order required by
+`POST /project-permissions/reviews/{id}/approve` or `.../deny`.
+The body carries the displayed request IDs in `members` and may name one
+approved member in `remember`. The server rejects an out-of-date list and
+checks the standing rules, file snapshots and task scope before releasing
+results. Active grants are shown by `GET /project-permissions/grants`.
+The owner revokes one using `DELETE /project-permissions/grants/{id}`.
+
+The owner can resend legacy work held because its sender is ambiguous with
+`POST /tasks/{id}/resend` and an optional `{"session":"worker"}` field. It
+copies the stored message to one new direct owner task.
+
 The server enforces every row (`internal/server/api.go`, the `drive` and
 `owner` rights, and the checks in `actions.go`); main.mjs only offers the
 tools. The main session never answers a request, and the owner never files
@@ -318,7 +360,7 @@ one: he does these things himself.
 | Action | Luiz (route / CLI / app) | Main session | Why |
 |---|---|---|---|
 | List sessions, agents, tasks, channels, schedules, settings, profile, machines | `GET` routes / `ls`, `channels`… / app | main can (`list_*`, `get_*`) | Reading. Channel conversations stay hidden from it (docs/channels.md). |
-| Start a worker | `POST /sessions` / `start` / New session | main can; under `ask` Luiz approves the start | Unchanged. It takes a harness (`harness` or `agent`, any spelling) and a machine; with no harness, the machine's default (docs/harnesses.md). |
+| Start a worker | `POST /sessions` / `start` / New session | main can start a local `project` worker; under `ask` Luiz approves the start | Main needs a verified pre-execution boundary. See [project actions](security.md#main-dispatched-project-actions-tn-477). |
 | Read harnesses | `GET /harnesses` / `harnesses` / New session, a machine's page | main can (`list_harnesses`) | Reading: per machine, installed, signed in, ready, default. |
 | Set a machine's default harness | `POST /machines/{name}/default-harness` (`this`: the server) / `machines default` / a machine's page | no | Machines and settings are his. |
 | **Cancel its own pending start** | (deny it) | **main can** (`cancel_worker_start`, `POST /sessions/{id}/withdraw`, `switchboard withdraw S`) | Only its own request; there is no terminal yet. Emits `session.withdrawn`. |
@@ -333,7 +375,7 @@ one: he does these things himself.
 | Instructions, icon, colour | `POST /channels/{id}` / Instructions, Customize | owner only | His standing instructions for the worker and his look. |
 | Send a task to a channel | `POST /channels/{id}/tasks` / `channel send` | main can | Unchanged. |
 | **Close (archive) a channel** | `POST /channels/{id}/archive` / `channel archive` / Archive | **main can, Luiz confirms** (`close_channel`, kind `channel.archive`) | Stops its session, fails its queue, pauses its schedules. |
-| **Re-open an archived channel** | `POST /channels/{id}/unarchive` / `channel unarchive` | **main can** (`reopen_channel`; `channels --archived` lists them) | Reversible; undoes an archive. Emits `channel.unarchived`. |
+| **Re-open an archived channel** | `POST /channels/{id}/unarchive` / `channel unarchive` | **main can** (`reopen_channel`; `channels --archived` lists them) | Main can reopen the channel. Luiz’s schedules stay paused until he resumes them. Emits `channel.unarchived`. |
 | **Delete a channel** | `DELETE /channels/{id}` (archived only) / Delete (archives first) | **main can, Luiz confirms** (`delete_channel`, kind `channel.delete`) | Removes it for good. Approved, it archives first, then deletes, as the app does. |
 | **Stop a channel's session** | `POST /channels/{id}/stop` / `channel stop` / Stop | **main can, Luiz confirms** (`stop_channel_session`, kind `channel.stop`) | Fails the running task. |
 | Merge a channel's branch | `POST /channels/{id}/merge` / `channel merge` | owner only | It is his approval of the channel's work, written into his repo. |
@@ -342,7 +384,7 @@ one: he does these things himself.
 | Edit a queued task | none | none | Nobody has it; cancel and send again. |
 | Mark a task resolved | `POST /tasks/{id}/resolve` | owner only | His Tasks tab. |
 | Add a schedule, pause one | `POST /schedules`, `/pause` | main can | Unchanged. |
-| **Resume a schedule** | `POST /schedules/{id}/resume` | **main can, only one it paused itself**; otherwise owner only | Undoing its own pause is reversible; a schedule Luiz or the failure rule paused stays his call. |
+| **Resume a schedule** | `POST /schedules/{id}/resume` | **main can resume a schedule it created and paused** | Luiz can resume any paused schedule in an open channel. |
 | **Remove a schedule** | `DELETE /schedules/{id}` / `schedule delete` | **main can, Luiz confirms** (`remove_schedule`, kind `schedule.delete`) | Removes it for good (pausing does not need him). |
 | **Withdraw one of its requests** | (deny it) | **main can** (`withdraw_request`, `POST /requests/{id}/withdraw`) | Only its own; a stop request can't be withdrawn. Emits `request.withdrawn`. |
 | Restart a worker | none | none | Nobody has it: stop and start again. |

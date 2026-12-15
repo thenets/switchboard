@@ -36,15 +36,16 @@ const (
 
 // Run is one run of a plan.
 type Run struct {
-	ID      string     `json:"id"`
-	N       int        `json:"n"`
-	Status  string     `json:"status"`
-	Origin  string     `json:"origin"` // luiz, main, schedule, event, channel
-	Rev     int        `json:"rev"`    // the plan's revision when it started
-	Started time.Time  `json:"started"`
-	Ended   *time.Time `json:"ended,omitempty"`
-	Note    string     `json:"note,omitempty"` // why it ended, when not done
-	Steps   []*RunStep `json:"steps"`
+	MainDispatch bool       `json:"main_dispatch,omitempty"`
+	ID           string     `json:"id"`
+	N            int        `json:"n"`
+	Status       string     `json:"status"`
+	Origin       string     `json:"origin"` // luiz, main, schedule, event, channel
+	Rev          int        `json:"rev"`    // the plan's revision when it started
+	Started      time.Time  `json:"started"`
+	Ended        *time.Time `json:"ended,omitempty"`
+	Note         string     `json:"note,omitempty"` // why it ended, when not done
+	Steps        []*RunStep `json:"steps"`
 	// Notes are the changes and words for the channel made while it ran,
 	// in order; the channel gets each once (RunNote.Sent).
 	Notes []*RunNote `json:"notes,omitempty"`
@@ -177,10 +178,10 @@ const runsKept = 20
 // startRunLocked starts a run from the plan's latest revision. Its steps
 // then go to the channel one at a time (decision 1), in the plan's order
 // as far as their dependencies allow.
-func (s *Server) startRunLocked(p *Plan, origin string, now time.Time) *Run {
+func (s *Server) startRunLocked(p *Plan, origin string, mainDispatch bool, now time.Time) *Run {
 	p.RunSeq++
 	run := &Run{ID: fmt.Sprintf("%s-r%d", p.ID, p.RunSeq), N: p.RunSeq, Status: RunRunning, Origin: origin,
-		Rev: p.rev(), Started: now}
+		Rev: p.rev(), Started: now, MainDispatch: mainDispatch || origin == OriginMain || p.CreatedBy == OriginMain}
 	for _, st := range p.Steps {
 		run.Steps = append(run.Steps, &RunStep{Step: st.ID, State: RSPending})
 	}
@@ -219,7 +220,7 @@ func (s *Server) RunPlan(id, origin string) (Plan, error) {
 	if ch.Archived || ch.Pending {
 		return Plan{}, fmt.Errorf("channel %s can't run anything now", ch.Name)
 	}
-	s.startRunLocked(p, origin, time.Now())
+	s.startRunLocked(p, origin, false, time.Now())
 	s.saveLocked()
 	return p.view(), nil
 }
@@ -359,6 +360,10 @@ func (s *Server) sendStepLocked(p *Plan, run *Run, st *Step, rs *RunStep) {
 	now := time.Now()
 	t := &Task{ID: newID("t"), Channel: p.Channel, Text: st.Text, Status: TaskQueued, Created: now,
 		Origin: run.Origin, Plan: p.ID, Run: run.ID, Step: st.ID, LimitMin: p.LimitMin}
+	if run.MainDispatch || p.CreatedBy == OriginMain || st.Author == OriginMain {
+		run.MainDispatch = true
+		t.Origin = OriginMain
+	}
 	if p.scheduled() || p.Trigger.Kind == TrigOn {
 		t.Schedule = p.ID
 	}
@@ -435,7 +440,7 @@ func (s *Server) endRunLocked(p *Plan, run *Run, status, note string) {
 		if status == RunDone {
 			kind = "done"
 		}
-		s.fireEventsLocked(p.Channel, kind)
+		s.fireEventsLocked(p.Channel, kind, run.MainDispatch || run.Origin == OriginMain)
 	}
 }
 

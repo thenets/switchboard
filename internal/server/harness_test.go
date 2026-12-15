@@ -198,7 +198,7 @@ func TestHarnessDefaultPerMachine(t *testing.T) {
 // Not installed: a clear answer, before anything starts or anyone is asked.
 func TestHarnessNotInstalled(t *testing.T) {
 	s, hub, sb := newHarnessServer(t)
-	sb.noImage = map[string]bool{"switchboard-opencode:2.5.1-relay2": true}
+	sb.noImage = map[string]bool{s.cfg.Agents["opencode"].Container.Image: true}
 	_, err := s.StartSessionOn("opencode", t.TempDir(), "", "", luiz)
 	if err == nil || !strings.Contains(err.Error(), "isn't built") {
 		t.Fatalf("opencode without its image: %v", err)
@@ -248,7 +248,8 @@ func TestHarnessNotSignedIn(t *testing.T) {
 		t.Fatalf("claude here: %v", err)
 	}
 	here, _ := s.HarnessesOn("")
-	if c := findHarness(here, "claude"); !c.Installed || c.Ready || c.SignedIn != "no" || c.Version != "2.1.346-relay4" {
+	_, claudeTag, _ := strings.Cut(s.cfg.Agents["claude"].Container.Image, ":")
+	if c := findHarness(here, "claude"); !c.Installed || c.Ready || c.SignedIn != "no" || c.Version != claudeTag {
 		t.Errorf("claude here: %+v", c)
 	}
 	// The main session asking gets the same answer, and Luiz no card.

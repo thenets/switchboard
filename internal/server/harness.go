@@ -212,7 +212,11 @@ func (s *Server) apiKeyMount(def *agent.Def) string {
 	if err != nil {
 		return ""
 	}
-	if st, err := os.Stat(real); err != nil || !st.Mode().IsRegular() || st.Size() == 0 {
+	st, err := os.Stat(real)
+	if err != nil || !st.Mode().IsRegular() || st.Size() == 0 {
+		return ""
+	}
+	if mainKey, err := os.Stat(s.cfg.MainKeyFile); err == nil && os.SameFile(st, mainKey) {
 		return ""
 	}
 	return real

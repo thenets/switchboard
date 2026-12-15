@@ -324,7 +324,7 @@ func TestVoiceApprovalAnswersEverythingPending(t *testing.T) {
 	other, _ := s.StartSession("fake", t.TempDir(), "other", luiz)
 	s.RequestStop(vita.ID, "merged", mainCaller)
 	s.RequestStop(api.ID, "", mainCaller)
-	start, _ := s.StartSession("boxed", t.TempDir(), "docs", mainCaller)
+	start, _ := s.StartSession("project", configureTestProject(t, s), "docs", mainCaller)
 	started := len(h.started)
 
 	// Not an approval: it goes to the main session, nothing is answered.
@@ -357,7 +357,7 @@ func TestVoiceApprovalAnswersEverythingPending(t *testing.T) {
 			t.Fatalf("not closed: %+v", x)
 		}
 	}
-	if x, _ := s.Session(start.ID); x.PendingStart || len(h.started) != started+1 {
+	if x, _ := s.Session(start.ID); x.PendingStart || x.Status != SessIdle || len(h.started) != started {
 		t.Fatalf("start not approved: %+v", x)
 	}
 	if x, _ := s.Session(other.ID); !x.live() {

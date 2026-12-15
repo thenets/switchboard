@@ -258,6 +258,19 @@ func (s *Server) pumpLocked(sess *Session) {
 	defer f.Close()
 	tr := j.Lock()
 	defer j.Unlock()
+	if sess.watchdogRaw > 0 {
+		if s.watchdogDirty {
+			s.saveLocked()
+			if s.watchdogDirty {
+				return
+			}
+		}
+		if err := j.Flush(sess.watchdogRaw); err != nil {
+			fmt.Fprintln(os.Stderr, "switchboard: items of", sess.ID+":", err)
+			return
+		}
+		sess.watchdogRaw = 0
+	}
 	off := tr.RawOff
 	if _, err := f.Seek(off, io.SeekStart); err != nil {
 		return
@@ -272,8 +285,17 @@ func (s *Server) pumpLocked(sess *Session) {
 	}
 	wasRunning := tr.State.Running > 0
 	oc := s.folders[sess.ID]
+	add := func(op native.Op) {
+		old := tr.Get(firstNonEmpty(op.ID, op.Item.ID()))
+		existed := old != nil
+		alreadyFinished := old.Str("ended") != ""
+		j.Add(op)
+		if !alreadyFinished {
+			s.watchdogNativeLocked(sess, op, tr, existed)
+		}
+	}
 	for _, line := range bytes.Split(data[:end], []byte("\n")) {
-		for _, sig := range oc.Fold(tr, j.Add, line) {
+		for _, sig := range oc.Fold(tr, add, line) {
 			s.signalLocked(sess, sig)
 		}
 	}
@@ -290,9 +312,19 @@ func (s *Server) pumpLocked(sess *Session) {
 			s.emit(Event{Type: "session.permissions", Session: sess.ID})
 		}
 	}
+	s.watchdogPermissionsLocked(sess)
 	if act := tr.State.Activity; act != s.activity[sess.ID] {
 		s.activity[sess.ID] = act
 		s.jobActivityLocked(sess, act) // a voice job's step (pacing.go)
+	}
+	if s.watchdogDirty {
+		// The evidence IDs absorb a replay if the server stops before the
+		// journal commits its cursor. The registry must reach disk first.
+		s.saveLocked()
+		if s.watchdogDirty {
+			sess.watchdogRaw = off + int64(end+1)
+			return
+		}
 	}
 	if err := j.Flush(off + int64(end+1)); err != nil {
 		fmt.Fprintln(os.Stderr, "switchboard: items of", sess.ID+":", err)
@@ -414,7 +446,7 @@ func (s *Server) observeStructuredLocked(sess *Session) {
 	}
 	def := s.cfg.Agents[sess.Agent]
 	for _, t := range s.reg.Tasks {
-		if t.Session != sess.ID || t.Status != TaskQueued {
+		if t.Session != sess.ID || t.Status != TaskQueued || !s.guardTextTaskLocked(t, sess) {
 			continue
 		}
 		now := time.Now()
@@ -454,12 +486,21 @@ func (s *Server) observeStructuredLocked(sess *Session) {
 // interruptStructuredLocked aborts the harness's turn (the ■).
 func (s *Server) interruptStructuredLocked(sess *Session) error {
 	s.emit(Event{Type: "session.interrupted", Session: sess.ID})
-	return s.commandLocked(sess, native.Command{ID: newID("c"), Op: "interrupt"})
+	err := s.commandLocked(sess, native.Command{ID: newID("c"), Op: "interrupt"})
+	if err == nil {
+		s.watchdogOwnerInputLocked(sess)
+		s.saveLocked()
+	}
+	return err
 }
 
 // answerStructuredLocked answers the harness's permission request: allow
 // once, or reject.
 func (s *Server) answerStructuredLocked(sess *Session, allow bool, request string) (string, error) {
+	if s.quarantineLegacyMainLocked(sess) {
+		s.saveLocked()
+		return "", guardedTextError()
+	}
 	if request == "" && len(sess.Permissions) != 1 {
 		return "", fmt.Errorf("select a specific permission for session %s", sess.ID)
 	}
@@ -481,6 +522,8 @@ func (s *Server) answerStructuredLocked(sess *Session, allow bool, request strin
 	}
 	sess.answering[p.Request] = cmd.ID
 	sess.setPermissions(append(sess.Permissions[:i:i], sess.Permissions[i+1:]...))
+	s.watchdogOwnerInputLocked(sess)
+	s.watchdogPermissionsLocked(sess)
 	s.emit(Event{Type: "session.answered", Session: sess.ID, Status: verb, Text: p.Name, Data: map[string]any{"request": p.Request}})
 	s.saveLocked()
 	return p.Name, nil

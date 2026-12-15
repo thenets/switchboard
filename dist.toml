@@ -2,7 +2,7 @@
 # and docs (docs/dist-about.md), and optionally its releases (docs/
 # production.md, "Step 6"), published with `make release-publish` through
 # the dist tool (~/projects/dist). Releases themselves are built by the
-# GitHub release workflow and installed from GitHub Releases
+# GitHub release workflow and installed through dist.thenets.org
 # (docs/install.md); the page is rolled out with `dist regen --app-config
 # dist.toml`. Unlisted: reachable by URL, never on the site's index.
 id = "switchboard"
@@ -17,7 +17,7 @@ appcast = false     # the macOS tarballs are a server, not a Sparkle app
 description = "macOS on Apple silicon or Intel, with Colima for the agents' containers. Install with the command above; the server updates itself."
 
 [platforms.linux]
-description = "Linux on x86_64 or arm64, with Docker. Install with the command above; the server updates itself. The container sandbox is macOS-only for now."
+description = "Linux on x86_64 or arm64, with local Docker Engine or Bubblewrap for Main. Container workers use Docker with the Linux worker firewall."
 
 [[artifact]]
 match = "switchboard-{version}-darwin-arm64.tar.gz"

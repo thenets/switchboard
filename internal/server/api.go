@@ -61,14 +61,91 @@ func (s *Server) Handler() http.Handler {
 					fail(w, http.StatusForbidden, errForbidden)
 					return
 				}
+				// An explicit project rewrite checkpoints its parent link and
+				// queued task in one broker transaction, under the owner-turn check.
+				if c.Role == auth.Main && r.Header.Get(mainOpHeader) != "" && pattern != "POST /project-actions/{id}/rewrite" {
+					c, err = s.bindMainDispatch(c, r)
+					if err != nil {
+						fail(w, http.StatusConflict, err)
+						return
+					}
+				}
 				r = r.WithContext(context.WithValue(r.Context(), callerKey{}, c))
 			}
-			fn(w, r)
+			if op := callerOf(r).MainOp; op != "" {
+				s.serveMainDispatch(w, r, op, fn)
+			} else {
+				fn(w, r)
+			}
 		}))
 	}
+	s.mainHistoryRoutes(handle)
 	// The recognizer's word lists (vocab.go, docs/vocab.md): Luiz's phone
 	// and CLI only.
 	s.mcpRoutes(handle)
+	handle("GET /project-permissions/rules", owner, func(w http.ResponseWriter, r *http.Request) {
+		rules, err := s.ProjectRules(callerOf(r))
+		reply(w, rules, err)
+	})
+	handle("POST /project-permissions/rules", owner, func(w http.ResponseWriter, r *http.Request) {
+		var rule ProjectRule
+		if decode(w, r, &rule) {
+			out, err := s.SetProjectRule(rule, false, callerOf(r))
+			reply(w, out, err)
+		}
+	})
+	handle("DELETE /project-permissions/rules/{id}", owner, func(w http.ResponseWriter, r *http.Request) {
+		out, err := s.SetProjectRule(ProjectRule{ID: r.PathValue("id")}, true, callerOf(r))
+		reply(w, out, err)
+	})
+	handle("GET /project-actions/{id}", read, func(w http.ResponseWriter, r *http.Request) {
+		c := callerOf(r)
+		t, err := s.projectActionForCaller(r.PathValue("id"), c)
+		reply(w, t, err)
+	})
+	handle("POST /project-actions/{id}/rewrite", drive, s.serveProjectRewrite)
+	handle("POST /sessions/{id}/project-tasks", drive, func(w http.ResponseWriter, r *http.Request) {
+		t, err := s.openProjectTask(r.PathValue("id"), callerOf(r))
+		reply(w, t, err)
+	})
+	handle("POST /project-tasks/{id}/finish", drive, func(w http.ResponseWriter, r *http.Request) {
+		t, err := s.finishProjectTask(r.PathValue("id"), callerOf(r))
+		reply(w, t, err)
+	})
+	handle("POST /project-tasks/{id}/actions", drive, func(w http.ResponseWriter, r *http.Request) {
+		var in struct {
+			Operation string              `json:"operation"`
+			Action    *projectActionInput `json:"action"`
+		}
+		if !decode(w, r, &in) {
+			return
+		}
+		if in.Action == nil {
+			reply(w, nil, errProjectInput)
+			return
+		}
+		t, err := s.queueScopedProjectJob(r.PathValue("id"), in.Operation, ProjectAction(*in.Action), callerOf(r))
+		replyProjectAction(w, t, err)
+	})
+	handle("GET /project-permissions/grants", owner, func(w http.ResponseWriter, r *http.Request) {
+		grants, err := s.ProjectGrants(callerOf(r))
+		reply(w, grants, err)
+	})
+	handle("DELETE /project-permissions/grants/{id}", owner, func(w http.ResponseWriter, r *http.Request) {
+		reply(w, ok(), s.revokeProjectGrant(r.PathValue("id"), callerOf(r)))
+	})
+	handle("POST /project-permissions/reviews/{id}/{decision}", owner, func(w http.ResponseWriter, r *http.Request) {
+		decision := r.PathValue("decision")
+		if decision != "approve" && decision != "deny" {
+			reply(w, nil, errors.New("choose approve or deny for the reviewed actions"))
+			return
+		}
+		var in ProjectReviewDecision
+		if decode(w, r, &in) {
+			card, err := s.answerProjectReview(r.PathValue("id"), in, decision == "approve", callerOf(r))
+			reply(w, card, err)
+		}
+	})
 	handle("GET /vocab", owner, s.serveVocab)
 	handle("POST /vocab/fixes", owner, s.serveVocabFix)
 	handle("DELETE /vocab/fixes", owner, s.serveVocabFix)
@@ -282,8 +359,9 @@ func (s *Server) Handler() http.Handler {
 			return
 		}
 		var in struct {
-			Text  string
-			Voice bool // dictated: cleaned first (owner only: only the phone dictates)
+			Action *projectActionInput `json:"action"`
+			Text   string
+			Voice  bool // dictated: cleaned first (owner only: only the phone dictates)
 			// Conversation: a turn of a voice conversation (voice mode),
 			// where a spoken goodbye ends it (goodbye.go). Needs voice.
 			Conversation bool
@@ -297,21 +375,27 @@ func (s *Server) Handler() http.Handler {
 		if !decode(w, r, &in) {
 			return
 		}
-		send := s.Send
-		if in.Voice && callerOf(r).Role == auth.Owner {
-			send = s.SendSpoken
-			if in.Conversation {
-				send = s.SendConversation
-				if in.Interrupted {
-					send = s.SendInterrupting
-				}
+		if in.Action != nil {
+			if in.Text != "" || in.Voice || in.Conversation || in.Interrupted || in.Heard != "" {
+				reply(w, nil, errors.New("a project action takes one structured action and no message text"))
+				return
 			}
-		}
-		if callerOf(r).Role == auth.Main {
-			send = func(ref, text string) (Task, error) { return s.SendFrom(ref, text, OriginMain) }
+			t, err := s.queueProjectJob(r.PathValue("id"), false, ProjectAction(*in.Action), callerOf(r))
+			replyProjectAction(w, t, err)
+			return
 		}
 		started := time.Now()
-		t, err := send(r.PathValue("id"), in.Text)
+		c := callerOf(r)
+		var t Task
+		var err error
+		switch {
+		case c.Role == auth.Main:
+			t, err = s.send(r.PathValue("id"), in.Text, nil, OriginMain, c)
+		case in.Voice:
+			t, err = s.sendSpoken(r.PathValue("id"), in.Text, in.Conversation, in.Conversation && in.Interrupted, c)
+		default:
+			t, err = s.send(r.PathValue("id"), in.Text, nil, OriginLuiz, c)
+		}
 		if err == nil && callerOf(r).Role == auth.Owner {
 			s.vocabLearn(r.PathValue("id"), "", in.Text, in.Voice, in.Heard, t.Status)
 		}
@@ -392,7 +476,7 @@ func (s *Server) Handler() http.Handler {
 			out := []Task{}
 			for _, t := range ts {
 				if t.Channel == "" {
-					out = append(out, t)
+					out = append(out, t.sharedProjectTask())
 				}
 			}
 			ts = out
@@ -431,12 +515,21 @@ func (s *Server) Handler() http.Handler {
 			aq.Limit = n
 		}
 		ts, err := s.ArchivedTasks(aq)
+		if callerOf(r).Role != auth.Owner {
+			for i := range ts {
+				ts[i] = ts[i].sharedProjectTask()
+			}
+		}
 		reply(w, ts, err)
 	})
 	handle("GET /tasks/{id}", read, func(w http.ResponseWriter, r *http.Request) {
 		t, err := s.Task(r.PathValue("id"))
-		if err == nil && t.Channel != "" && callerOf(r).Role != auth.Owner {
-			t, err = Task{}, fmt.Errorf("no task %q", r.PathValue("id"))
+		if err == nil && callerOf(r).Role != auth.Owner {
+			if t.Channel != "" {
+				t, err = Task{}, fmt.Errorf("no task %q", r.PathValue("id"))
+			} else {
+				t = t.sharedProjectTask()
+			}
 		}
 		reply(w, t, err)
 	})
@@ -445,6 +538,13 @@ func (s *Server) Handler() http.Handler {
 	handle("POST /tasks/{id}/cancel", owner, func(w http.ResponseWriter, r *http.Request) {
 		t, err := s.CancelTask(r.PathValue("id"))
 		reply(w, t, err)
+	})
+	handle("POST /tasks/{id}/resend", owner, func(w http.ResponseWriter, r *http.Request) {
+		var in struct{ Session string }
+		if decode(w, r, &in) {
+			t, err := s.resendLegacyTask(r.PathValue("id"), in.Session, callerOf(r))
+			reply(w, t, err)
+		}
 	})
 	handle("POST /tasks/{id}/resolve", owner, func(w http.ResponseWriter, r *http.Request) {
 		t, err := s.ResolveTask(r.PathValue("id"))
@@ -494,11 +594,21 @@ func (s *Server) Handler() http.Handler {
 	})
 	handle("POST /channels/{id}/tasks", drive, func(w http.ResponseWriter, r *http.Request) {
 		var in struct {
+			Action                           *projectActionInput `json:"action"`
 			Text, Mode, Why                  string
 			Voice, Conversation, Interrupted bool   // dictated: cleaned first (owner only)
 			Heard                            string // the dictation before hand fixes (vocab.go)
 		}
 		if !decode(w, r, &in) {
+			return
+		}
+		if in.Action != nil {
+			if in.Text != "" || in.Mode != "" || in.Why != "" || in.Voice || in.Conversation || in.Interrupted || in.Heard != "" {
+				reply(w, nil, errors.New("a project action takes one structured action and no message text"))
+				return
+			}
+			t, err := s.queueProjectJob(r.PathValue("id"), true, ProjectAction(*in.Action), callerOf(r))
+			replyProjectAction(w, t, err)
 			return
 		}
 		if callerOf(r).Role != auth.Owner {
@@ -564,7 +674,9 @@ func (s *Server) Handler() http.Handler {
 	})
 	handle("POST /channels/{id}/archive", owner, channelOp(s.ArchiveChannel))
 	// Re-opening is harmless and reversible: the main session may too.
-	handle("POST /channels/{id}/unarchive", drive, channelOp(s.UnarchiveChannel))
+	handle("POST /channels/{id}/unarchive", drive, func(w http.ResponseWriter, r *http.Request) {
+		reply(w, ok(), s.unarchiveChannel(r.PathValue("id"), callerOf(r)))
+	})
 	// Renaming a channel and setting its topic: the main session may.
 	handle("POST /channels/{id}/rename", drive, func(w http.ResponseWriter, r *http.Request) {
 		var in struct{ Name string }
@@ -625,15 +737,9 @@ func (s *Server) Handler() http.Handler {
 		sch, err := s.PauseSchedule(r.PathValue("id"), why)
 		reply(w, sch, err)
 	})
-	// The main session may resume only a schedule it paused itself.
+	// Main may resume its own schedules that it previously paused.
 	handle("POST /schedules/{id}/resume", drive, func(w http.ResponseWriter, r *http.Request) {
-		if callerOf(r).Role == auth.Main {
-			if err := s.pausedByMain(r.PathValue("id")); err != nil {
-				reply(w, nil, err)
-				return
-			}
-		}
-		sch, err := s.ResumeSchedule(r.PathValue("id"))
+		sch, err := s.resumeSchedule(r.PathValue("id"), callerOf(r))
 		reply(w, sch, err)
 	})
 	handle("DELETE /schedules/{id}", owner, func(w http.ResponseWriter, r *http.Request) {
@@ -742,10 +848,13 @@ func (s *Server) Handler() http.Handler {
 		})
 		for i := range all {
 			all[i].Enrollment = nil
+			if caller.Role != auth.Owner {
+				all[i].Advisory = nil
+			}
 		}
-		if callerOf(r).Role != auth.Owner {
+		if caller.Role != auth.Owner {
 			// A task's step approvals are about a channel's work: Luiz's.
-			all = slices.DeleteFunc(all, func(q ActionRequest) bool { return q.Kind == ActApproveStep })
+			all = slices.DeleteFunc(all, func(q ActionRequest) bool { return q.Kind == ActApproveStep || q.Kind == ActProjectReview })
 		}
 		reply(w, all, nil)
 	})
@@ -770,7 +879,13 @@ func (s *Server) Handler() http.Handler {
 	})
 	answerRequest := func(allow bool) http.HandlerFunc {
 		return func(w http.ResponseWriter, r *http.Request) {
-			req, err := s.answerAction(r.PathValue("id"), allow, false, callerOf(r).Device)
+			id, caller := r.PathValue("id"), callerOf(r)
+			if r.URL.Query().Get("voice") == "true" {
+				req, err := s.answerDescribedProjectVoice(id, allow, caller)
+				reply(w, req, err)
+				return
+			}
+			req, err := s.answerAction(id, allow, false, caller.Device)
 			req.Enrollment = nil
 			reply(w, req, err)
 		}
@@ -1052,6 +1167,7 @@ func allowed(role auth.Role, need right) bool {
 func (s *Server) serveEvents(w http.ResponseWriter, r *http.Request) {
 	session := r.URL.Query().Get("session")
 	main := callerOf(r).Role != auth.Owner
+	liveMain := main && r.URL.Query().Get("main_live") == "true"
 	ch, cancel := s.Subscribe()
 	defer cancel()
 	who, since := callerOf(r).Name, time.Now()
@@ -1105,6 +1221,17 @@ func (s *Server) serveEvents(w http.ResponseWriter, r *http.Request) {
 		}
 		if main && !forMain(e) {
 			return false
+		}
+		if liveMain && (strings.HasPrefix(e.Type, "task.") || e.Type == "speak") {
+			return false
+		}
+		if main && strings.HasPrefix(e.Type, "task.") {
+			switch e.Type {
+			case "task.done", "task.failed", "task.lost":
+				e.Text = mainLine(e.Text, 240)
+			default:
+				e.Text = ""
+			}
 		}
 		data, _ := json.Marshal(e)
 		return !write(string(data)) || last

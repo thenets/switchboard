@@ -37,6 +37,7 @@ import (
 	"switchboard/internal/logx"
 	"switchboard/internal/machines"
 	"switchboard/internal/server"
+	"switchboard/internal/service"
 	"switchboard/internal/sshca"
 	"switchboard/internal/tlsx"
 	"switchboard/internal/version"
@@ -99,6 +100,7 @@ Service (docs/production.md, step 2):
   doctor                                   check what the server needs; print the
                                            fixes to copy; exit 1 if a must-have is
                                            missing
+  linux-firewall                           print Linux container worker firewall rules
   logs [-f] [-n N] [--log FILE]            the server log (serve --log; default
                                            ~/Library/Logs/Switchboard/server.log)
 
@@ -136,6 +138,21 @@ Requests (the main session asks, Luiz answers; docs/contract.md):
   request withdraw REQUEST                 (main session) drop one of its requests
   requests                                 what waits for Luiz, oldest first
   approve|deny REQUEST --request           answer one (also: requests approve|deny ID)
+  requests approve-group|deny-group REVIEW MEMBER... [--remember MEMBER]
+                                            answer the displayed list of read requests
+  project-grants [list | revoke ID]         review or revoke remembered read permissions
+  project-task open WORKER | finish TASK    open or finish a verified project task
+  project-action task TASK OPERATION read|remove TARGET
+                                            queue an action within a project task
+  project-rules [list]                     list your standing project permissions
+  project-rules add PROJECT TOOL TARGET    allow an exact target in one project
+  project-rules revoke ID                  revoke a standing rule
+  project-action channel|worker ID TOOL TARGET [CONTENT [BEFORE]]
+                                            queue a verified project action
+  project-action retry BLOCKED_TASK TOOL TARGET [CONTENT [BEFORE]]
+                                            submit the offered project rewrite
+  project-action show ID                   show a verified project's action result
+  resend TASK [WORKER]                     resend a reviewed legacy message as the owner
 
 Main session:
   chat                                     talk to the main session (starts it if
@@ -159,6 +176,12 @@ Main session:
                                            what spoken lines call you, how it
                                            sounds, their language (default English);
                                            an empty value clears a field
+
+  history search [FILTERS] -- KEYWORD      look up retained local conversation text
+  history source ID                        open an authorized retained source
+  memory list                              review confirmed decisions and inferred preferences
+  memory delete ID                         delete an inferred preference
+  memory confirm SCOPE TOPIC TEXT           record a confirmed owner decision
 
 Work:
   send SESSION TEXT... [--no-wait] [--timeout DUR]
@@ -258,6 +281,22 @@ func main() {
 		err = cmdMCP(args)
 	case "serve":
 		err = serve(args)
+	case "linux-firewall":
+		if runtime.GOOS != "linux" || len(args) != 0 {
+			err = errors.New("usage on Linux: switchboard linux-firewall")
+		} else {
+			var script string
+			script, err = host.LinuxWorkerFirewall()
+			fmt.Print(script)
+		}
+	case "_main-jail", "_main-inside":
+		if len(args) != 1 {
+			err = errors.New("missing Main sandbox launch configuration")
+		} else if cmd == "_main-jail" {
+			err = host.RunMainJail(args[0])
+		} else {
+			err = host.RunMainInside(args[0])
+		}
 	case "install":
 		err = cmdInstall(args)
 	case "uninstall":
@@ -294,6 +333,16 @@ func main() {
 		err = cmdRequest(args)
 	case "requests":
 		err = cmdRequests(args)
+	case "project-rules":
+		err = cmdProjectRules(args)
+	case "project-task":
+		err = cmdProjectTask(args)
+	case "project-grants":
+		err = cmdProjectGrants(args)
+	case "project-action":
+		err = cmdProjectAction(args)
+	case "resend":
+		err = cmdResend(args)
 	case "rename":
 		err = cmdRename(args)
 	case "withdraw":
@@ -342,6 +391,12 @@ func main() {
 		err = cmdVocab(args)
 	case "profile":
 		err = cmdProfile(args)
+	case "history":
+		err = cmdHistory(args)
+	case "memory":
+		err = cmdMainMemory(args)
+	case "main-runtime":
+		err = cmdMainRuntime(args)
 	case "settings":
 		err = cmdSettings(args)
 	case "chat":
@@ -416,7 +471,7 @@ func serve(args []string) (err error) {
 	recoveryWindow := fs.Duration("recovery-window", 24*time.Hour, "maximum age of a lost session to recover (negative disables recovery)")
 	allowHost := fs.Bool("allow-host-agents", false, "also run agents without a container (e.g. claude) directly on this Mac")
 	clientCfg := fs.String("client-config", clientConfigPath(), "where to write this Mac's CLI credentials")
-	noSandbox := fs.Bool("no-sandbox", false, "no container agents, and leave the Docker VM's firewall alone (a test server beside the real one)")
+	noSandbox := fs.Bool("no-sandbox", false, "disable local sandboxes (for a test server beside the real one)")
 	channelsDir := fs.String("channels-dir", "", "where channels' clones go (default ~/projects/.switchboard-channels)")
 	setupKey := fs.String("ssh-setup-key", "", "absolute owner-selected key for approved machine setup only (public key with --ssh-setup-agent)")
 	setupAgent := fs.String("ssh-setup-agent", "", "absolute SSH agent socket for the selected setup public key")
@@ -551,6 +606,7 @@ func serve(args []string) (err error) {
 	}
 	exe, _ = filepath.EvalSymlinks(exe)
 	var sandbox server.Sandbox
+	var mainJail server.MainJail
 	imagesChecked := make(chan struct{})
 	sandboxCtx, endSandboxWait := context.WithCancel(context.Background())
 	defer endSandboxWait()
@@ -575,17 +631,21 @@ func serve(args []string) (err error) {
 			}
 		}
 		sort.Strings(images)
-		// Not fatal: Docker may still be starting (Colima after a login).
-		// It is retried with a backoff; container sessions refuse to start
-		// until then, and /health's docker check says why.
-		prepareSandbox(sandboxCtx, sb.Prepare, func() {
-			slog.Info("sandbox ready (LAN and Mac firewalled off)", "network", sb.Network)
-			go func() {
-				defer close(imagesChecked)
-				if err := sb.PullMissing(images, slog.Info); err != nil {
-					slog.Warn("agent images", "err", err)
-				}
-			}()
+		ready := sb.Prepare
+		if sb.Linux {
+			mainJail = host.MainJail{
+				Exe: exe, Runtime: service.MainRuntimeFor(exe),
+				LocalAddr: local, Docker: sb,
+			}
+			// Pull the isolated Main image even if the optional workers'
+			// firewall has not been configured.
+			ready = func() error { _, err := sb.Ping(5 * time.Second); return err }
+		}
+		go prepareSandbox(sandboxCtx, ready, func() {
+			defer close(imagesChecked)
+			if err := sb.PullMissing(images, slog.Info); err != nil {
+				slog.Warn("agent images", "err", err)
+			}
 		})
 		sandbox = sb
 	}
@@ -676,6 +736,8 @@ func serve(args []string) (err error) {
 		Cleaner:             server.HaikuCleaner{KeyFile: filepath.Join(configDir(), "anthropic-api-key")},
 		Farewell:            server.HaikuFarewell{KeyFile: filepath.Join(configDir(), "anthropic-api-key")},
 		Lines:               server.HaikuLines{KeyFile: filepath.Join(configDir(), "anthropic-api-key")},
+		MainJail:            mainJail,
+		ProjectRisk:         server.HaikuProjectRisk{KeyFile: filepath.Join(configDir(), "anthropic-api-key")},
 		AgentEnv: func(session string) map[string]string {
 			// A host agent's `switchboard speak` may speak for its own
 			// session and nothing else.
@@ -874,7 +936,7 @@ func cmdStart(args []string) error {
 	dir := fs.String("dir", ".", "working directory")
 	name := fs.String("name", "", "optional name to address the session by")
 	machine := fs.String("machine", "", "run it on this remote machine (DIR is a path there)")
-	harness := fs.String("harness", "", "the harness (claude, codex, opencode, \"Claude Code\"); default: the machine's")
+	harness := fs.String("harness", "", "the harness (claude, codex, opencode, project); default: the machine's")
 	noWait := fs.Bool("no-wait", false, "return right away")
 	pos := parse(fs, args)
 	abs := *dir
@@ -890,6 +952,9 @@ func cmdStart(args []string) error {
 	}
 	var s server.Session
 	c := api()
+	if body["agent"] == "main" {
+		c.HTTP.Timeout = mainStartRequestTimeout
+	}
 	if err := c.Do("POST", "/sessions", body, &s); err != nil {
 		return err
 	}
@@ -943,7 +1008,9 @@ func cmdList() error {
 			st += " (close asked)"
 		}
 		isolation := "host"
-		if s.Container != "" {
+		if s.Mode == server.ModeProject {
+			isolation = "verified project actions"
+		} else if s.Container != "" {
 			isolation = "container"
 		}
 		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\t%s\n", s.ID, dash(s.Name), s.Agent, st, machineName(s.Machine), isolation, s.Dir)
@@ -1172,6 +1239,9 @@ func cmdEvents(args []string) error {
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
 	defer stop()
+	if session == "--main-live" {
+		return api().LiveMainEvents(ctx, func(b []byte) { fmt.Println(string(b)) })
+	}
 	return api().Events(ctx, session, func(b []byte) { fmt.Println(string(b)) })
 }
 
