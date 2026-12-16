@@ -868,10 +868,14 @@ leave it out.
 
 ### Saving the registry
 
-A save is one `json.MarshalIndent` and one `fsutil.WriteStateFile`
-(temp file, fsync, rename, directory fsync). Measured with 10,000 tasks
-and 500 sessions (`TestRegistrySaveWith10kTasks`, 8.6 MB): 34 ms a save
-on this Mac (about 0.5 s under `-race`). Pruning keeps the registry near
+A normal save uses compact `json.Marshal` output and `fsutil.WriteStateFile`
+(temp file, fsync, rename, directory fsync). When a registry contains
+unknown fields, the merge step preserves them and indents the result.
+
+`TestRegistrySaveWith10kTasks` checks the compact size and a one-second
+average over five saves of 10,000 tasks and 500 sessions. On a Mac the
+7.8 MiB fixture took about 26 ms per save (0.32 s under `-race`).
+Pruning keeps the registry near
 two weeks of work, a few hundred tasks today, so a save stays a few ms.
 
 ### Tests

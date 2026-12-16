@@ -631,9 +631,21 @@ func TestRegistrySaveWith10kTasks(t *testing.T) {
 		s.saveLocked()
 	}
 	per := time.Since(start) / n
+	// Check the byte cost of formatting independently of machine load.
+	// This fixture has no unknown fields to merge.
+	compact, err := json.Marshal(s.reg)
 	s.mu.Unlock()
-	st, _ := os.Stat(filepath.Join(dir, "registry.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	st, err := os.Stat(filepath.Join(dir, "registry.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
 	t.Logf("registry.json with 10000 tasks and 500 sessions: %.1f MB, %v a save", float64(st.Size())/(1<<20), per)
+	if st.Size() != int64(len(compact)) {
+		t.Fatalf("registry.json has %d bytes, want %d for compact JSON", st.Size(), len(compact))
+	}
 	if per > time.Second {
 		t.Fatalf("a save takes %v", per)
 	}

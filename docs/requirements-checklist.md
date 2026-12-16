@@ -211,7 +211,7 @@ Source: `inbox/ScreenRecording_12-12-2026 04-30-56_1.MP4`. It is being mapped in
 | R6 | Ended sessions removed after `retention_days` (14): folder (logs, items, raw, outbox, secrets), registry entry, dead tmux pane; never live, pending start/stop/prompt, open tasks, a pending request on it or its task, the current main session, an active channel's newest session, or anything newer | Done | `planPrune`, `Server.Prune`; `TestPruneRules`, `TestPruneTimeBoundary`, `TestPruneLiveMainIsCurrent`, `TestPruneKillsDeadTerminal` |
 | R7 | Their tasks archived, not deleted, to `tasks-archive.jsonl` (64 MB, one rotated file), paged by `GET /tasks/archive` | Done (server); the app does not page into it yet | `archiveTasksLocked`, `ArchivedTasks`; `TestArchiveIsReadByTheHistoryRoute` |
 | R8 | Pruning from the watcher loop at most hourly (first 10 min after start), logged | Done | `maybePrune`; `TestPruneRunsHourlyFromTick` |
-| R9 | Registry saves stay cheap: measured with 10k tasks | Done | `TestRegistrySaveWith10kTasks`: 8.6 MB, 34 ms a save (0.5 s under `-race`) |
+| R9 | Registry saves stay cheap: measured with 10k tasks | Done | `TestRegistrySaveWith10kTasks`: 7.8 MiB, 26 ms a save (0.32 s under `-race`) |
 | R10 | Settings `retention_days`, `terminal_log_mb`, `events_mb`, `tasks_archive_mb` in `GET`/`PUT /settings` and `switchboard settings` | Done | `Settings.fillRetention`/`setRetention`; `TestRetentionSettings` |
 | R11 | `switchboard prune --dry-run [--state] [--days]`: reads the state folder, never writes it | Done | `server.DryRunPrune`; `TestDryRunChangesNothing` |
 | R12 | Rolled out on this Mac | Missing | production.md "Step 3: retention", "Rollout" (run the dry run first) |

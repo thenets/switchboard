@@ -372,7 +372,7 @@ func loadRegistryForce(path string, force bool) (*registry, error) {
 }
 
 func (r *registry) save(path string) error {
-	data, err := json.MarshalIndent(r, "", "  ")
+	data, err := json.Marshal(r)
 	if err != nil {
 		return err
 	}
