@@ -14,12 +14,29 @@ func (s *Server) mainReviewEnabledLocked() bool {
 }
 
 func (s *Server) reviewMainChannelLocked(ch *Channel, t *Task) (bool, error) {
-	if t.Origin != OriginMain || !s.mainReviewEnabledLocked() || ch.Machine != "" || ch.Agent == "project" || t.Plan != "" || t.Run != "" || t.Schedule != "" {
+	if t.Origin != OriginMain || t.Plan != "" || t.Run != "" || t.Schedule != "" {
 		return false, nil
+	}
+	if ch.Pending && (ch.Agent == "project" || known(ch.Agent)) {
+		return true, errors.New("Ask Luiz to approve the channel in Pending approvals before sending an assignment")
+	}
+	if ch.Agent == "project" {
+		return true, errors.New("This channel uses verified project actions. Use run_project_action, or ask Luiz to work directly in a coding harness")
+	}
+	if !known(ch.Agent) {
+		return false, nil
+	}
+	if ch.Machine != "" {
+		return true, errors.New("Main coding assignments require restricted Codex on the local Mac. " + brokerHint)
 	}
 	session := ""
 	if sess := s.channelSessionLocked(ch.ID); sess != nil {
 		session = sess.ID
+	}
+	if !s.mainReviewEnabledLocked() {
+		if err := s.mainRestrictedCodexLocked(); err != nil {
+			return true, err
+		}
 	}
 	if err := s.proposeDelegationLocked(t, t.Text, session, ""); err != nil {
 		return true, err

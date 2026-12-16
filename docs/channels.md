@@ -54,6 +54,26 @@ after them are written as built.
 14. **main.mjs resyncs** with `list_channels` whenever its `/events` stream
     reconnects.
 
+## Main coding assignments
+
+Main can create a local channel on a configured project with Codex, Claude
+Code or opencode selected as the channel harness. The channel uses the
+project folder directly. With `main_starts_workers=ask`, approve the
+channel before sending work. Denying a pending channel releases its claim
+on the folder.
+
+Main assignments use the confined Codex relay on the local Mac. Review
+each assignment before dispatch. For a Claude Code or opencode channel,
+the approval shows the switch to restricted Codex and the configured
+channel harness stays available for the owner's work. Starting a
+standalone worker through Main with either of those harnesses also
+requires approval for the Codex fallback, including when ordinary
+starts are automatic.
+
+When the confined relay is unavailable, use `run_project_action` for
+verified actions on a project worker or channel, or send an assignment
+directly as the owner using the desired coding harness.
+
 ## The model
 
 **Channel**, in the registry:

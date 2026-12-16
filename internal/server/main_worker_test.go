@@ -5,6 +5,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"slices"
+	"strings"
 	"testing"
 
 	"switchboard/internal/agent"
@@ -16,15 +17,7 @@ func newMainWorkerTestServer(t *testing.T) (*Server, *relayHost, string) {
 		t.Skip("restricted workers require macOS")
 	}
 	s, _, _ := newHarnessServer(t)
-	bin := t.TempDir()
-	t.Setenv("PATH", bin)
-	t.Setenv("CODEX_HOME", "")
-	for _, name := range []string{"codex", "sb-relay"} {
-		if err := os.WriteFile(filepath.Join(bin, name), []byte("#!/bin/sh\nexit 0\n"), 0700); err != nil {
-			t.Fatal(err)
-		}
-	}
-	s.cfg.Exe = filepath.Join(bin, "switchboard")
+	configureRestrictedCodexFixture(t, s)
 	s.cfg.ChannelAssistant = HaikuChannelAssistant{}
 	h := &relayHost{fakeHost: newFakeHost()}
 	s.cfg.Host = h
@@ -36,6 +29,24 @@ func newMainWorkerTestServer(t *testing.T) (*Server, *relayHost, string) {
 		t.Fatal(err)
 	}
 	return s, h, project
+}
+
+func configureRestrictedCodexFixture(t *testing.T, s *Server) {
+	t.Helper()
+	defs, err := agent.LoadAll("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.cfg.Agents["codex"] = defs["codex"]
+	bin := t.TempDir()
+	t.Setenv("PATH", bin)
+	t.Setenv("CODEX_HOME", "")
+	for _, name := range []string{"codex", "sb-relay"} {
+		if err := os.WriteFile(filepath.Join(bin, name), []byte("#!/bin/sh\nexit 0\n"), 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	s.cfg.Exe = filepath.Join(bin, "switchboard")
 }
 
 func TestMainCodexWorkerStartsOnlyAfterApproval(t *testing.T) {
@@ -121,8 +132,8 @@ func TestMainCodexWorkerAutomaticStartHasSameRestrictions(t *testing.T) {
 	if _, err := s.StartSession("codex", t.TempDir(), "", mainCaller); err == nil {
 		t.Fatal("accepted a project outside the configured roots")
 	}
-	if _, err := s.StartSession("claude", project, "", mainCaller); err == nil {
-		t.Fatal("accepted a Main worker with another harness")
+	if _, err := s.StartSession("vim", project, "", mainCaller); err == nil {
+		t.Fatal("accepted a Main worker with an unsupported harness")
 	}
 	if len(h.started) != 0 {
 		t.Fatalf("started ineligible workers: %v", h.started)
@@ -135,4 +146,100 @@ func TestMainCodexWorkerAutomaticStartHasSameRestrictions(t *testing.T) {
 		!req.ChannelRestricted || len(h.started) != 1 || !slices.Contains(h.argv, "--channel-restricted") {
 		t.Fatalf("automatic start lost its restrictions: %+v, command %v", req, h.argv)
 	}
+}
+
+func TestMainCodingHarnessParity(t *testing.T) {
+	for _, name := range []string{"codex", "claude", "opencode"} {
+		t.Run("channel/"+name, func(t *testing.T) {
+			s, h, project := newMainWorkerTestServer(t)
+			ch, err := s.CreateChannel("docs", project, "", name, mainCaller)
+			if err != nil {
+				t.Fatalf("Main coding channel was refused: %v", err)
+			}
+			if !ch.Pending || ch.Agent != name || ch.Branch != "" || len(h.started) != 0 {
+				t.Fatalf("Main coding channel lost its requested harness or approval: %+v", ch)
+			}
+			objective := "Check the repository build status"
+			if _, err := s.SendChannel(ch.ID, objective, "", "", mainCaller); err == nil || !strings.Contains(err.Error(), "approve") {
+				t.Fatalf("pending channel did not tell Main to wait for approval: %v", err)
+			}
+			if _, err := s.AnswerChannel(ch.ID, true); err != nil {
+				t.Fatal(err)
+			}
+			task, err := s.SendChannel(ch.ID, objective, "", "", mainCaller)
+			if err != nil || task.Status != TaskWaiting || task.Delegation == nil || task.Delegation.Worker != "codex" {
+				t.Fatalf("Main coding channel did not review a restricted assignment: %+v, %v", task, err)
+			}
+			card := delegationCard(&task)
+			if name != "codex" && (!strings.Contains(card.Detail, agent.DisplayName(name)) || !strings.Contains(card.Detail, "restricted Codex")) {
+				t.Fatalf("review hid the harness fallback: %+v", card)
+			}
+			s.Tick()
+			if len(h.started) != 0 {
+				t.Fatal("started before assignment review")
+			}
+			if _, err := s.AnswerAction(card.ID, true, false); err != nil {
+				t.Fatal(err)
+			}
+			s.Tick()
+			s.WaitLaunches()
+			if len(h.started) != 1 || !slices.Contains(h.argv, "--channel-restricted") {
+				t.Fatalf("approved assignment did not launch the confined relay: %v", h.argv)
+			}
+		})
+		t.Run("worker/"+name, func(t *testing.T) {
+			s, h, project := newMainWorkerTestServer(t)
+			if name != "codex" {
+				if _, err := s.SetSettings(Settings{MainStartsWorkers: StartFree}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			req, err := s.StartSession(name, project, "", mainCaller)
+			if err != nil {
+				t.Fatalf("Main coding worker was refused: %v", err)
+			}
+			if !req.PendingStart || req.Agent != "codex" || len(h.started) != 0 {
+				t.Fatalf("Main coding worker did not wait for restricted start approval: %+v", req)
+			}
+			if name != "codex" && (!strings.Contains(req.PromptTxt, agent.DisplayName(name)) || !strings.Contains(req.PromptTxt, "restricted Codex")) {
+				t.Fatalf("review hid the harness fallback: %q", req.PromptTxt)
+			}
+			if _, err := s.AnswerPrompt(req.ID, true, "start"); err != nil || len(h.started) != 1 || !slices.Contains(h.argv, "--channel-restricted") {
+				t.Fatalf("approved start did not launch the confined relay: %v, %v", err, h.argv)
+			}
+		})
+	}
+
+	t.Run("unavailable", func(t *testing.T) {
+		s, h, project := newMainWorkerTestServer(t)
+		if err := os.Remove(s.hostRelay()); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := s.StartSession("opencode", project, "", mainCaller); err == nil || !strings.Contains(err.Error(), "sb-relay") || !strings.Contains(err.Error(), "project harness") {
+			t.Fatalf("unavailable Main coding worker did not explain recovery: %v", err)
+		}
+		if len(h.started) != 0 {
+			t.Fatal("unavailable restricted path started a worker")
+		}
+	})
+
+	t.Run("pending-project-channel", func(t *testing.T) {
+		s, h, project := newMainWorkerTestServer(t)
+		ch, err := s.CreateChannel("docs", project, "", "project", mainCaller)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := s.StartSession("codex", project, "", mainCaller); err == nil || !strings.Contains(err.Error(), "#"+ch.Name) || !strings.Contains(err.Error(), "deny") {
+			t.Fatalf("pending channel ownership did not explain recovery: %v", err)
+		}
+		if _, err := s.AnswerChannel(ch.ID, true); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := s.SendChannel(ch.ID, "Check the repository build status", "", "", mainCaller); err == nil || !strings.Contains(err.Error(), "run_project_action") {
+			t.Fatalf("project channel did not name its verified action tool: %v", err)
+		}
+		if len(h.started) != 0 {
+			t.Fatal("started a worker in a channel's folder")
+		}
+	})
 }

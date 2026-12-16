@@ -454,8 +454,10 @@ func (s *Server) startProjectWorker(dir, name, machine string, caller auth.Calle
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if caller.Role == auth.Main && s.inChannelDirLocked("", project) {
-		return Session{}, errors.New("that folder belongs to a channel; send the project action to the channel")
+	if caller.Role == auth.Main {
+		if err := s.mainChannelFolderErrorLocked(project); err != nil {
+			return Session{}, err
+		}
 	}
 	for _, prior := range s.reg.Sessions {
 		if prior.live() && name != "" && prior.Name == name {

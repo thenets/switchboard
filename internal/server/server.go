@@ -560,13 +560,20 @@ func (s *Server) startSessionOn(agentName, dir, name, machine string, caller aut
 	if mainWorker || caller.Role != auth.Main && (old == nil || old.StartedBy != OriginMain) {
 		picked, err = s.pickHarness(agentName, machine)
 	}
-	mainWorker = mainWorker && picked == "codex" && err == nil
+	mainWorker = mainWorker && known(picked) && err == nil
+	requested := picked
+	if mainWorker {
+		picked = "codex"
+	}
 	if !mainWorker && (caller.Role == auth.Main || old != nil && old.StartedBy == OriginMain) {
 		s.mu.Lock()
 		err := s.auditBlockedMainWorkerLocked(caller.Device)
 		s.mu.Unlock()
 		if err != nil {
 			return Session{}, err
+		}
+		if caller.Role == auth.Main && machine != "" {
+			return Session{}, fmt.Errorf("Main coding assignments require the local Mac. %s", brokerHint)
 		}
 		return Session{}, guardedTextError()
 	}
@@ -575,7 +582,7 @@ func (s *Server) startSessionOn(agentName, dir, name, machine string, caller aut
 	}
 	agentName = picked
 	def, ok := s.cfg.Agents[agentName]
-	if !ok {
+	if !ok && !mainWorker {
 		return Session{}, fmt.Errorf("unknown agent %q (have: %s)", agentName, strings.Join(agent.Names(s.cfg.Agents), ", "))
 	}
 	if machine != "" {
@@ -587,7 +594,7 @@ func (s *Server) startSessionOn(agentName, dir, name, machine string, caller aut
 			return Session{}, err
 		}
 		dir = d
-	} else if def.IsMain() {
+	} else if !mainWorker && def.IsMain() {
 		if caller.Role != auth.Owner {
 			return Session{}, errors.New("only Luiz starts the main session")
 		}
@@ -643,9 +650,9 @@ func (s *Server) startSessionOn(agentName, dir, name, machine string, caller aut
 	}
 	if mainWorker {
 		sess.StartedBy, sess.Mode, sess.Harness, sess.ChannelRestricted = OriginMain, ModeStructured, "codex", true
-		if s.settingsLocked().MainStartsWorkers == StartAsk {
+		if s.settingsLocked().MainStartsWorkers == StartAsk || requested != agentName {
 			defer s.mu.Unlock()
-			return s.requestMainWorkerStartLocked(sess)
+			return s.requestMainWorkerStartLocked(sess, requested)
 		}
 	}
 

@@ -323,8 +323,15 @@ Main can send a single verified action to a local
 `POST /sessions/{id}/messages` or `POST /channels/{id}/tasks` endpoint with
 `{"action":{"tool":"read","target":"README.md"}}`. An action can also carry
 `content` for `write` or `edit`, and an exact `before` fragment for
-`edit`. The server stores Main's origin with the queued task. Main-created channels
-use project mode and have no Git checkout. The submitting device can read its outcome at `GET /project-actions/{id}`.
+`edit`. The server stores Main's origin with the queued task. The submitting device
+can read its outcome at `GET /project-actions/{id}`.
+
+Main-created channels use the configured project folder without cloning it.
+They default to project mode. For a named coding harness, Main requests
+a [reviewed assignment](channels.md#main-coding-assignments) through
+restricted local Codex. A standalone Claude Code or opencode request
+also needs explicit approval to use Codex, even with automatic starts.
+
 A blocked action may include a `project_job.rewrite.pattern` with one
 specific safe tool and target. Submit that action directly as the JSON body
 of `POST /project-actions/{id}/rewrite`, using the blocked task's ID.

@@ -35,6 +35,7 @@ func TestMainFallbackReview(t *testing.T) {
 	} {
 		t.Run(tc.agent+"/"+tc.mode, func(t *testing.T) {
 			s := assistantChannel(t)
+			configureRestrictedCodexFixture(t, s)
 			s.reg.Settings.Isolation = isolationHost
 			ch := s.reg.Channels[0]
 			ch.Agent = tc.agent

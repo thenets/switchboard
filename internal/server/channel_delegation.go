@@ -133,7 +133,10 @@ func (s *Server) proposeDelegationLocked(t *Task, objective, session, dependency
 	}
 	fallbackFrom := ""
 	if (ch.Agent == "claude" || ch.Agent == "opencode") && t.Origin == OriginMain &&
-		t.Plan == "" && t.Run == "" && t.Step == "" && t.Schedule == "" && t.Continues == "" && dependency == "" {
+		t.Plan == "" && t.Run == "" && t.Step == "" && t.Schedule == "" && dependency == "" {
+		if t.Continues != "" && (sess == nil || sess.ID != t.Continues || !sess.ChannelRestricted || sess.Agent != "codex") {
+			return errors.New("Continuing this session requires Luiz to send the assignment directly. Use fresh to review a restricted Codex assignment without its conversation history.")
+		}
 		if !s.mainFallbackAvailableLocked(ch) {
 			return errors.New("This assignment needs local restricted Codex in macOS host mode.")
 		}
@@ -155,6 +158,11 @@ func (s *Server) proposeDelegationLocked(t *Task, objective, session, dependency
 			return errors.New("Start a new local Codex session in host mode to enable restricted assignments.")
 		}
 		replace = sess.ID
+	}
+	if t.Origin == OriginMain && (sess == nil || replace != "") {
+		if err := s.mainRestrictedCodexLocked(); err != nil {
+			return err
+		}
 	}
 	branch, head, err := delegationTarget(ch)
 	if err != nil {
@@ -253,6 +261,11 @@ func (s *Server) delegationValidLocked(t *Task, verifyGit bool) error {
 		}
 	}
 	if verifyGit {
+		if ch.CreatedBy == OriginMain {
+			if dir, err := s.configuredProject(ch.Dir); err != nil || dir != ch.Dir {
+				return errors.New("The configured project changed. Review the assignment again.")
+			}
+		}
 		branch, head, err := delegationTarget(ch)
 		if err != nil || branch != d.Branch || head != d.Head {
 			return errors.New("The branch or revision changed. Review the assignment again.")
@@ -279,6 +292,12 @@ func (s *Server) answerDelegation(id string, allow bool, device string) (ActionR
 		return card, err
 	}
 	d := *t.Delegation
+	if t.Origin == OriginMain && t.Channel != "" && (d.ReplaceSession != "" || d.Session == "") {
+		if err := s.mainRestrictedCodexLocked(); err != nil {
+			s.supersedeLocked(t, err.Error())
+			return card, err
+		}
+	}
 	if d.ReplaceSession != "" {
 		// Only this explicit card can retire the exact, still-idle legacy session.
 		old := s.channelSessionLocked(t.Channel)

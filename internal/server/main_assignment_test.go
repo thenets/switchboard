@@ -112,6 +112,7 @@ func TestMainFreshAssignmentDoesNotReusePriorConversation(t *testing.T) {
 		t.Skip("macOS host")
 	}
 	s := assistantChannel(t)
+	configureRestrictedCodexFixture(t, s)
 	s.reg.Settings.Isolation = isolationHost
 	ch := s.reg.Channels[0]
 	prior := &Session{ID: "old", Terminal: "sb-old", Agent: "codex", Channel: ch.ID, Dir: ch.Dir, Status: SessIdle, ChannelRestricted: true}
@@ -133,6 +134,7 @@ func TestMainAssignmentReportsReviewBeforeWork(t *testing.T) {
 		t.Skip("macOS host")
 	}
 	s := assistantChannel(t)
+	configureRestrictedCodexFixture(t, s)
 	s.reg.Settings.Isolation = isolationHost
 	a := newAPICaller(t, s)
 	code, data := a.do(a.main, "POST", "/channels/ch/tasks", map[string]string{"text": "Check the repository build status", "mode": "auto"})

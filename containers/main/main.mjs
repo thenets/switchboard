@@ -149,7 +149,7 @@ const tools = [
       return result(await callCLI(["main-project-path", activeTurn.owner, localPath]));
     }),
   tool("start_worker",
-    "Start a verified worker on a local project with harness project. Use run_project_action once you have its ID. If Luiz asks for a regular harness or remote worker, relay the server's admission result. When the setting is ask, Luiz must first approve the new worker.",
+    "Start a local project worker. Use harness project for verified run_project_action calls. For coding, pass the requested harness. Main uses restricted Codex on the local Mac and asks Luiz to approve a fallback from Claude Code or opencode. If approval is pending, tell Luiz what needs approval.",
     {
       folder: z.string().describe(`absolute project folder, e.g. ${MAC_HOME}/projects/<name> on the Mac; on a machine, a path there`),
       name: z.string().describe("short name to address the worker by, e.g. the project name"),
@@ -166,12 +166,12 @@ const tools = [
       const send = harness === "project" ? null : firstTaskArgs(started, a.task);
       if (send) {
         const sent = await sb(...send);
-        out += "\n" + (sent.startsWith("error") ? sent : sent + "\nThe task is queued for it: don't send it again.");
+        out += "\n" + (sent.startsWith("error") ? sent : sent + "\nThe assignment needs owner review in Pending approvals. Keep its task ID and wait for the result.");
       }
       return result(out);
     }),
   tool("send_to_worker",
-    "Send a task to a worker. It is delivered when the worker is idle; the result comes back later as a [switchboard event]. Make the task specific and self-contained.",
+    "Request a reviewed coding assignment for a restricted worker. The assignment needs approval before delivery. The result comes back later as a [switchboard event]. Make the task specific and self-contained.",
     { session: z.string().describe("worker id or name"), text: z.string() },
     async ({ session, text }) => result(await sb("send", session, "--no-wait", "--", text))),
   tool("open_project_task",
@@ -239,18 +239,18 @@ const tools = [
     { archived: z.boolean().optional() },
     async ({ archived }) => result(await sb(...(archived ? ["channels", "--archived"] : ["channels"])))),
   tool("create_channel",
-    "Create a local project channel with its own queue for verified actions. Main can create project channels without a terminal or Git clone. Luiz creates regular coding channels directly. If the setting is ask, he approves the new channel.",
+    "Create a local channel. Use project for verified actions or name Codex, Claude Code or opencode for coding assignments. Main assignments use restricted Codex and require review. If new channels require approval, wait for Luiz to approve the channel before sending an assignment.",
     {
       name: z.string().describe("lowercase letters, digits and dashes, at most 32, e.g. docs"),
       folder: z.string().describe(`absolute project folder on the Mac, e.g. ${MAC_HOME}/projects/<name>`),
       topic: z.string().describe("what the channel is for, one line"),
-      harness: z.string().optional().describe("project is the local verified worker mode"),
+      harness: z.string().optional().describe("project for verified actions, or the requested coding harness"),
       machine: z.string().optional().describe("one of Luiz's machines; omit for this server"),
       agent: z.string().optional().describe("old name for harness"),
     },
     async (a) => result(await sb(...channelArgs(a)))),
   tool("send_to_channel",
-    "Queue a task on a channel. It runs when the channel's earlier tasks are done; you hear back when the channel is done or failed, with a one-line summary only. Make the task specific and self-contained.",
+    "Request a reviewed coding assignment on an approved channel. Make it specific and self-contained. If review is pending, tell Luiz that it needs approval. For a project channel, use run_project_action.",
     {
       channel: z.string(),
       text: z.string(),

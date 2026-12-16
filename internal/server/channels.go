@@ -137,13 +137,13 @@ func (s *Server) CreateChannelOn(name, folder, topic, agentName, machine string,
 		if agentName == "" {
 			agentName = "project"
 		}
-		if machine != "" || agentName != "project" {
-			return Channel{}, guardedTextError()
+		if machine != "" {
+			return Channel{}, fmt.Errorf("Main can create channels on the local Mac. %s", brokerHint)
 		}
 	}
 	folder = filepath.Clean(folder)
 	var def *agent.Def
-	if agentName == "project" {
+	if agentName == "project" || caller.Role == auth.Main {
 		if machine != "" {
 			return Channel{}, errors.New("verified project actions require a local project")
 		}
@@ -152,6 +152,16 @@ func (s *Server) CreateChannelOn(name, folder, topic, agentName, machine string,
 			return Channel{}, err
 		}
 		folder = project
+		if agentName != "project" {
+			picked, err := s.pickHarness(agentName, "")
+			if err != nil {
+				return Channel{}, err
+			}
+			if !known(picked) {
+				return Channel{}, guardedTextError()
+			}
+			agentName = picked
+		}
 	} else {
 		// Use the named harness or the machine's default.
 		picked, err := s.pickHarness(agentName, machine)
@@ -203,11 +213,17 @@ func (s *Server) CreateChannelOn(name, folder, topic, agentName, machine string,
 			return Channel{}, fmt.Errorf("a channel is already named %q", name)
 		}
 	}
+	if caller.Role == auth.Main && agentName != "project" {
+		if err := s.mainRestrictedCodexLocked(); err != nil {
+			s.mu.Unlock()
+			return Channel{}, err
+		}
+	}
 	if caller.Role == auth.Main && s.settingsLocked().MainStartsWorkers == StartAsk {
 		ch.Pending = true
 		s.reg.Channels = append(s.reg.Channels, ch)
 		s.emit(Event{Type: "channel.prompt", Channel: ch.ID, Status: "create",
-			Text: fmt.Sprintf("The main session wants a channel %q on %s (%s).", name, folder, agentName)})
+			Text: mainChannelPrompt(ch)})
 		s.saveLocked()
 		s.mu.Unlock()
 		return *ch, nil
@@ -223,6 +239,14 @@ func (s *Server) CreateChannelOn(name, folder, topic, agentName, machine string,
 	s.emit(Event{Type: "channel.created", Channel: ch.ID, Text: ch.Name})
 	s.saveLocked()
 	return *ch, nil
+}
+
+func mainChannelPrompt(ch *Channel) string {
+	text := fmt.Sprintf("The main session wants a channel %q on %s (%s).", ch.Name, ch.Dir, ch.Agent)
+	if ch.Agent != "project" && ch.Agent != "codex" {
+		text += " Main assignments for this channel use restricted Codex after assignment review."
+	}
+	return text
 }
 
 // ChannelUpdate is what UpdateChannel changes: a nil field keeps its value,
@@ -303,9 +327,21 @@ func (s *Server) AnswerChannel(ref string, allow bool) (Channel, error) {
 		s.mu.Unlock()
 		return *ch, nil
 	}
-	if ch.CreatedBy == OriginMain && (ch.Agent != "project" || ch.Machine != "" || ch.Branch != "") {
-		s.mu.Unlock()
-		return Channel{}, guardedTextError()
+	if ch.CreatedBy == OriginMain {
+		if ch.Machine != "" || ch.Branch != "" || ch.Dir != ch.Repo || (ch.Agent != "project" && !known(ch.Agent)) {
+			s.mu.Unlock()
+			return Channel{}, guardedTextError()
+		}
+		if _, err := s.configuredProject(ch.Dir); err != nil {
+			s.mu.Unlock()
+			return Channel{}, err
+		}
+		if ch.Agent != "project" {
+			if err := s.mainRestrictedCodexLocked(); err != nil {
+				s.mu.Unlock()
+				return Channel{}, err
+			}
+		}
 	}
 	work := *ch
 	s.mu.Unlock()
@@ -1242,21 +1278,24 @@ func (s *Server) channelOfLocked(e Event) string {
 	return ""
 }
 
-// inChannelDirLocked says whether dir is, or is inside, a channel's folder.
-func (s *Server) inChannelDirLocked(machine, dir string) bool {
-	dir = filepath.Clean(dir)
-	if machine == "" && strings.HasPrefix(dir+"/", s.cfg.channelsDir()+"/") {
-		return true
-	}
-	if machine != "" && inMachineClones(dir) {
-		return true
-	}
+// A pending channel reserves its workspace until the owner approves or denies it.
+func (s *Server) mainChannelFolderErrorLocked(dir string) error {
 	for _, ch := range s.reg.Channels {
-		if !ch.Archived && ch.Machine == machine && (dir == ch.Dir || strings.HasPrefix(dir, ch.Dir+"/")) {
-			return true
+		if ch.Archived || ch.Machine != "" || (dir != ch.Dir && !strings.HasPrefix(dir, ch.Dir+"/")) {
+			continue
 		}
+		if ch.Pending {
+			return fmt.Errorf("channel #%s reserves that folder and is awaiting approval. Ask Luiz to approve or deny it in Pending approvals", ch.Name)
+		}
+		if ch.Agent == "project" {
+			return fmt.Errorf("channel #%s uses the project harness. Use run_project_action for a verified action, or ask Luiz to work directly in a coding harness", ch.Name)
+		}
+		return fmt.Errorf("that folder belongs to channel #%s. Use send_to_channel to request a reviewed assignment", ch.Name)
 	}
-	return false
+	if strings.HasPrefix(dir+"/", s.cfg.channelsDir()+"/") {
+		return errors.New("select a configured project outside the channel clone directory")
+	}
+	return nil
 }
 
 // inMachineClones: dir is in a machine's channels folder.
