@@ -40,6 +40,18 @@ func cmdProjectRules(args []string) error {
 	}
 }
 
+func cmdMainProjectPath(args []string) error {
+	if len(args) != 2 {
+		return errors.New("usage: switchboard main-project-path OWNER_TURN ABSOLUTE_PATH")
+	}
+	var out json.RawMessage
+	if err := api().Do(http.MethodPost, "/main/project-path", map[string]string{"turn": args[0], "path": args[1]}, &out); err != nil {
+		return err
+	}
+	fmt.Println(string(out))
+	return nil
+}
+
 func cmdProjectTask(args []string) error {
 	if len(args) != 2 {
 		return errors.New("usage: switchboard project-task open WORKER | finish TASK")

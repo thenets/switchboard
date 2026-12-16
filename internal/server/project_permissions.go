@@ -260,6 +260,13 @@ func (s *Server) checkProjectPath(path string) error {
 	if err != nil || !st.IsDir() {
 		return errors.New("the project directory is missing, inaccessible or symlinked")
 	}
+	if s.projectOverlapsProtected(path) {
+		return errors.New("the project overlaps protected server state")
+	}
+	return nil
+}
+
+func (s *Server) projectOverlapsProtected(path string) bool {
 	for _, protected := range []string{s.cfg.StateDir, s.cfg.ConfigDir, s.cfg.MainKeyFile} {
 		if protected == "" {
 			continue
@@ -268,10 +275,10 @@ func (s *Server) checkProjectPath(path string) error {
 			protected = real
 		}
 		if existsWithin(path, protected) || existsWithin(protected, path) {
-			return errors.New("the project overlaps protected server state")
+			return true
 		}
 	}
-	return nil
+	return false
 }
 
 func (s *Server) projectRulesLocked() ([]ProjectRule, error) {

@@ -146,7 +146,7 @@ CLAUDE_IMAGE ?= switchboard-claude:$(CLAUDE_VERSION)-relay4
 CODEX_VERSION ?= 0.177.4
 CODEX_IMAGE ?= switchboard-codex:$(CODEX_VERSION)-relay2
 # The main session; internal/agent/agents/main.toml names the tag.
-MAIN_IMAGE ?= switchboard-main:10
+MAIN_IMAGE ?= switchboard-main:11
 .PHONY: agent-images claude-image agent-images-push print-images print-release-repo
 agent-images: sb-relay
 	docker build -t $(CODEX_IMAGE) --build-arg CODEX_VERSION=$(CODEX_VERSION) containers/codex

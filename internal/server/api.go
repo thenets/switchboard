@@ -80,6 +80,7 @@ func (s *Server) Handler() http.Handler {
 			}
 		}))
 	}
+	handle("POST /main/project-path", read, s.serveMainProjectPath)
 	s.mainHistoryRoutes(handle)
 	// The recognizer's word lists (vocab.go, docs/vocab.md): Luiz's phone
 	// and CLI only.

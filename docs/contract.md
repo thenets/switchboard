@@ -309,6 +309,16 @@ each. Three answers:
 - **owner only**: the main role gets 403. These are Luiz's own powers or
   decisions.
 
+During a claimed owner turn, Main can use `check_local_path` to check
+whether a specific file or directory exists on the Switchboard server.
+`POST /main/project-path` takes `{turn,path}` with an absolute path and returns
+`{exists,kind}`. The kind, when present, is `file` or `directory`. This
+covers missing project folders directly below a configured local project
+root as well as paths within existing projects. The check returns only
+metadata and creates no worker, channel, approval, or task. Paths outside
+the configured roots, protected paths, and links below the roots are
+rejected. An error means Main could not verify the path.
+
 Main can send a single verified action to a local
 `POST /sessions/{id}/messages` or `POST /channels/{id}/tasks` endpoint with
 `{"action":{"tool":"read","target":"README.md"}}`. An action can also carry

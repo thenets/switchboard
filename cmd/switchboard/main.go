@@ -398,6 +398,8 @@ func main() {
 		err = cmdHistory(args)
 	case "memory":
 		err = cmdMainMemory(args)
+	case "main-project-path":
+		err = cmdMainProjectPath(args)
 	case "main-runtime":
 		err = cmdMainRuntime(args)
 	case "settings":
