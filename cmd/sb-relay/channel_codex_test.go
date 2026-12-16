@@ -172,7 +172,7 @@ fi
 		}
 	}()
 	relay := newCodexRelay(r, in)
-	relay.restricted, relay.version = c, agent.ChannelCodexVersion
+	relay.restricted, relay.version = c, c.version
 	if err := relay.enc.Encode(map[string]any{
 		"id": "init", "method": "initialize", "params": map[string]any{
 			"clientInfo":   map[string]string{"name": "switchboard", "version": "1"},
@@ -233,4 +233,28 @@ func TestRestrictedCodexWorkspaceRejectsNestedGitAndHardLinks(t *testing.T) {
 			t.Fatalf("unexpected workspace validation result: %v", err)
 		}
 	})
+}
+
+func TestRestrictedCodexVersions(t *testing.T) {
+	if runtime.GOOS != "darwin" {
+		t.Skip("restricted channel workers require macOS")
+	}
+	t.Setenv("OPENAI_API_KEY", "synthetic")
+	for _, version := range []string{"0.177.4", "0.178.0", "0.178.1"} {
+		t.Run(version, func(t *testing.T) {
+			bin := filepath.Join(t.TempDir(), "codex")
+			if err := os.WriteFile(bin, []byte("#!/bin/sh\necho codex-cli "+version+"\n"), 0700); err != nil {
+				t.Fatal(err)
+			}
+			r := &relay{dir: t.TempDir(), io: t.TempDir()}
+			_, err := prepareChannelCodex(context.Background(), r, bin)
+			if version == "0.178.1" {
+				if err == nil || !strings.Contains(err.Error(), "require Codex CLI") {
+					t.Fatalf("unverified CLI should fail the version check, got %v", err)
+				}
+			} else if err != nil {
+				t.Fatal(err)
+			}
+		})
+	}
 }

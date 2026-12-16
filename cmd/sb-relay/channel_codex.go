@@ -10,6 +10,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"syscall"
 	"time"
@@ -19,13 +20,17 @@ import (
 	"switchboard/internal/agent"
 )
 
+// Add a host CLI here only after TestRestrictedCodexSeatbelt passes with it.
+var verifiedChannelCodexVersions = []string{"0.177.4", "0.178.0"}
+
 const channelCodexProfile = "switchboard-channel"
 
 // This is a fresh Codex process with its own home and one ephemeral thread.
 // The model's tools run under the named Seatbelt permission profile.
 type channelCodex struct {
-	bin  string
-	home string
+	version string
+	bin     string
+	home    string
 }
 
 func channelCodexConfig(bin, controlDir string) ([]byte, error) {
@@ -143,9 +148,11 @@ func prepareChannelCodex(ctx context.Context, r *relay, bin string) (*channelCod
 	versionContext, stopVersion := context.WithTimeout(ctx, 5*time.Second)
 	defer stopVersion()
 	out, err := c.command(versionContext, home, "--version").Output()
-	if err != nil || strings.TrimSpace(string(out)) != "codex-cli "+agent.ChannelCodexVersion {
-		return nil, fmt.Errorf("restricted channel workers require Codex CLI %s", agent.ChannelCodexVersion)
+	version, ok := strings.CutPrefix(strings.TrimSpace(string(out)), "codex-cli ")
+	if err != nil || !ok || !slices.Contains(verifiedChannelCodexVersions, version) {
+		return nil, fmt.Errorf("restricted channel workers require Codex CLI %s", strings.Join(verifiedChannelCodexVersions, " or "))
 	}
+	c.version = version
 	prepared = true
 	return c, nil
 }

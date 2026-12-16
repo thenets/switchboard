@@ -82,7 +82,7 @@ func runCodex(r *relay, restricted bool, codexBin string) error {
 	c.restricted = profile
 	params := map[string]any{"clientInfo": map[string]string{"name": "switchboard", "version": "1"}}
 	if restricted {
-		c.version = agent.ChannelCodexVersion
+		c.version = profile.version
 		params["capabilities"] = map[string]bool{"experimentalApi": true}
 	} else if v, err := exec.CommandContext(ctx, "codex", "--version").Output(); err == nil {
 		c.version = strings.TrimPrefix(strings.TrimSpace(string(v)), "codex-cli ")

@@ -47,7 +47,7 @@ conversation. If its target is unclear, Switchboard asks for details.
 Delegation uses local Codex in host mode on macOS. With an idle unrestricted
 local Codex session the card offers to close it and start a fresh restricted
 one. Declining preserves the old session. You can also use **New session**. The
-verified configuration currently requires Codex CLI 0.177.4 and a workspace
+verified configuration currently requires Codex CLI 0.177.4 or 0.178.0 and a workspace
 without nested Git repositories or hard-linked working files. Worker tools
 can edit the workspace but cannot use the network or change Git metadata.
 Use separate authorized workflows for merges, pushes and deployments.
