@@ -26,7 +26,7 @@ struct RootView: View {
     @Environment(\.scenePhase) private var phase
     @State private var ssh = SSHRenewal()
     @State private var api: API? = RootView.offline.map { API(conn: Connection(base: $0.url, pin: $0.pin), token: "offline") }
-        ?? Pairing.load().map { API(conn: Connection(pairing: $0.0), token: $0.1) }
+        ?? Pairing.load().map { API(conn: Connection(pairing: $0.0, token: $0.1), token: $0.1) }
     @State private var pairing: Pairing? = RootView.offline ?? Pairing.load()?.0
 
     /// SB_OFFLINE=1 (DEBUG): a dead address in place of the paired server, so
@@ -40,48 +40,55 @@ struct RootView: View {
         #endif
         return nil
     }
+    private static var demo: Bool {
+        offline != nil && ProcessInfo.processInfo.environment["SB_CHECK_CONNECTION"] != "1"
+    }
+
+    private func unpair() {
+        Pairing.forget()
+        api = nil
+        pairing = nil
+    }
+
     @State private var incoming: PairLink?
     /// The paired server's key changed (switchboard cert rotate, or not our server).
     private var trust: ServerTrust { ServerTrust.shared }
 
     var body: some View {
         Group {
-            if let api, let pairing, trust.keyChanged {
+            if api != nil, let pairing, trust.keyChanged {
                 KeyChangedView(pairing: pairing, onPairAgain: {
-                    Pairing.forget()
-                    self.api = nil
-                    self.pairing = nil
+                    unpair()
                     trust.reset()
                 }, onRetry: { trust.reset() })
             } else if let api, let pairing {
-                AppShell(api: api, pairing: pairing) {
-                    Pairing.forget()
-                    self.api = nil
-                    self.pairing = nil
-                }
-                .environment(ssh)
-                .overlay(alignment: .bottom) {
-                    if let error = ssh.errorMessage {
-                        HStack(spacing: Theme.space12) {
-                            Label(error, systemImage: "exclamationmark.circle")
-                                .font(.callout)
-                            Button("Dismiss SSH error", systemImage: "xmark") { ssh.dismissError() }
-                                .labelStyle(.iconOnly)
-                                .padding(Theme.space4)
+                ServerGate(connection: api.conn, bypass: Self.demo, unpair: unpair) {
+                    AppShell(api: api, pairing: pairing, onUnpair: unpair)
+                    .environment(ssh)
+                    .overlay(alignment: .bottom) {
+                        if let error = ssh.errorMessage {
+                            HStack(spacing: Theme.space12) {
+                                Label(error, systemImage: "exclamationmark.circle")
+                                    .font(.callout)
+                                Button("Dismiss SSH error", systemImage: "xmark") { ssh.dismissError() }
+                                    .labelStyle(.iconOnly)
+                                    .padding(Theme.space4)
+                            }
+                            .padding()
+                            .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 16))
+                            .padding()
+                            .accessibilityIdentifier("sshRenewalError")
                         }
-                        .padding()
-                        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 16))
-                        .padding()
-                        .accessibilityIdentifier("sshRenewalError")
+                    }
+                    .onChange(of: phase, initial: true) { _, value in
+                        ssh.scene(value, api: api, pairing: pairing)
                     }
                 }
-                .onChange(of: phase, initial: true) { _, value in
-                    ssh.scene(value, api: api, pairing: pairing)
-                }
+                .id(pairing.device)
             } else {
                 PairView(incoming: incoming) { p, token in
                     pairing = p
-                    api = API(conn: Connection(pairing: p), token: token)
+                    api = API(conn: Connection(pairing: p, token: token), token: token)
                     incoming = nil
                 }
             }
@@ -97,11 +104,6 @@ struct RootView: View {
         }
         // Diagnostics go to the paired server (Diag.swift).
         .task(id: api?.conn.base) { Diag.configure(api: api) }
-        // Every address of the server at once (TN-472): the first that
-        // answers is used, and remembered for the next launch.
-        .task(id: pairing) {
-            if let conn = api?.conn, conn.bases.count > 1, RootView.offline == nil { await conn.repick() }
-        }
         .onOpenURL { url in
             if let link = PairLink(url.absoluteString) {
                 if api != nil {

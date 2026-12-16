@@ -187,6 +187,13 @@ tries them all and keeps the first that answers. The phone must be on the
 same network or tailnet. `switchboard devices` lists paired devices,
 `switchboard revoke NAME` removes one.
 
+If the iPhone shows **Can’t reach Switchboard**, compare the addresses on
+the screen with the listeners in `switchboard health`. For Tailscale, check
+that both devices are connected. For local access, check Wi-Fi and the
+app’s Local Network permission. Tap **Retry** or leave the app open for
+an automatic retry every 15 seconds. If the server now uses entirely new
+addresses, run `switchboard pair` and choose **Pair again** on the phone.
+
 ## 5. Update
 
 - The server checks the release feed 2 minutes after it starts and every

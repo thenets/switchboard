@@ -138,3 +138,50 @@ final class EventFeedTests: XCTestCase {
         XCTAssertEqual(starts, [nil, 42])
     }
 }
+
+@MainActor
+final class ServerConnectivityTests: XCTestCase {
+    func testLaunchRetryOutageAndRecovery() async {
+        let lan = "https://192.168.1.5:7317"
+        let tail = "https://100.70.1.1:7317"
+        let live = Box()
+        let connection = Connection(bases: [lan, tail], pin: "test", probe: { base in
+            if base == live.value { return .answered }
+            return base == tail ? .timedOut : .unreachable
+        })
+        let gate = ServerConnectivity()
+        await gate.check(connection)
+        XCTAssertFalse(gate.opened)
+        XCTAssertEqual(gate.failure?.attempts, [lan: .unreachable, tail: .timedOut])
+        live.set(tail)
+        await gate.check(connection)
+        XCTAssertTrue(gate.opened)
+        XCTAssertNil(gate.failure)
+        XCTAssertEqual(connection.base, tail)
+        live.set("")
+        await gate.check(connection)
+        XCTAssertTrue(gate.opened, "Keep the mounted shell and drafts behind the cover")
+        XCTAssertEqual(gate.failure?.result, .unreachable)
+        live.set(lan)
+        await gate.check(connection)
+        XCTAssertNil(gate.failure)
+        XCTAssertEqual(connection.base, lan)
+    }
+
+    func testRejectedPairingAndDegradedHealth() async {
+        XCTAssertEqual(Connection.healthResponse(503, authenticated: true), .answered)
+        XCTAssertEqual(Connection.healthResponse(401, authenticated: false), .answered)
+        let gate = ServerConnectivity()
+        await gate.check(Connection(bases: ["https://server.test"], pin: "test",
+                                    probe: { _ in Connection.healthResponse(401, authenticated: true) }))
+        XCTAssertFalse(gate.opened)
+        XCTAssertEqual(gate.failure?.result, .unauthorized)
+    }
+
+    func testNetworkHints() {
+        XCTAssertEqual(ServerAddress("https://100.70.1.1:7317").network, "Tailscale")
+        XCTAssertEqual(ServerAddress("https://[fd7a:115c:a1e0::7]:7317").network, "Tailscale")
+        XCTAssertEqual(ServerAddress("https://192.168.1.2:7317").network, "Local network")
+        XCTAssertEqual(ServerAddress("https://server.test:7317").network, "Server")
+    }
+}

@@ -415,7 +415,7 @@ final class Connection: Sendable {
     private let session: URLSession
     private let check: PinCheck
     private let current: OSAllocatedUnfairLock<String>
-    private let racing = OSAllocatedUnfairLock<Task<RaceResult, Never>?>(initialState: nil)
+    private let racing = OSAllocatedUnfairLock<Task<Report, Never>?>(initialState: nil)
     private let probe: @Sendable (String) async -> Probe
     private let onPicked: @Sendable (String) -> Void
 
@@ -428,8 +428,10 @@ final class Connection: Sendable {
 
     /// The paired server, at every address it has; the address that answers
     /// is saved for the next launch (RootView races them once at launch).
-    convenience init(pairing p: Pairing) {
-        self.init(bases: p.addresses, pin: p.pin, onPicked: { Pairing.remember($0, pin: p.pin) })
+    convenience init(pairing p: Pairing, token: String) {
+        self.init(bases: p.addresses, pin: p.pin,
+                  probe: { await Connection.probe($0, pin: p.pin, token: token) },
+                  onPicked: { Pairing.remember($0, pin: p.pin) })
     }
 
     /// `probe`: how one address is tried (default: GET /health over a pinned
@@ -464,61 +466,83 @@ final class Connection: Sendable {
     }
 
     /// What trying one address found.
-    enum Probe: Sendable { case answered, otherKey, unreachable }
-    enum RaceResult: Sendable, Equatable { case found(String), otherKey, unreachable }
+    enum Probe: Sendable, Equatable { case answered, otherKey, unauthorized, timedOut, unreachable }
+    struct Report: Sendable {
+        let result: RaceResult
+        let attempts: [String: Probe]
+    }
+    enum RaceResult: Sendable, Equatable { case found(String), otherKey, unauthorized, unreachable }
 
     /// Tries every address at once; the first that answers wins. None: the
     /// key changed if one answered with another key, else unreachable.
     static func race(_ bases: [String], probe: @escaping @Sendable (String) async -> Probe) async -> RaceResult {
+        await inspect(bases, probe: probe).result
+    }
+
+    private static func inspect(_ bases: [String], probe: @escaping @Sendable (String) async -> Probe) async -> Report {
         await withTaskGroup(of: (String, Probe).self) { group in
             for b in bases {
                 group.addTask { (b, await probe(b)) }
             }
-            var otherKey = false
-            for await (b, r) in group {
-                switch r {
-                case .answered:
+            var attempts: [String: Probe] = [:]
+            for await (base, result) in group {
+                attempts[base] = result
+                if result == .answered {
                     group.cancelAll()
-                    return .found(b)
-                case .otherKey: otherKey = true
-                case .unreachable: break
+                    return Report(result: .found(base), attempts: attempts)
                 }
             }
-            return otherKey ? .otherKey : .unreachable
+            let result: RaceResult = attempts.values.contains(.unauthorized) ? .unauthorized
+                : attempts.values.contains(.otherKey) ? .otherKey : .unreachable
+            return Report(result: result, attempts: attempts)
         }
     }
 
     /// GET /health at `base`, trusting only `pin`, without reporting a
     /// mismatch (the race decides what one means).
-    static func probe(_ base: String, pin: String) async -> Probe {
+    static func probe(_ base: String, pin: String, token: String? = nil) async -> Probe {
         guard base.hasPrefix("https://"), let url = URL(string: base + "/health") else { return .unreachable }
         let check = PinCheck(pin: pin)
         let cfg = URLSessionConfiguration.ephemeral
         cfg.timeoutIntervalForRequest = 5
+        cfg.timeoutIntervalForResource = 5
         let session = URLSession(configuration: cfg, delegate: check, delegateQueue: nil)
         defer { session.invalidateAndCancel() }
         do {
-            let (_, resp) = try await session.data(from: url)
-            return resp is HTTPURLResponse ? .answered : .unreachable
+            var request = URLRequest(url: url)
+            if let token { request.setValue("Bearer " + token, forHTTPHeaderField: "Authorization") }
+            let (_, resp) = try await session.data(for: request)
+            guard let http = resp as? HTTPURLResponse else { return .unreachable }
+            // A degraded server returns 503. It is still reachable.
+            return healthResponse(http.statusCode, authenticated: token != nil)
         } catch {
-            return check.mismatched ? .otherKey : .unreachable
+            if check.mismatched { return .otherKey }
+            return (error as? URLError)?.code == .timedOut ? .timedOut : .unreachable
         }
+    }
+
+    static func healthResponse(_ status: Int, authenticated: Bool) -> Probe {
+        authenticated && status == 401 ? .unauthorized : .answered
     }
 
     /// Races the addresses and moves to the winner (one race at a time:
     /// callers that come during one share it).
     @discardableResult
     func repick() async -> RaceResult {
-        let task = racing.withLock { t -> Task<RaceResult, Never> in
+        await connectionReport().result
+    }
+
+    func connectionReport() async -> Report {
+        let task = racing.withLock { t -> Task<Report, Never> in
             if let t { return t }
             let bases = self.bases, probe = self.probe
-            let n = Task { await Connection.race(bases, probe: probe) }
+            let n = Task { await Connection.inspect(bases, probe: probe) }
             t = n
             return n
         }
-        let result = await task.value
+        let report = await task.value
         racing.withLock { t in if t == task { t = nil } }
-        if case .found(let b) = result {
+        if case .found(let b) = report.result {
             let moved = current.withLock { cur -> Bool in
                 defer { cur = b }
                 return cur != b
@@ -528,8 +552,10 @@ final class Connection: Sendable {
                 onPicked(b)
             }
         }
-        return result
+        return report
     }
+
+    static let needsCheck = Notification.Name("Switchboard.connectionNeedsCheck")
 
     /// An error that says the address can't be reached now (worth trying
     /// the others), not that the server answered or the request was cancelled.
@@ -558,6 +584,9 @@ final class Connection: Sendable {
         do {
             return try await attempt(used)
         } catch {
+            if Connection.unreachable(error) || (error as? APIError)?.unauthorized == true {
+                NotificationCenter.default.post(name: Self.needsCheck, object: self)
+            }
             guard bases.count > 1, Connection.unreachable(error) else { throw error }
             guard case .found(let next) = await repick(), next != used,
                   method == "GET" || Connection.neverSent(error)
@@ -958,7 +987,7 @@ struct PairLink: Equatable, Identifiable {
             switch await Connection.race(urls, probe: { await Connection.probe($0, pin: pin) }) {
             case .found(let b): at = b
             case .otherKey: throw APIError(message: "The server answered with another key than the code's. Make a new code with switchboard pair.", keyChanged: true)
-            case .unreachable: throw APIError(message: "None of the server's addresses answered: \(urls.joined(separator: ", "))")
+            case .unauthorized, .unreachable: throw APIError(message: "None of the server's addresses answered: \(urls.joined(separator: ", "))")
             }
         }
         let conn = Connection(base: at, pin: pin)
